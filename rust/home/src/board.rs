@@ -98,7 +98,7 @@ pub(crate) fn tiles<'a>(h: &'a Home) -> [Tile<'a>; 12] {
             None => plain(What::Card),
         },
         plain(What::Uptime),
-        Tile { label: "Version", value: version.into(), ..Tile::default() },
+        Tile { label: crate::system::PRODUCT, value: version.into(), ..Tile::default() },
         Tile { label: "Install", value: installed.into(), color: how, ..Tile::default() },
         Tile { label: "System", value: word.into(), side: loaded.into(), color: Some(tone), ..Tile::default() },
     ]

@@ -25,7 +25,7 @@ gone() { [ ! -e "$dir/$1/root/DCIM/100MEDIA/$2" ] || { echo "$1: $2 is still the
 first=DOWN,DOWN; all=DOWN,DOWN,RIGHT,RIGHT,RIGHT,OK
 # The Home in Rust: the last seconds from the end backwards; a lossless one has a row more before Delete, "without on-screen data";
 # the open list starts a program, for the small pictures, and is a grid: Right is the next one, a held press opens its page
-if [ -n "${RUST:-}" ]; then last='520000 -25' del=DOWN,DOWN,DOWN none=1000 next=RIGHT more=HOLD@OK,WAIT,LET; else last=505000 del=DOWN,DOWN none=0 next=DOWN more=RIGHT; fi
+if [ -n "${RUST:-}" ]; then last='520000 -25' del=DOWN,DOWN,DOWN none=1 next=RIGHT more=HOLD@OK,WAIT,LET; else last=505000 del=DOWN,DOWN none=0 next=DOWN more=RIGHT; fi
 
 plays() { drive plays $first,OK,WAIT,OK,OK,RIGHT,BACK; hasnt plays played 'no screen'; played plays 'open DJI_0107.MOV 0'; played plays '^pause'; played plays '^go'; played plays '^seek 1[2-9]'; played plays '^closed'; }
 last_seconds() { drive last_seconds $first,LEFT,OK,WAIT,BACK; played last_seconds "open DJI_0107.MOV $last"; }
@@ -112,10 +112,10 @@ make_fails() { MAKING_FAILS=1 drive make_fails $lossless,$more,DOWN,OK,WAIT,OK,W
 make_linked() { drive make_linked $lossless,$more,DOWN,DJI,BACK,OK,WAIT; not_played make_linked; }
 
 # Its place when the memory runs out, whichever program it is (ui/first_to_go.h)
-score() { mkdir -p "$dir/$1"; echo 0 >"$dir/$1/score"; HOME_OOM="$dir/$1/score" drive "$1" "$2"; grep -q "^$3" "$dir/$1/score" || { echo "$1: its score is $(cat "$dir/$1/score")"; return 1; }; }
-first_video() { score first_video $first,OK,WAIT,BACK 1000; }
-first_hdzero() { score first_hdzero $lossless,OK,WAIT,BACK 1000; }
-first_make() { score first_make $lossless,$more,DOWN,OK,WAIT 1000; }
+score() { mkdir -p "$dir/$1"; echo 0 >"$dir/$1/score"; HOME_OOM="$dir/$1/score" drive "$1" "$2"; grep -qx -- "$3" "$dir/$1/score" || { echo "$1: its score is $(cat "$dir/$1/score")"; return 1; }; }
+first_video() { score first_video $first,OK,WAIT,BACK 1; }
+first_hdzero() { score first_hdzero $lossless,OK,WAIT,BACK 1; }
+first_make() { score first_make $lossless,$more,DOWN,OK,WAIT 1; }
 first_none() { score first_none $all,$next,BACK $none; }      # the list itself: not Home's own
 
 # The oldest goes by itself, only in Rust: `room` says how full the simulator's card is, and one that is gone gives a tenth.

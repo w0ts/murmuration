@@ -316,7 +316,6 @@ pub(crate) mod tests {
             core: root.join("no-core"),
             player: root.join("no-player"),
             hides: false,
-            photo: None,
         };
         let (spare, nowhere) = (root.join("spare"), root.join("none/spare"));
         // run/home cannot be made: nothing in it can be opened

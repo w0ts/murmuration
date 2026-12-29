@@ -70,7 +70,7 @@ because it had a file open there, it starts again instead of `failed`.
 
 | Need | There when | Else it says |
 |---|---|---|
-| `Card` | the card is mounted | "The computer has the card" (a computer on the USB cable gets it as a drive), "The card is not ready", or "Insert a card" |
+| `Card` | the card is mounted | what Home says (`tg_sys::card`): "No SD card", "SD card in use by computer", "Mounting SD card", "SD card error", "SD card is FAT32", "SD card not available". One that the computer has ejected is asked for, once |
 | `Usb` | a computer has set up the USB connection | "Connect the USB cable" |
 | `Screen` | nobody has the screen, and no aircraft needs it | "Not now", with the reason. Only looked at before the start: then the plugin has the screen, and looks itself (`tg-screen`). When only the user can tell whether an aircraft is there, the plugin starts and has to ask on its own page (`Guard`, `Blocked`) before any picture |
 

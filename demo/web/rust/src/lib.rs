@@ -58,11 +58,14 @@ pub extern "C" fn site_length() -> usize {
     GIVEN.with_borrow(Vec::len)
 }
 
-/// A page as the goggles serve it. 0 Recordings, 1 Settings, 2 Logs, 3 Screen, 4 Mac app
+/// A page as the goggles serve it. 0 Recordings, 1 Settings, 2 Logs, 3 Screen, 4 Mac app, 5 About
 #[no_mangle]
 pub extern "C" fn site_page(which: u32) -> *const u8 {
     if which == 3 {
         return give(page::screen(NAME, "demo", true));
+    }
+    if which == 5 {
+        return give(page::about(NAME, Some(include_str!("../../../out/version").trim()), page::SOURCE_ADDRESS));
     }
     #[cfg(feature = "mac-app")]
     if which == 4 {

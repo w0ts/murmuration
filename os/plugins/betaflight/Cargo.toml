@@ -10,8 +10,6 @@ tg-plugin.workspace = true
 tg-air.workspace = true
 # room for its file on a full storage
 tg-sys.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 # the serial line, without unsafe code
 rustix = { workspace = true, features = ["event", "fs", "termios"] }
 

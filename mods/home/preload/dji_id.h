@@ -1,7 +1,7 @@
 /*
  * dji_id.h: which aircraft is on DJI's own link, without saying its serial number.
  *
- * DJI's UI asks a linked aircraft for its serial number by itself, some seconds after linking (PAIRED.md). We read the copy it
+ * DJI's UI asks a linked aircraft for its serial number by itself, some seconds after linking. We read the copy it
  * keeps. The number is private: it stays in this process. What is written is a hash of it with a secret of these goggles, so
  * a number that somebody guesses cannot be compared with it either, unless they have the secret too.
  *

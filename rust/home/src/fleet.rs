@@ -13,7 +13,6 @@
 //! menu=1                                 the user has found what holding the joystick on a tile does
 //! craft=<source>|<channel>|<name>        in the order of the screen
 //! paired=<0|1>|<until>|<id>              about the craft above it: connect by itself, do not ask before, which device
-//! picture=<16 digits>                    about the craft above it: the user's own photo (photo.rs)
 //! radio=<20 digits>                      about the craft above it: its name on the radio, each byte as two digits (offers.rs)
 //! ```
 
@@ -28,7 +27,6 @@ use crate::auto_record::Choice;
 use crate::back;
 use crate::call::{hex, unhex, Name};
 use crate::channels::{Source, RAVEN};
-use crate::photo;
 use crate::scan::{cut, number};
 
 pub const MOST: usize = 12;
@@ -61,8 +59,6 @@ pub struct Craft {
     pub answered: bool,
     /// Not saved: the user said that it is not this device
     pub not_id: String,
-    /// Which file has the user's photo of it. Empty: none
-    pub picture: String,
     /// Its name on the radio
     pub radio: Option<Name>,
 }
@@ -156,11 +152,6 @@ pub fn parse(text: &str) -> Fleet {
             "paired" => {
                 if let Some(last) = f.crafts.last_mut() {
                     *last = paired(value, last).unwrap_or_else(|| last.clone());
-                }
-            }
-            "picture" if photo::is_key(value) => {
-                if let Some(last) = f.crafts.last_mut() {
-                    value.clone_into(&mut last.picture);
                 }
             }
             "radio" => {
@@ -258,9 +249,6 @@ impl Fleet {
             s += &line("craft", c.source, &c.channel, &c.name);
             if !c.id.is_empty() || c.by_itself || c.later != 0 {
                 s += &format!("paired={}|{}|{}\n", i32::from(c.by_itself), c.later, c.id);
-            }
-            if !c.picture.is_empty() {
-                s += &format!("picture={}\n", c.picture);
             }
             if let Some(name) = &c.radio {
                 s += &format!("radio={}\n", hex(name));
@@ -468,10 +456,18 @@ mod tests {
         let bad = ["", "7c", "00000000000000000000", "7c0aff000000000000000", "7c0aff00000000000000 00"];
         assert!(bad.iter().all(|b| parse(&format!("craft=analog|R5|a\nradio={b}\n")).crafts[0].radio.is_none()));
         // as much as there can be fits in the file
-        let craft =
-            "craft=analog|R5|a name with 24 letters..\npaired=1|1766860000|an id with 23 letters...\npicture=0123456789abcdef\nradio=7c0aff00000000000000\n";
+        let craft = "craft=analog|R5|a name with 24 letters..\npaired=1|1766860000|an id with 23 letters...\nradio=7c0aff00000000000000\n";
         let full = parse(&craft.repeat(MOST));
         assert!(full.crafts.len() == MOST && full.text().len() < FILE * 3 / 4);
+    }
+
+    /// A list from when a drone could have a photo
+    #[test]
+    fn an_old_photo_is_passed_over() {
+        let line = "craft=analog|R5|a\npaired=1|0|x\n";
+        let f = parse(&format!("{line}picture=0123456789abcdef\nradio=7c0aff00000000000000\n"));
+        assert_eq!(f, parse(&format!("{line}radio=7c0aff00000000000000\n")));
+        assert!(f.crafts[0].radio.is_some() && !f.text().contains("picture"));
     }
 
     #[test]

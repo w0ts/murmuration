@@ -43,6 +43,9 @@ impl Bench {
             back: false,
         })))
     }
+    fn save(&self) -> Result<String, String> {
+        self.order(Task::Save(Box::new(self.now())))
+    }
     fn put_back(&self) -> Result<String, String> {
         let kept = self.work.seen().kept.unwrap();
         self.order(Task::Write(Box::new(Edit {
@@ -91,7 +94,7 @@ fn it_comes_and_goes() {
     b.power_off_and_on();
     assert_eq!(b.work.seen().session, first + 1);
     let late = Order {
-        task: Task::Save,
+        task: Task::Save(Box::new(b.now())),
         answered: None,
         session: first,
     };
@@ -120,7 +123,7 @@ fn the_old_values_come_back_also_after_a_save_and_a_power_off() {
     .unwrap();
     b.write(b.now().set(Spot::Expo(0), 40)).unwrap();
     assert!(b.kept());
-    b.order(Task::Save).unwrap();
+    b.save().unwrap();
     b.power_off_and_on();
     assert_eq!(b.now().name.as_deref(), Some("racer"));
     b.put_back().unwrap();
@@ -131,7 +134,7 @@ fn the_old_values_come_back_also_after_a_save_and_a_power_off() {
         "the profile that is not in use too"
     );
     assert!(b.kept(), "without power they would be gone again");
-    b.order(Task::Save).unwrap();
+    b.save().unwrap();
     assert!(b.work.seen().kept.is_none(), "now they are back for good");
 }
 
@@ -150,7 +153,7 @@ fn an_interrupted_way_back_leads_to_the_first_values() {
             ..Values::default()
         });
         b.write(to).unwrap();
-        b.order(Task::Save).unwrap();
+        b.save().unwrap();
         // with its power on, the name is back already the second time
         for _ in 0..1 + u8::from(power) {
             b.cable_out_after(crate::msp::command::SET_NAME, Bench::put_back);
@@ -169,7 +172,7 @@ fn an_interrupted_way_back_leads_to_the_first_values() {
         assert_eq!(first(&b), quad.battery);
         b.put_back().unwrap();
         assert_eq!(b.now(), quad);
-        b.order(Task::Save).unwrap();
+        b.save().unwrap();
         assert!(b.work.seen().kept.is_none());
     }
 }
@@ -203,7 +206,7 @@ fn without_a_copy_nothing_is_written() {
     let b = Bench::new();
     // the copy's name is taken by a folder
     let uid = b.work.seen().craft.unwrap().identity.uid;
-    let name = format!("old-{uid}-F405-BTFL-4.5.1-1.46.json");
+    let name = format!("old-{uid}-F405-BTFL-4.5.1-1.46.txt");
     std::fs::create_dir(b.goggles.0.join(name)).unwrap();
     assert!(b
         .write(named("racer"))
@@ -217,7 +220,7 @@ fn another_firmware_is_not_written_to() {
     let b = Bench::new();
     b.fc.state().variant = *b"INAV";
     b.power_off_and_on();
-    assert!(b.order(Task::Save).unwrap_err().contains("Read only"));
+    assert!(b.save().unwrap_err().contains("Read only"));
     assert!(b.fc.commands().is_empty());
 }
 
@@ -275,14 +278,14 @@ fn a_cable_out_in_the_middle_keeps_the_old_values() {
 fn old_values_of_another_firmware_are_never_written() {
     let b = Bench::new();
     b.write(named("racer")).unwrap();
-    b.order(Task::Save).unwrap();
+    b.save().unwrap();
     assert!(b.kept());
     b.fc.state().version = [4, 5, 2];
     b.power_off_and_on();
     assert!(b.work.seen().kept.is_none());
     b.write(named("second")).unwrap();
     // the ones of the first are still there for it
-    b.order(Task::Save).unwrap();
+    b.save().unwrap();
     b.fc.state().version = [4, 5, 1];
     b.power_off_and_on();
     assert_eq!(
@@ -335,10 +338,13 @@ fn putting_back_after_a_save_can_be_finished_after_any_break() {
         let old = b.now();
         b.write(named("racer")).unwrap();
         b.second_rate_profile_changed();
-        b.order(Task::Save).unwrap();
+        b.save().unwrap();
         b.cable_out_after(command, Bench::put_back);
-        assert!(b.order(Task::Save).unwrap_err().contains("Finish"));
-        assert!(b.order(Task::Calibrate).unwrap_err().contains("Finish"));
+        assert!(b.save().unwrap_err().contains("Finish"));
+        assert!(b
+            .order(Task::Calibrate(Box::new(b.now())))
+            .unwrap_err()
+            .contains("Finish"));
         b.restart_service();
         b.finish().unwrap();
         assert_eq!(b.now(), old, "after {command}");
@@ -378,4 +384,113 @@ fn what_was_refused_before_the_first_command_changes_no_copy() {
     let said = b.write(named("other")).unwrap_err();
     assert_eq!(said, "Drone armed. Nothing changed");
     assert_eq!(b.work.seen().kept, kept);
+}
+
+#[test]
+fn what_the_transmitter_changes_is_read_again() {
+    let b = Bench::new();
+    let mut state = b.fc.state();
+    (state.now.rate_profile, state.now.rates[2][1]) = (2, 44);
+    drop(state);
+    until("read again", || b.now().rate_profile == Some(2));
+    assert_eq!(b.now().get(Spot::Expo(0)), Some(44));
+}
+
+#[test]
+fn a_profile_changed_and_not_seen_again_is_not_saved() {
+    let mut b = Bench::new();
+    b.write(b.now().set(Spot::Expo(0), 40)).unwrap();
+    b.fc.state().now.rate_profile = 2;
+    b.restart_service();
+    let said = b.save().unwrap_err();
+    assert!(said.contains("Rates of profile 2 not read"), "{said}");
+    assert!(!b.fc.commands().contains(&crate::msp::command::EEPROM_WRITE));
+    // once active, it is known, also after another change of the profile
+    for profile in [1, 2] {
+        b.fc.state().now.rate_profile = profile;
+        until("read", || b.now().rate_profile == Some(profile));
+    }
+    b.save().unwrap();
+    assert_eq!(b.fc.state().saved.rates[1][1], 40);
+}
+
+#[test]
+fn another_profile_after_a_save_keeps_the_first_values() {
+    let b = Bench::new();
+    b.write(named("racer")).unwrap();
+    b.save().unwrap();
+    let to = Values {
+        rate_profile: Some(2),
+        ..Values::default()
+    };
+    b.write(to).unwrap();
+    let old = b.work.seen().kept.unwrap().old;
+    assert_eq!(
+        (old.name.as_deref(), old.rate_profile),
+        (Some("quad"), Some(1))
+    );
+}
+
+#[test]
+fn a_refused_change_after_a_save_keeps_the_first_values() {
+    let b = Bench::new();
+    b.write(named("racer")).unwrap();
+    b.save().unwrap();
+    b.fc.state().ignores = Some(crate::msp::command::SET_NAME);
+    b.write(named("third")).unwrap_err();
+    let old = b.work.seen().kept.unwrap().old;
+    assert_eq!(old.name.as_deref(), Some("quad"));
+}
+
+#[test]
+fn a_save_without_an_answer_may_have_been_one() {
+    let b = Bench::new();
+    b.write(named("racer")).unwrap();
+    b.cable_out_after(crate::msp::command::EEPROM_WRITE, Bench::save);
+    let kept = b.work.seen().kept.unwrap();
+    assert_eq!(kept.tried.unwrap().name.as_deref(), Some("racer"));
+    assert_eq!(kept.stored, None);
+    b.put_back().unwrap();
+    assert!(b.kept(), "without power the other name would come back");
+    b.save().unwrap();
+    assert!(b.work.seen().kept.is_none());
+}
+
+#[test]
+fn a_damaged_copy_is_told_and_stays() {
+    let mut b = Bench::new();
+    b.write(named("racer")).unwrap();
+    let files = || std::fs::read_dir(&b.goggles.0).unwrap().flatten();
+    let copy = files().map(|f| f.path());
+    let copy = copy
+        .into_iter()
+        .find(|p| p.extension().is_some_and(|e| e == "txt"));
+    let copy = copy.unwrap();
+    std::fs::write(&copy, "betaflight 1\nsum 00000000\n").unwrap();
+    b.restart_service();
+    assert!(b.work.seen().said.unwrap().unwrap_err().contains("damaged"));
+    assert!(copy.with_extension("bad").exists() && !copy.exists());
+}
+
+#[test]
+fn a_refused_save_is_none() {
+    let b = Bench::new();
+    b.write(named("racer")).unwrap();
+    let kept = b.work.seen().kept;
+    b.fc.state().refuses = Some(crate::msp::command::EEPROM_WRITE);
+    assert!(b.save().unwrap_err().contains("Not saved"));
+    assert_eq!(b.work.seen().kept, kept);
+}
+
+#[test]
+fn a_way_back_whose_save_had_no_answer_stays_open() {
+    let b = Bench::new();
+    b.write(named("racer")).unwrap();
+    b.save().unwrap();
+    b.put_back().unwrap();
+    b.cable_out_after(crate::msp::command::EEPROM_WRITE, Bench::save);
+    let kept = b.work.seen().kept.unwrap();
+    assert!(kept.is_changed() && !kept.saved);
+    b.save().unwrap();
+    assert!(b.work.seen().kept.is_none());
 }

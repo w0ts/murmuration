@@ -7,19 +7,19 @@
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 [hidden]{display:none!important}
 html,body{height:100%;margin:0}
-body{display:flex;flex-direction:column;background:#060b0c;color:#e8f1f0;font:17px Letters,sans-serif}
+body{display:flex;flex-direction:column;background:#090a11;color:#eeeef4;font:17px Letters,sans-serif}
 header{display:flex;align-items:center;gap:8px;padding:calc(8px + env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) 8px max(14px,env(safe-area-inset-left))}
-header button{white-space:nowrap}header p{flex:1;display:flex;align-items:baseline;gap:8px;margin:0 4px;white-space:nowrap}#demo{color:#8fa9a8;font-size:15px}#about b{display:none}
-button{font:inherit;color:inherit;background:#132125;border:1px solid #29444a;border-radius:9px;padding:7px 14px;cursor:pointer}
-button[aria-pressed=true]{background:#1d3438;border-color:#5fb8b0}
-button:focus-visible{outline:2px solid #5fb8b0;outline-offset:2px}
+header button{white-space:nowrap}header p{flex:1;display:flex;align-items:baseline;gap:8px;margin:0 4px;white-space:nowrap}#demo{color:#a0a2b6;font-size:15px}#about b{display:none}
+button{font:inherit;color:inherit;background:#1b1e34;border:1px solid #383d64;border-radius:9px;padding:7px 14px;cursor:pointer}
+button[aria-pressed=true]{background:#292e50;border-color:#8f9cf0}
+button:focus-visible{outline:2px solid #8f9cf0;outline-offset:2px}
 main{position:relative;flex:1;min-width:0;min-height:0;padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);background:#000}
 #page{display:block;width:100%;height:100%;border:0}
-#say{position:absolute;inset:0;display:grid;place-items:center;margin:0;color:#8fa9a8;background:#060b0c}
-dialog{max-width:min(760px,92vw);max-height:84vh;overflow:auto;background:#0a1113;color:inherit;border:1px solid #29444a;border-radius:12px}
-dialog a{color:#5fb8b0}
+#say{position:absolute;inset:0;display:grid;place-items:center;margin:0;color:#a0a2b6;background:#090a11}
+dialog{max-width:min(760px,92vw);max-height:84vh;overflow:auto;background:#0e0f1b;color:inherit;border:1px solid #383d64;border-radius:12px}
+dialog a{color:#8f9cf0}
 dialog::backdrop{background:#000a}
-pre{white-space:pre-wrap;font:13px/1.45 ui-monospace,monospace;color:#b9cccb}
+pre{white-space:pre-wrap;font:13px/1.45 ui-monospace,monospace;color:#c6c7d5}
 /* a phone across: the bar goes beside the picture, where there is room */
 @media(max-height:460px){header{padding-block:4px}}
 @media(max-height:460px) and (min-aspect-ratio:1/1){.wearer{flex-direction:row}

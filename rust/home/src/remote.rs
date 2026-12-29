@@ -264,7 +264,9 @@ pub fn may(h: &Home, place: Place, at: usize, wish: &Wish) -> bool {
         | Wish::More
         | Wish::LeavePlayer
         | Wish::Replay
-        | Wish::Remember(_) => true,
+        | Wish::Remember(_)
+        // also of a drone: its page is open on the goggles, and in the picture
+        | Wish::Keep(_) => true,
         // receivers
         Wish::Start(craft) | Wish::Tune(craft) => craft.source != Source::Dji,
         Wish::Channels(source) | Wish::Scan(source) => *source != Source::Dji,
@@ -274,7 +276,7 @@ pub fn may(h: &Home, place: Place, at: usize, wish: &Wish) -> bool {
             recordings::Wish::Play(_) | recordings::Wish::Open(_) | recordings::Wish::AskDelete(_) | recordings::Wish::Favourite(_) | recordings::Wish::Leave
         ),
         // the settings that the web page may change without the password
-        Wish::Set(..) | Wish::Keep(_) | Wish::KeepOsd(_) | Wish::Tones(_) | Wish::OwnLook(_) | Wish::Type { .. } | Wish::Ask { .. } => {
+        Wish::Set(..) | Wish::KeepOsd(_) | Wish::Tones(_) | Wish::OwnLook(_) | Wish::Type { .. } | Wish::Ask { .. } => {
             let is_name = matches!(wish, Wish::Type { typed: Typed::Name | Typed::RadioName, .. });
             is_name || web::is_free(h, place, at, wish)
         }

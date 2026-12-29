@@ -8,8 +8,8 @@ use crate::recordings::{self, View};
 use crate::rows::{self, Page};
 use crate::settings::Group;
 use crate::{
-    adding, aircraft, backdrop, board, controls, dji_page, general, group, log_page, osd_page, photo, power, receiver_pages, sections, service_page, settings,
-    status, system, tile, transmitter_pages,
+    adding, aircraft, backdrop, board, controls, dji_page, general, group, log_page, osd_page, power, press_word, receiver_pages, sections, service_page,
+    settings, status, system, tile, transmitter_pages,
 };
 
 fn group_of(at: usize) -> Group {
@@ -58,7 +58,6 @@ pub(crate) fn page<'a>(h: &'a Home, nav: &Nav) -> Page<'a> {
         Place::Add => aircraft::add(h),
         Place::Craft => aircraft::craft(h),
         Place::Delete => aircraft::delete(h),
-        Place::Picture => photo::page(h),
         Place::Tile => tile::page(h, at),
         Place::Osd => osd_page::page(h, at),
         Place::DjiSettings => dji_page::settings(h),
@@ -108,7 +107,6 @@ pub(crate) fn press(h: &Home, nav: &Nav, id: i32, key: Key) -> Vec<Wish> {
         Place::RadioKey => transmitter_pages::press_key(h, id, key),
         Place::Background => backdrop::press(h, id, key),
         Place::Controls => controls::press(h, id, key),
-        Place::Picture if h.edited().is_some() => photo::press(h, id, key),
         Place::Delete => aircraft::press_delete(h, id, key),
         Place::New => adding::press(h, id, key),
         Place::Current => adding::press_current(h, id, key),
@@ -118,10 +116,7 @@ pub(crate) fn press(h: &Home, nav: &Nav, id: i32, key: Key) -> Vec<Wish> {
 
 /// Back goes where it was opened; the pages of the aircraft have their own order
 fn back(place: Place) -> Vec<Wish> {
-    match place {
-        Place::Picture => photo::back(),
-        _ => aircraft::back(place),
-    }
+    aircraft::back(place)
 }
 
 /// The page as it is now. Rows come and go by themselves: the joystick stays on what it was on
@@ -136,7 +131,8 @@ fn make<'a>(h: &'a Home, nav: &mut Nav) -> Page<'a> {
         nav.sel = 0;
     }
     nav.sel = nav.sel.min(page.rows.len().saturating_sub(1));
-    sections::put(&mut page, nav);
+    let press = page.rows.get(nav.sel).map_or("", |row| press_word::word(h, nav, row));
+    sections::put(&mut page, nav, press);
     page
 }
 
@@ -151,9 +147,6 @@ pub fn draw(c: &mut impl Canvas, h: &Home, nav: &mut Nav, notice: &str) {
     sections::draw(c, h, nav);
     if nav.place == Place::Status {
         board::draw(c, h, page.x, page.w);
-    }
-    if nav.place == Place::Picture {
-        photo::draw_beside(c, h);
     }
 }
 
@@ -197,6 +190,8 @@ pub fn key(h: &Home, nav: &mut Nav, key: Key) -> Vec<Wish> {
     vec![]
 }
 
+#[cfg(test)]
+mod press_test;
 #[cfg(test)]
 pub(crate) mod reach_test;
 
@@ -291,6 +286,14 @@ mod tests {
         for name in ["Analog", "fpvOS", "HDZero", "HDZero on Home", "PC display", "Front camera FOV", "Analog receiver", "ELRS Backpack", "Web page"] {
             assert!(!words.0.iter().any(|w| w == name), "{name}");
         }
+    }
+
+    /// It has none. The headings of its rows stay
+    #[test]
+    fn the_first_page_has_no_title() {
+        let mut words = Words::default();
+        crate::first::draw(&mut words, &Home::default(), crate::first::Focus::default(), "", 0);
+        assert!(words.0.iter().any(|w| w == "My drones") && !words.0.iter().any(|w| w == "Home"), "{:?}", words.0);
     }
 
     #[test]

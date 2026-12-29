@@ -26,9 +26,9 @@ const stat = (pid: number, comm: string, state: string, start: number) =>
 const SIGNAL = "signal", ROUTER = "router", FAULT = "fault", CAST = "cast", PERSON = "person", DOT = "dot";
 const GREY = 0, GREEN = 1, AMBER = 2, RED = 3, BLUE = 4;
 // premultiplied fills, as the card holds them
-const FILL = { [GREEN]: "ff3ec46d", [AMBER]: "ffffb020", [RED]: "ffe5484d", [BLUE]: "ff3b8cf6" } as Record<number, string>;
-const GREY_FILL = "a00e1213";
-const INK = "ff0a1012";
+const FILL = { [GREEN]: "ff8f9cf0", [AMBER]: "ffffb020", [RED]: "ffe5484d", [BLUE]: "ff333c85" } as Record<number, string>;
+const GREY_FILL = "a0101116";
+const INK = "ff0d0e18";
 
 // the network's and Screen Cast's declarations (mods/*/mod.json home.pills), idle or with a status
 const net = (status = "-") => `mod signal|person ${status}`;
@@ -79,7 +79,9 @@ test("the hotspot has two antennas; its devices pill counts", () => {
 });
 
 test("Screen Cast: blue while on, green with the count while watched", () => {
-  assert.equal(slots([cast("pill=cast blue 0")]).tone[0], BLUE);
+  const waits = slots([cast("pill=cast blue 0")]);
+  assert.equal(waits.tone[0], BLUE);
+  assert.equal(px([cast("pill=cast blue 0")], [[waits.x[0] + 4, 20]])[0], FILL[BLUE]);
   const s = slots([net(JOINED), cast("pill=cast green 1")]);
   assert.deepEqual(s.tone, [GREEN, GREY, GREEN]);
   assert.deepEqual(s.count, [-1, -1, 1]);

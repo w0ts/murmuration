@@ -464,8 +464,6 @@ name = "plugin-betaflight"
 version = "0.1.0"
 dependencies = [
  "rustix",
- "serde",
- "serde_json",
  "tg-air",
  "tg-plugin",
  "tg-sys",

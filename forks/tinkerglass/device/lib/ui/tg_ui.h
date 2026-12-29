@@ -195,7 +195,7 @@ typedef struct {
     const char *keys;     /* hero, tile and live: the key hint ("OK  switch"); on hero and live it makes the item selectable, NULL: read-only */
 } tg_ui_item;
 
-#define TG_UI_DOT_GREY  0xff6b7b7eu
+#define TG_UI_DOT_GREY  0xff75778au
 #define TG_UI_DOT_GREEN 0xff3ec46du
 #define TG_UI_DOT_AMBER 0xffffb020u
 #define TG_UI_DOT_RED   0xffe5484du

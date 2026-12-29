@@ -233,7 +233,7 @@ mod tests {
     use crate::kit::area;
     use crate::panel::{GROUND, LEFT_GROUND};
 
-    const LIT: u32 = 0x941d_4a4c;
+    const LIT: u32 = 0x9433_3c85;
 
     fn tint(darkness: i32, through: i32) -> Tint {
         Tint::from_settings(&darkness.to_string(), &through.to_string())
@@ -248,7 +248,7 @@ mod tests {
         assert_eq!(tint(80, 50), Tint::default());
         assert_eq!((Tint::from_settings("", "Strong"), tint(-5, 900)), (Tint::default(), tint(0, 100)));
         assert_eq!([GROUND, BUTTON, LIT].map(|c| Tint::default().shade(c)), [GROUND, BUTTON, LIT]);
-        assert_eq!((tint(100, 0).of(GROUND), tint(0, 0).of(GROUND)), (0xff00_0000, 0xff32_4450));
+        assert_eq!((tint(100, 0).of(GROUND), tint(0, 0).of(GROUND)), (0xff00_0000, 0xff34_4254));
     }
 
     /// Each step of each slider is to be seen, whatever the others are

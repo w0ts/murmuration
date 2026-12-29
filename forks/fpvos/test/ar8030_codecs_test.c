@@ -436,7 +436,7 @@ static void test_osd_and_air_commands(void) {
     uint8_t tel[64];
     memset(tel, 0, sizeof tel);
     tel[0] = 0xfe; tel[1] = 0xa5;
-    uint16_t tlen = (uint16_t)(mp << 4);
+    uint16_t tlen = (uint16_t)((mp + 1u) << 4); /* the type byte counts */
     tel[4] = (uint8_t)(tlen & 0xffu);
     tel[5] = (uint8_t)(tlen >> 8);
     tel[6] = 2;
@@ -526,6 +526,49 @@ static void test_interleaver(void) {
     assert(ar8030_interleaver(4, at) == 0);
 }
 
+/* A picture that damage keeps from ending does not grow without limit, and the next keyframe comes through; a large one that is whole does too. */
+static void test_video_stream_limit(void) {
+    enum { UNIT = 100000 };
+    static uint8_t rest[UNIT], wire[UNIT + 64];
+    const uint8_t key[] = { 0, 0, 0, 1, 32u << 1, 1, 0x0c, 0, 0, 0, 1, 19u << 1, 1, 0x80, 0xa5, 0xa5, 0xa5, 0xa5 };
+    memset(rest, 0x5a, sizeof rest);
+    memcpy(rest, (const uint8_t[]){ 0, 0, 0, 1, 19u << 1, 1, 0x20 }, 7); /* not the first slice of its picture */
+
+    for (int in_records = 0; in_records < 2; in_records++) {
+        ar8030_video_stream vs;
+        stream_sink_ctx c = { 0 };
+        assert(ar8030_stream_init(&vs, on_au, on_damage, &c) == 0);
+        for (int pic = 1; pic <= 3; pic++) { /* the first fits, the second goes on and on, the third is as the first */
+            const size_t n = in_records ? build_record(wire, (uint16_t)pic, key, sizeof key) : sizeof key;
+            ar8030_stream_push(&vs, in_records ? wire : key, n);
+            assert(c.count == (pic == 3 ? 1 : pic - 1) && c.damaged == (pic == 3));
+            for (int i = 0; i < (pic == 2 ? 100 : 9); i++) {
+                const size_t r = in_records ? build_record(wire, (uint16_t)pic, rest, UNIT) : UNIT;
+                ar8030_stream_push(&vs, in_records ? wire : rest, r);
+                assert(vs.au_len <= AR8030_STREAM_MAX_AU && vs.au_cap <= AR8030_STREAM_MAX_AU);
+            }
+        }
+        const size_t n = in_records ? build_record(wire, 4, key, sizeof key) : sizeof key;
+        ar8030_stream_push(&vs, in_records ? wire : key, n); /* ends the third */
+        ar8030_stream_push(&vs, in_records ? wire : key, in_records ? 0u : n);
+        assert(c.count >= 2 && c.keys == c.count && c.damaged == 1);
+        ar8030_stream_free(&vs);
+    }
+
+    /* Parameter sets with no picture after them pile up as well */
+    ar8030_video_stream vs;
+    stream_sink_ctx c = { 0 };
+    assert(ar8030_stream_init(&vs, on_au, on_damage, &c) == 0);
+    rest[4] = 34u << 1;
+    for (int i = 0; i < 100; i++) {
+        ar8030_stream_push(&vs, rest, UNIT);
+        assert(vs.au_cap <= AR8030_STREAM_MAX_AU);
+    }
+    for (int i = 0; i < 3; i++) ar8030_stream_push(&vs, key, sizeof key);
+    assert(c.count >= 1 && c.keys == c.count);
+    ar8030_stream_free(&vs);
+}
+
 int main(void) {
     test_scrambling();
     test_interleaver();
@@ -534,6 +577,7 @@ int main(void) {
     test_ldpc_encode_decode_clean_and_scrambled();
     test_video_stream_records_and_framing();
     test_video_stream_strips();
+    test_video_stream_limit();
     test_osd_and_air_commands();
     printf("ar8030_codecs_test: all tests passed\n");
     return 0;

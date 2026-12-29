@@ -63,7 +63,7 @@ pub fn page<'a>(h: &'a Home, at: usize) -> Page<'a> {
     let Some(craft) = h.fleet.crafts.get(at) else { return Page::new("Not available", "Not in the list.") };
     let mut page = Page::new(&*craft.name, craft.sub());
     page.rows.extend((h.fleet.crafts.len() > 1).then(move_row));
-    page.rows.push(Row::new(EDIT, "Edit").help(if h.camera { "Name, receiver and channel, photo" } else { "Name, receiver and channel" }));
+    page.rows.push(Row::new(EDIT, "Edit").help("Name, receiver and channel"));
     page.rows.push(Row::new(REMOVE, "Remove").help("From list only"));
     if craft.source == Source::Fpvos && h.search.possible {
         page.rows.push(look_row(h, LOOK));

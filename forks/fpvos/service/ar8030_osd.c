@@ -3,6 +3,7 @@
  *
  * Derived from apoorv1in/fpvDROID native/ar8030/osd.h & native/fpvos/reply_make.h
  * (GPL-2.0-or-later).
+ * The length of a type-2 message: Benedikt Kleiner (fpvOS 7490ace). One that goes on in the next packet: wdunn001 (g3-ascent edb4dabb).
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -202,11 +203,59 @@ static void info_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
     }
 }
 
+static int header_sum_ok(const uint8_t *d) { return d[2] == (uint8_t)(d[3] + d[4] + d[5]); }
+
+/* The flight controller's bytes in a type-2 message. One of its own messages that begins here ends the one before: the rest of that got lost,
+ * and only 8 bits of checksum would keep the two from being shown as one. Returns 1 if a screen is complete. */
+static int msp_piece(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
+    int fresh = 0;
+    if (n >= 3u && d[0] == '$' && d[1] == 'X' && (d[2] == '>' || d[2] == '<')) p->msp_len = 0u;
+    for (size_t k = 0u; k < n; k++) fresh |= msp_feed_byte(p, d[k]);
+    return fresh;
+}
+
+static size_t body_len(const uint8_t *h) { return (size_t)((uint32_t)h[4] | ((uint32_t)h[5] << 8)) >> 4; }
+
+/* Can these be the first bytes of a type-2 message that `cut` has room for? */
+static int type2_begins(const uint8_t *h, size_t n) {
+    return h[0] == 0xfeu && (n < 2u || h[1] == 0xa5u) && (n < 6u || (header_sum_ok(h) && body_len(h) && body_len(h) + 11u <= AR8030_INFO_MAX)) &&
+           (n < 7u || h[6] == 2u);
+}
+
+/* A message that goes on in the next packet, from any byte on: gathered on the side, and used only if its checksum is right, for a packet between
+ * may be lost. *used: so many bytes of this packet are its. Returns 1 if a screen is complete. */
+static int cut_push(ar8030_osd_parser *p, const uint8_t *d, size_t n, size_t *used) {
+    for (size_t i = 0u; i < n;) {
+        p->cut[p->cut_len++] = d[i++];
+        while (p->cut_len && !type2_begins(p->cut, p->cut_len)) memmove(p->cut, p->cut + 1u, --p->cut_len);
+        if (!p->cut_len) return 0;      /* it was none */
+        if (p->cut_len < 7u) continue;
+        const size_t len = body_len(p->cut);
+        if (p->cut_len < len + 11u) continue;
+        p->cut_len = 0u;
+        const uint8_t *e = p->cut + 7u + len;
+        if (ar8030_crc32c_raw(p->cut, 7u + len) != ((uint32_t)e[0] | (uint32_t)e[1] << 8 | (uint32_t)e[2] << 16 | (uint32_t)e[3] << 24)) {
+            p->msp_len = 0u;            /* and the screen it belonged to; this packet from its beginning */
+            return 0;
+        }
+        *used = i;
+        return msp_piece(p, p->cut + 7u, len - 1u);
+    }
+    *used = n;
+    return 0;
+}
+
 int ar8030_osd_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
     if (!p || !d) return 0;
     int fresh = 0;
+    size_t i = 0u;
     info_push(p, d, n);
-    for (size_t i = 0u; i + 11u <= n;) {
+    if (n >= 6u && d[0] == 0xfeu && d[1] == 0xa5u && header_sum_ok(d)) {
+        if (p->cut_len >= 7u) p->msp_len = 0u; /* another message: the rest got lost, and that screen */
+        p->cut_len = 0u;
+    }
+    if (p->cut_len) fresh = cut_push(p, d, n, &i);
+    while (i + 11u <= n) {
         if (d[i] != 0xfeu || d[i + 1u] != 0xa5u) {
             i++;
             continue;
@@ -238,12 +287,20 @@ int ar8030_osd_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
             p->air.p864 = d[i + 7u] == 'K' && d[i + 8u] == 'A' && (d[i + 10u] & 0x40u);
             p->air.versions++;
             i += 7u + len;
-        } else if (type == 2u && i + 7u + len <= n) {
-            for (size_t k = 0u; k < len; k++) fresh |= msp_feed_byte(p, d[i + 7u + k]);
+        } else if (type == 2u && len && i + 7u + len <= n) {
+            /* the length counts the type byte: taking one more puts a 0 into every screen longer than one message */
+            fresh |= msp_piece(p, d + i + 7u, len - 1u);
             i += 7u + len;
+        } else if (type2_begins(d + i, 7u)) {
+            break;      /* it goes on in the next packet */
         } else {
             i += 2u;
         }
+    }
+    while (i < n && !type2_begins(d + i, n - i)) i++;
+    if (i < n && !p->cut_len && n - i <= sizeof p->cut) {
+        memcpy(p->cut, d + i, n - i);
+        p->cut_len = n - i;
     }
     return fresh;
 }

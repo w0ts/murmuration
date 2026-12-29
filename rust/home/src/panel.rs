@@ -10,26 +10,26 @@ use crate::osd_signs::lost;
 use crate::spots::Spot;
 
 // Over a picture, which stays visible through it. Straight alpha, as the toolkit takes them
-pub const GROUND: u32 = 0x990e_1316;
-pub const TILE_OVER: u32 = 0x8013_2125;
+pub const GROUND: u32 = 0x9910_111a;
+pub const TILE_OVER: u32 = 0x801b_1e34;
 /// The tile in focus
-pub const LIT_OVER: u32 = 0xb01d_4a4c;
+pub const LIT_OVER: u32 = 0xb033_3c85;
 pub const OUTLINE: u32 = 0x80ff_ffff;
 /// kit::DIM would be lost on a bright sky
-pub const DIM_OVER: u32 = 0xffd5_e0e0;
+pub const DIM_OVER: u32 = 0xffdc_dee5;
 /// Below a value: opaque, so the filled part can be told from it on any ground
-pub const TRACK: u32 = 0xff29_444a;
+pub const TRACK: u32 = 0xff38_3d64;
 
 /// Settings from the left: how much of the picture its ground takes away, in percent. The one number for how much is seen
 /// through them; the rows follow it. The letters have a dark edge, so that they stay readable where there is only this ground
 const LEFT: u32 = 20;
-pub const LEFT_GROUND: u32 = see(LEFT, 0x0e_1316);
-pub(crate) const LEFT_TILE: u32 = see(30 + LEFT * 2 / 5, 0x13_2125);
-const LEFT_LIT: u32 = see(50 + LEFT * 2 / 5, 0x1d_4a4c);
-const LETTER_EDGE: u32 = 0xb00a_1113;
+pub const LEFT_GROUND: u32 = see(LEFT, 0x10_111a);
+pub(crate) const LEFT_TILE: u32 = see(30 + LEFT * 2 / 5, 0x1b_1e34);
+const LEFT_LIT: u32 = see(50 + LEFT * 2 / 5, 0x33_3c85);
+const LETTER_EDGE: u32 = 0xb00e_0f1b;
 /// The same over the front camera, which may show a white wall: the letters are as bright as can be, and their edge is darker
 const ROOM_LETTER: u32 = 0xffff_ffff;
-const ROOM_EDGE: u32 = 0xe00a_1113;
+const ROOM_EDGE: u32 = 0xe00e_0f1b;
 
 /// From the edges of the screen
 pub const MARGIN: i32 = 34;

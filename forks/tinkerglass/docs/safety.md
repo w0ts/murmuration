@@ -134,8 +134,10 @@ begins with its parent's score, so without more ours are protected exactly like 
 this must have been seen on the goggles:
 
 1. The scores of `dji_glasses`, `tgd` and DJI's services. Above 300 they would end before a receiver.
-2. No `lowmemorykiller` and no `lmkd`. They use the same scores, but end programs while memory is still free: 1000 could mean
-   that a page closes at once.
+2. No `lowmemorykiller` and no `lmkd`. **The goggles have the first** (levels measured 2026-12-28: from score 0 below 6 MB, 1:
+   8 MB, 6: 16 MB, 12: 64 MB of free memory and of file cache). With 300 to 1000 programs would end in everyday use, and the report
+   it prints each time has crashed the kernel (2026-12-29). So the switch stays off with these numbers. What plays or makes a
+   recording, and Home over the front camera, have score 1 without the switch (`mods/home/ui/first_to_go.h`).
 3. `oom_kill_allocating_task` is 0, else the scores do not count.
 4. MemAvailable with DJI alone and with a receiver, for `LEAST_KB`.
 

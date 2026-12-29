@@ -6,6 +6,7 @@ use home_disk::{Radio, PLACES};
 use home_radio::{Link, Phase, Sure};
 
 use super::{World, FREE};
+use crate::channels::Source;
 use crate::home::Place;
 use crate::receive::{Doing, Receive};
 
@@ -76,6 +77,28 @@ fn the_loop_is_broken_after_one_round() {
     w.start(0);
     w.wait(200);
     assert!(w.wants().starts_with("analog R5") && !w.noted());
+}
+
+/// HDZero was the last one, and this version is without it: said, nothing else starts, and what is saved stays
+#[test]
+fn the_last_receiver_is_not_in_the_load() {
+    let mut w = World::new("rx-guard-without");
+    w.fleet = crate::fleet::parse("resume=1\nlast=open_ofdm|R1|robin\nreceiver=open_ofdm|F4|used\ncraft=open_ofdm|R1|robin\ncraft=analog|R5|quad\n");
+    w.without = Some(Source::Hdzero);
+    let saved = w.fleet.text();
+    for boot in ["b1", "b2"] {
+        assert!(w.power_on(boot));
+        w.wait(20_000);
+        assert_eq!((w.said.as_str(), w.wants().trim(), w.place), ("HDZero not supported", "", Place::Home), "{boot}");
+        assert!(!w.noted() && w.fleet.text() == saved, "{boot}");
+    }
+    // by hand: the same, and another drone starts as ever
+    w.start(0);
+    w.wait(2000);
+    assert_eq!((w.said.as_str(), w.wants().trim(), w.fleet.text() == saved), ("HDZero not supported", "", true));
+    w.start(1);
+    w.wait(2000);
+    assert!(w.wants().starts_with("analog R5"));
 }
 
 #[test]

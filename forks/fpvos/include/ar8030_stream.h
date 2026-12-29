@@ -43,6 +43,7 @@ extern "C" {
 #define AR8030_REC_T_QUEUED      37u    /* u16 LE, 10 us: from there until given to the radio */
 #define AR8030_KEYS_WAIT         1u     /* damaged keyframes to pass over before starting on one */
 #define AR8030_STREAM_MAX_BUF    (256u * 1024u)
+#define AR8030_STREAM_MAX_AU     (1024u * 1024u) /* a picture: what the hardware decoder takes at once (video_out.c) */
 
 typedef void (*ar8030_au_cb)(const uint8_t *annexb, size_t len, int is_keyframe, void *ctx);
 typedef void (*ar8030_damage_cb)(void *ctx);
@@ -98,6 +99,7 @@ typedef struct {
     uint8_t  has_vps;
     uint8_t  stream_open;
     uint8_t  hurt;
+    uint8_t  too_big;      /* the rest of this picture is let go */
     uint8_t  use_records;  /* video comes in records: take nothing outside of an intact one */
     uint8_t  skipping;
     uint8_t  slices_n;     /* slices in this picture, 0: not known */

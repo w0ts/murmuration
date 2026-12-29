@@ -76,6 +76,32 @@ pub fn is_left(kept: Option<&Kept>, all: bool) -> Result<(), String> {
     }
 }
 
+/// Saving keeps the profiles that are not active too. One that this service changed and that was not read since: what is in it
+/// cannot be on the page.
+pub fn is_all_known(kept: Option<&Kept>, now: &Values) -> Result<(), String> {
+    let Some(kept) = kept else {
+        return Ok(());
+    };
+    let now = kept.now.with(now);
+    let before = [Some(&kept.old), kept.stored.as_ref(), kept.tried.as_ref()];
+    let parts = before
+        .into_iter()
+        .flatten()
+        .flat_map(|v| Values::default().parts(v));
+    let is_unknown = |p: &Part| match p {
+        Part::Rates(p, _) => now.rates.get(*p).is_none(),
+        Part::Pids(p, _) => now.pids.get(*p).is_none(),
+        _ => false,
+    };
+    match parts.into_iter().find(is_unknown) {
+        Some(part) => Err(format!(
+            "{} not read yet. Select that profile first",
+            part.label()
+        )),
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

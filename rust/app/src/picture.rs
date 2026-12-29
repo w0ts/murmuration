@@ -4,7 +4,7 @@ use std::mem::take;
 
 use home_pages::clearing::Shown;
 use home_pages::dji_page;
-use home_pages::first::{self, CRAFT_SHOWN};
+use home_pages::first;
 use home_pages::home::{Dji, Home, Nav, Place, Receiver, Scan, Search};
 use home_pages::panel::Over;
 use home_pages::recordings::{Card, Making};
@@ -48,7 +48,6 @@ impl App {
             Place::Drone if !has_drone(&self.parts, &self.core.now) => self.section(Place::Receivers, 0),
             Place::Clip => drop(self.recordings.movie(&self.places.card, self.at)),
             Place::Group | Place::Osd => self.given = self.given_now(),
-            Place::Picture => self.photos.only(self.craft.and_then(|i| self.fleet.crafts.get(i)).into_iter()),
             _ => {}
         }
     }
@@ -135,8 +134,6 @@ impl App {
             room: r.room,
             room_waits: self.room.waits(),
             room_why: self.room.why.short(),
-            photos: take(&mut self.photos),
-            camera: self.places.photo.is_some(),
             clearing: Shown::of(&r.favourites, r.not_cleared),
             cable_card,
             craft: self.craft,
@@ -152,7 +149,6 @@ impl App {
         };
         then(&home);
         (self.parts, self.core.now, self.fleet, self.health) = (home.parts, home.services, home.fleet, home.health);
-        self.photos = home.photos;
         (self.readings, self.errors, self.logs, self.given) = (home.readings, home.errors, home.logs, home.given);
         (x.levels, x.note) = (home.scan.levels, home.scan.note);
     }
@@ -202,10 +198,8 @@ impl App {
             Place::Name => self.typing.draw(c),
             Place::Channel => self.with_home(|h| grid::draw(c, h, usize::try_from(sel).ok())),
             Place::Clips => self.draw_gallery(c),
-            Place::Crop => self.draw_crop(c),
             Place::Dji => {
                 let (sel, notice) = (sel.max(0) as usize, self.notice.clone());
-                self.photos.only(dji_page::shown(&self.fleet.crafts, sel));
                 self.with_home(|h| dji_page::draw(c, h, sel, &notice));
             }
             Place::DjiPair => self.with_home(|h| dji_page::draw_pair(c, h, sel.max(0) as usize)),
@@ -213,7 +207,6 @@ impl App {
                 let (was, fills, notice) = (self.focus, self.tile_fills(), self.notice.clone());
                 self.focus = self.with_home(|h| was.fits(h));
                 let focus = self.focus;
-                self.photos.only(self.fleet.crafts.iter().skip(focus.first).take(CRAFT_SHOWN));
                 self.with_home(|h| first::draw(c, h, focus, &notice, fills));
                 self.draw_hold(c);
             }

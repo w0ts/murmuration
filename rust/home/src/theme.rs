@@ -1,13 +1,15 @@
 //! Colours and sizes of every page. The goggles' web page is made from this file, too (os/plugins/airdrop): both change together.
 
 /// Colours, as 0xAARRGGBB
-pub const BACK: u32 = 0xff0a_1113;
-pub const TILE: u32 = 0xff13_2125;
-pub const LIT: u32 = 0xff1d_3438;
-pub const EDGE: u32 = 0xff29_444a;
-pub const TEXT: u32 = 0xffe8_f1f0;
-pub const DIM: u32 = 0xffa5_b8b8;
-pub const ACCENT: u32 = 0xff5f_d4c4;
+pub const BACK: u32 = 0xff0e_0f1b;
+pub const TILE: u32 = 0xff1b_1e34;
+pub const LIT: u32 = 0xff29_2e50;
+pub const EDGE: u32 = 0xff38_3d64;
+pub const TEXT: u32 = 0xffee_eef4;
+pub const DIM: u32 = 0xffb2_b4c2;
+pub const ACCENT: u32 = 0xff8f_9cf0;
+/// Small headings that lie on the background itself: ACCENT has too little contrast there
+pub const HEADING: u32 = 0xffa9_b4f6;
 pub const WARN: u32 = 0xffff_b020;
 pub const BAD: u32 = 0xffff_8a80;
 

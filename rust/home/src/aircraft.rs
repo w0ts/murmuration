@@ -7,7 +7,6 @@ use crate::channels::Source;
 use crate::fleet::{unnamed, Craft, Fleet, MOST, NAME};
 use crate::home::{Home, Place, Typed, Wish};
 use crate::list::gone;
-use crate::photo;
 use crate::rows::{Page, Row};
 use crate::scan::cut;
 use crate::transmitter_pages;
@@ -20,11 +19,8 @@ const REMOVE: i32 = 5;
 const BY_ITSELF: i32 = 6;
 const LATER: i32 = 7;
 const KNOWN: i32 = 8;
-const PICTURE: i32 = 9;
 const RADIO: i32 = 10;
 const HEARD: i32 = 11;
-/// Where it is on the page
-pub const PICTURE_ROW: i32 = 3;
 
 pub fn add<'a>(h: &Home) -> Page<'a> {
     let mut page = Page::new("Manual setup", if h.armed { "Drone armed" } else { "Receiver" });
@@ -46,7 +42,6 @@ fn one<'a>(h: &Home, i: usize, c: &'a Craft) -> Page<'a> {
         Row::new(VIDEO, "Receiver").help(about.help).value(about.name),
         Row::new(CHANNEL, "Channel").value(if c.source == Source::Dji { "Automatic" } else { &c.channel }),
     ];
-    page.rows.extend(photo::row(h, PICTURE, c));
     page.rows.extend(on_radio(h, i, c));
     // the others have no pairing: nobody can tell whose picture it is
     if matches!(c.source, Source::Dji | Source::Fpvos) {
@@ -137,7 +132,7 @@ fn other_video(h: &Home, c: &Craft) -> Craft {
     let next = std::iter::successors(Some(c.source.next()), |s| Some(s.next())).find(|s| h.engine(*s).is_some());
     let source = next.unwrap_or(c.source);
     let channel = if source.mhz(&c.channel).is_some() { &c.channel } else { source.about().usual }.into();
-    Craft { source, channel, name: c.name.clone(), not_id: c.not_id.clone(), picture: c.picture.clone(), radio: c.radio, ..Craft::default() }
+    Craft { source, channel, name: c.name.clone(), not_id: c.not_id.clone(), radio: c.radio, ..Craft::default() }
 }
 
 pub fn press_craft(h: &Home, id: i32, key: Key) -> Vec<Wish> {
@@ -148,7 +143,6 @@ pub fn press_craft(h: &Home, id: i32, key: Key) -> Vec<Wish> {
         NAMED => vec![Wish::Type { title: "Name".into(), text: c.name, key: String::new(), most: NAME, typed: Typed::Name }],
         VIDEO => with(other_video(h, &c)),
         CHANNEL if c.source != Source::Dji => vec![Wish::Go(Place::Channel, -1), Wish::Scan(c.source)],
-        PICTURE => vec![Wish::Go(Place::Picture, 0)],
         RADIO => {
             // the drone's own name is a proposal, no more
             let text = printable(&c.radio.or_else(|| name_of(&c.name)).unwrap_or_default());

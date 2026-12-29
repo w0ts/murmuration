@@ -13,7 +13,7 @@ use crate::field::{Field, Kind};
 use crate::first::draw_craft;
 use crate::fleet::Craft;
 use crate::home::{Home, Place, Wish};
-use crate::kit::{self, area, Area, ACCENT, DIM, GOOD, LIT, TEXT, WARN};
+use crate::kit::{self, area, Area, ACCENT, DIM, GOOD, HEADING, LIT, TEXT, WARN};
 use crate::osd_page;
 use crate::osd_set::RECEIVERS;
 use crate::parts::HOME;
@@ -69,11 +69,6 @@ fn crafts<'a>(h: &'a Home) -> impl Iterator<Item = &'a Craft> {
     h.fleet.crafts.iter().filter(|c| c.source == Source::Dji)
 }
 
-/// The photos that the page needs
-pub fn shown(crafts: &[Craft], sel: usize) -> impl Iterator<Item = &Craft> {
-    crafts.iter().filter(|c| c.source == Source::Dji).skip(first(sel)).take(SHOWN)
-}
-
 fn first(sel: usize) -> usize {
     (sel + 1).saturating_sub(SHOWN)
 }
@@ -115,7 +110,7 @@ pub fn draw(c: &mut impl Canvas, h: &Home, sel: usize, notice: &str) {
     if h.link.linked == Some(true) {
         kit::bars(c, LEFT + WIDE - 60, 190, h.link.signal.unwrap_or(0));
     }
-    c.text(Font::Small, LEFT, TILES_Y - 50, "My DJI drones", ACCENT);
+    c.text(Font::Small, LEFT, TILES_Y - 50, "My DJI drones", HEADING);
     for i in first..n.min(first + SHOWN) {
         let b = tile(i, first);
         match crafts(h).nth(i) {
@@ -202,7 +197,7 @@ pub fn draw_pair(c: &mut impl Canvas, h: &Home, at: usize) {
         kit::center(c, Font::Body, area(0, 790 + i * 54, WIDTH, 54), line, TEXT);
     }
     if at == MODEL && !h.dji.is_empty() {
-        kit::center(c, Font::Small, area(0, 905, WIDTH, 50), &format!("Searching for: {}", h.dji), ACCENT);
+        kit::center(c, Font::Small, area(0, 905, WIDTH, 50), &format!("Searching for: {}", h.dji), HEADING);
     }
     let hint = match at {
         MODEL => "Right: next. Press: DJI screen. Back: return.",

@@ -42,6 +42,11 @@ const TRIES: u32 = 3;
 const HOLDS_MS: i64 = 3000;
 /// Then it may be tried again
 const BROKEN_MS: i64 = 60_000;
+/// The kernel ended it, for want of memory: so long without it, longer each time. Then it stays away until it is switched on anew,
+/// or Home starts anew: that is not kept
+const KILLED_MS: [i64; 3] = [5000, 30_000, 120_000];
+/// It was there that long: what was before does not count any more
+const FORGOTTEN_MS: i64 = 20 * 60_000;
 /// Home's icon says "on" without a picture for that long at most
 const DARK_MS: i64 = 3000;
 /// Its layer is given back within 20 ms
@@ -117,6 +122,8 @@ pub(crate) struct Room {
     ends: Option<i64>,
     tries: u32,
     next: i64,
+    /// So often the kernel ended it
+    killed: usize,
     told: bool,
     shown: bool,
     /// Not shown since then
@@ -170,11 +177,10 @@ impl Room {
 
     /// Every round. `wanted` since: Home is open, nothing stands against it, and the User has it on
     pub(crate) fn step(&mut self, root: &Path, program: &Path, wanted: Option<i64>, now: i64) -> News {
-        self.look_at_program(now);
-        let mut news = News::Nothing;
+        let mut news = if self.look_at_program(now) { News::Broken } else { News::Nothing };
         match wanted {
             None => self.leave(false, now),
-            Some(since) if now - since < RESTS_MS => {}
+            Some(since) if now - since < RESTS_MS || self.killed > KILLED_MS.len() => {}
             Some(_) => news = self.go_on(root, program, now),
         }
         let shows = self.program.is_some() && self.ends.is_none() && tg::is_held(&format!("{}/display/over.lock", home_ui::contract::PATH_RUN));
@@ -270,8 +276,9 @@ impl Room {
         News::Nothing
     }
 
-    fn look_at_program(&mut self, now: i64) {
-        let Some(program) = &mut self.program else { return };
+    /// Whether it stays away from now on
+    fn look_at_program(&mut self, now: i64) -> bool {
+        let Some(program) = &mut self.program else { return false };
         if now - self.started >= HOLDS_MS {
             self.tries = 0;
         }
@@ -282,7 +289,9 @@ impl Room {
                     let _ = program.kill();
                 }
             }
-            Ok(Some(_)) | Err(_) => {
+            ended => {
+                // nobody of ours does that unasked
+                let killed = self.ends.is_none() && ended.is_ok_and(|e| e.is_some_and(child::was_killed));
                 // a few lines, and it has ended: nothing to wait for
                 let mut said = String::new();
                 if let Some(Err(why)) = program.stderr.take().map(|mut e| e.read_to_string(&mut said)) {
@@ -290,7 +299,27 @@ impl Room {
                 }
                 said.lines().for_each(|line| tg::log('I', line));
                 (self.program, self.ends) = (None, None);
+                return killed && self.was_killed(now);
             }
+        }
+        false
+    }
+
+    /// The view closes meanwhile: else the User would look at DJI's with a small Home in it
+    fn was_killed(&mut self, now: i64) -> bool {
+        self.killed = if now - self.started >= FORGOTTEN_MS { 1 } else { self.killed + 1 };
+        self.want = None;
+        let wait = KILLED_MS.get(self.killed - 1);
+        self.next = now + wait.unwrap_or(&0);
+        let then = wait.map_or("off until the setting or Home is started anew".into(), |ms| format!("again in {} s", ms / 1000));
+        tg::log('W', &format!("front camera: home_over was ended by the kernel, {} in a row; {then}", self.killed));
+        wait.is_none()
+    }
+
+    /// It is switched off
+    fn forget_killed(&mut self, now: i64) {
+        if std::mem::take(&mut self.killed) > 0 {
+            self.next = now;
         }
     }
 
@@ -335,7 +364,7 @@ impl App {
         self.places.player.with_file_name("home_over")
     }
 
-    /// These lie on a picture or show one, or are a photo
+    /// These lie on a picture or show one
     pub(crate) fn page_is_opaque(&self) -> bool {
         matches!(
             self.place,
@@ -356,10 +385,7 @@ impl App {
     /// Whether the front camera is seen through this page now, and the ground over it
     pub(crate) fn room_ground(&self) -> Option<u32> {
         // the background is chosen by how it looks
-        let through = self.place != Place::Background
-            && self.room.is_shown()
-            && !self.page_is_opaque()
-            && !matches!(self.place, Place::Clips | Place::Crop | Place::Name);
+        let through = self.place != Place::Background && self.room.is_shown() && !self.page_is_opaque() && !matches!(self.place, Place::Clips | Place::Name);
         through.then_some(ROOM_GROUND)
     }
 
@@ -383,6 +409,9 @@ impl App {
             self.room.leave(true, self.now);
         }
         let on = self.own_setting(ROOM) == "on";
+        if !on {
+            self.room.forget_killed(self.now);
+        }
         let blur = self.blur();
         // it clears DJI's small picture, too. Once the room was on, also while it is off: that part needs seconds to come in, and the
         // room would come back that much later. Not before: the blur is on from the start
@@ -523,6 +552,53 @@ mod tests {
         assert!(is_wanted(&root));
         drop(room);
         assert!(!is_wanted(&root));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn one_that_the_kernel_ends_comes_back_later_each_time_and_then_not_at_all() {
+        let _alone = STARTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let root = std::env::temp_dir().join(format!("home-killed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("run/display")).unwrap();
+        let program = root.join("home_over");
+        fs::write(&program, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut room = Room::default();
+        let mut now = 1000;
+        // asked for, started, killed, and noticed
+        let round = |room: &mut Room, now: i64| {
+            room.step(&root, &program, Some(0), now);
+            room.step(&root, &program, Some(0), now + 100);
+            assert!(room.program.is_some() && is_wanted(&root));
+            child::kill(i32::try_from(room.program.as_ref().unwrap().id()).unwrap()).unwrap();
+            let mut news = News::Nothing;
+            while room.program.is_some() {
+                news = room.step(&root, &program, Some(0), now + 4000);
+            }
+            assert!(!is_wanted(&root));
+            news
+        };
+        for wait in KILLED_MS {
+            assert_ne!(round(&mut room, now), News::Broken);
+            now += 4000 + wait;
+            room.step(&root, &program, Some(0), now - 1);
+            assert!(room.want.is_none());
+        }
+        assert_eq!(round(&mut room, now), News::Broken);
+        // Home closes and opens: it stays away, and that is not said again
+        room.step(&root, &program, None, now + 5000);
+        assert_ne!(room.step(&root, &program, Some(0), now + 100_000_000), News::Broken);
+        assert!(room.want.is_none());
+        // off and on
+        room.forget_killed(now);
+        assert_ne!(round(&mut room, now), News::Broken);
+        // the last one was long ago
+        room.killed = KILLED_MS.len();
+        room.started = 0;
+        assert!(!room.was_killed(FORGOTTEN_MS));
+        assert_eq!(room.killed, 1);
+        drop(room);
         fs::remove_dir_all(&root).unwrap();
     }
 

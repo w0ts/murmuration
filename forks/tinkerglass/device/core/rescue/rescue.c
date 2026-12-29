@@ -23,13 +23,15 @@
 #define TG_BUILD_VERSION "dev"
 #endif
 
-#define BG     0xff0a1214u
-#define ROW    0xff142024u
-#define ROW_ON 0xff1e3438u
-#define ACCENT 0xff5fd4c4u
-#define TEXT   0xffe8f2f0u
-#define MUTED  0xff9fb3b2u
+#define BG     0xff0e101cu
+#define ROW    0xff1a1d30u
+#define ROW_ON 0xff2a2e4fu
+#define ACCENT 0xff8f9cf0u
+#define TEXT   0xffeff0f6u
+#define MUTED  0xffacafbeu
 #define AMBER  0xffffb020u
+
+#define PRODUCT "Murmuration"
 
 #define LEFT_X 160
 #define ROW_W  (TG_UI_W - 2 * LEFT_X)
@@ -129,6 +131,7 @@ static void draw_owed(tg_ui *ui) {
 static int draw(tg_ui *ui, const menu *m) {
     if (m->page == OWED) { draw_owed(ui); return tg_ui_present(ui); }
     tg_ui_rect(ui, 0, 0, TG_UI_W, TG_UI_H, 0, BG);
+    tg_ui_text(ui, TG_FONT_SMALL, LEFT_X, 48, PRODUCT, MUTED);
     tg_ui_text(ui, TG_FONT_TITLE, LEFT_X, 90, "Rescue menu", TEXT);
     if (m->page == MAIN) draw_main(ui, m);
     else if (m->page == CONFIRM) draw_confirm(ui, m);

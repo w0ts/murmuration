@@ -1,5 +1,5 @@
 /*
- * seen.h: a paired aircraft of the user's was switched on (PAIRED.md). Who found it writes, whole each time:
+ * seen.h: a paired aircraft of the user's was switched on. Who found it writes, whole each time:
  *
  *   boot=<boot id> seq=<of the request> source=fpvos
  *   seen id=<stable id> channel=<label> mhz=<n> dbm=<n or -> age_ms=<n> state=<free|busy> name=<to the end of the line>

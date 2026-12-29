@@ -6,10 +6,13 @@ mod craft;
 mod desk;
 mod fc;
 mod find;
+mod inbox;
 mod keep;
 mod line;
 mod list;
 mod msp;
+mod profiles;
+mod record;
 mod state;
 #[cfg(test)]
 mod testing;
@@ -54,6 +57,12 @@ fn old_values(own: &Path) -> std::io::Result<PathBuf> {
     Ok(folder)
 }
 
+/// The active ones.
+fn profiles(seen: &Seen) -> Option<(Option<u8>, Option<u8>)> {
+    let values = &seen.craft.as_ref()?.values;
+    Some((values.rate_profile, values.pid_profile))
+}
+
 pub struct Betaflight<P = Goggles> {
     work: Work,
     root: PathBuf,
@@ -69,9 +78,13 @@ impl<P: Place> Betaflight<P> {
         if seen.session != self.seen.session || seen.craft.is_none() {
             self.desk.clear();
         }
+        if profiles(&seen) != profiles(&self.seen) && seen.session == self.seen.session {
+            self.desk.moved();
+        }
         if seen.done != self.seen.done {
             if let Some(said) = &seen.said {
-                self.desk.done(said);
+                let is_begun = seen.kept.as_ref().is_some_and(|k| k.begun.is_some());
+                self.desk.done(said, is_begun);
                 core.log(said.as_ref().unwrap_or_else(|why| why));
             }
         }
@@ -96,7 +109,7 @@ impl<P: Place> Betaflight<P> {
 
 impl<P: Place> Plugin for Betaflight<P> {
     fn info() -> Info {
-        let help = "Flight controller on USB-C. Propellers off";
+        let help = "Bench only, over USB-C. Propellers and transmitter off";
         Info::new("Betaflight setup", help)
             .setting(
                 Setting::text(NAME, "New craft name", "")

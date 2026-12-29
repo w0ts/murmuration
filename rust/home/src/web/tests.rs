@@ -95,7 +95,7 @@ fn the_recordings_are_those_of_the_gallery() {
     std::fs::write(&small, b"x").unwrap();
     let card = Card { folder: Path::new("/card/DCIM"), clips: &clips, total: 5, movies: &movies, previews: &dir, ..Card::default() };
     let h = Home { card, wall: now, ..Home::default() };
-    let (said, g) = (show_clips(&h, true), Gallery::new(&clips, now));
+    let (said, g) = (show_clips(&h, "", true), Gallery::new(&clips, now));
     assert!(is_json(&said), "{said}");
     // nothing but what the gallery says, and all of it, in its order
     let mut rest = &*said;
@@ -119,14 +119,14 @@ fn the_recordings_are_those_of_the_gallery() {
             && said.contains("\"why\":\"Incomplete or not a video\""),
         "{said}"
     );
-    assert!(show_clips(&Home::default(), false).contains("\"days\":[]"));
+    assert!(show_clips(&Home::default(), "", false).contains("\"days\":[]"));
 }
 
 /// With the recordings comes how to get at the same folder from this computer, and where to switch it on
 #[test]
 fn the_recordings_say_where_the_shared_folder_is() {
     let mut h = home();
-    assert!(!show_clips(&h, false).contains("\"folder\""), "one that is not there");
+    assert!(!show_clips(&h, "", false).contains("\"folder\""), "one that is not there");
     let folder =
         Service { name: "SMB share".into(), help: "For computers".into(), ..of_core("smbshare", vec![], &[("mac", "Mac", "smb://192.168.1.7/Goggles")]) };
     h.services.list.push(folder);
@@ -137,7 +137,7 @@ fn the_recordings_say_where_the_shared_folder_is() {
         if !has_address {
             s.rows.clear();
         }
-        let all = show_clips(&h, false);
+        let all = show_clips(&h, "", false);
         assert!(is_json(&all), "{all}");
         all.split_once("\"folder\":{").unwrap().1.split_once('}').unwrap().0.to_owned()
     };
@@ -442,6 +442,43 @@ fn what_moved_to_receivers() {
     // to be read only, as before
     let page = on;
     assert!(objects(&page, "rows").iter().all(|r| !r.contains("\"most\":") && !r.contains("\"turn\":") && !r.contains("\"press\":")), "{page}");
+}
+
+/// No link leads to the pages of a drone, and a request made by hand changes nothing on them: it would be the one that was last opened
+/// on the goggles. Its buttons from the page may, while that page is open there
+#[test]
+fn a_drones_page_is_only_for_the_goggles() {
+    let list = "craft=none||avata\ncraft=fpvos|CH 15|mini\n";
+    let craft = |n| Home { fleet: crate::fleet::parse(list), craft: Some(n), ..installed() };
+    let h = craft(1);
+    assert_eq!(ask(&h, May::Sure, Place::Craft, 0, "Auto-connect", Key::Ok), Err(NOT_HERE));
+    assert_eq!(ask(&h, May::Sure, Place::Craft, 0, "Receiver", Key::Ok), Err(NOT_HERE));
+    // on all pages that a browser gets
+    let mut drones = 0;
+    for h in [craft(0), h] {
+        for place in Place::LISTS {
+            for at in 0..h.parts.list.len().max(3) {
+                for row in &page(&h, place, at).rows {
+                    let seen = Seen { id: row.id, label: row.label.as_deref().unwrap_or(""), value: &row.value };
+                    for key in [Key::Left, Key::Right, Key::Ok] {
+                        let all = crate::list::press(&h, &nav(place, at), row.id, key);
+                        let changes = |w: &Wish| matches!(w, Wish::Keep(f) if f.crafts != h.fleet.crafts);
+                        if all.iter().any(changes) {
+                            drones += 1;
+                            assert_eq!(wishes(&h, May::Sure, place, at, seen, key), Err(NOT_HERE), "{place:?} {:?}", row.label);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(drones > 5, "{drones}");
+    // what is about no drone goes on
+    let h = craft(0);
+    assert!(ask(&h, May::Change, Place::Controls, 0, "Hold Back: stop receiver", Key::Ok).is_ok());
+    assert!(ask(&h, May::Change, Place::Receivers, 0, "Auto-record, all receivers", Key::Ok).is_ok());
+    let auto = crate::list::press(&h, &nav(Place::Craft, 0), row(&page(&h, Place::Craft, 0), "Auto-connect").id, Key::Ok);
+    assert!(!auto.is_empty() && auto.iter().all(|w| crate::remote::may(&h, Place::Craft, 0, w)));
 }
 
 /// Power stands there, and nothing on it can be pressed

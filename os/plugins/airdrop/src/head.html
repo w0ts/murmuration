@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>@name@</title><style>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>@name@, Murmuration</title><style>
 @font-face{font-family:Home;src:url(/regular.woff2) format('woff2')}
 @font-face{font-family:Home;font-weight:700;src:url(/bold.woff2) format('woff2')}
 :root{color-scheme:dark;@theme@--s:.56;--r:calc(var(--radius)*var(--s));--g:calc(var(--gap)*var(--s));--h:calc(var(--row)*var(--s));--p:calc(var(--pad)*var(--s));--body:calc(var(--letters)*var(--s));--note:calc(var(--small)*var(--s));--tab:34px;--side:40px;--up:env(safe-area-inset-top);--down:env(safe-area-inset-bottom);--near:env(safe-area-inset-left);--far:env(safe-area-inset-right);--list:230px;--left:max(var(--side),var(--near));--right:max(var(--side),var(--far));--tabs:calc(var(--tab) + 17px + var(--up))}
@@ -9,7 +9,13 @@ body{margin:0;background:var(--back);color:var(--text);font:var(--body)/1.3 Home
 main{padding:26px var(--right) calc(34px + var(--down)) var(--left)}
 h1{margin:0 0 22px;font-size:calc(var(--title)*var(--s));line-height:1.25;font-weight:700;overflow-wrap:anywhere}
 .tabs{position:sticky;z-index:2;top:0;display:flex;align-items:center;height:var(--tabs);padding:calc(8px + var(--up)) var(--right) 8px var(--left);background:var(--back);border-bottom:1px solid var(--edge)}
-.name{flex:none;max-width:30vw;margin:0 18px 0 0;font-weight:700;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.name{flex:none;max-width:30vw;margin:0 18px 0 0;line-height:1.15;white-space:nowrap}
+.name>*{display:block;overflow:hidden;text-overflow:ellipsis}
+.name a{font-weight:700}
+.about{max-width:900px}
+.about pre{margin:10px 0 0;font:var(--note)/1.4 ui-monospace,monospace;color:var(--dim);white-space:pre-wrap;overflow-wrap:anywhere}
+.about summary{cursor:pointer}
+.at a{color:var(--accent)}
 nav{display:flex;gap:6px;min-width:0;overflow-x:auto;scrollbar-width:none}
 .tabs nav{flex:1}
 nav a{position:relative;flex:none;display:flex;align-items:center;gap:8px;height:var(--tab);padding:0 var(--p);border:1px solid transparent;border-radius:var(--r);color:var(--dim)}
@@ -100,9 +106,9 @@ dialog p:last-child{display:flex;gap:10px;margin:0}
 .long,.size{bottom:5px}
 .picture .size{right:auto;left:5px;color:var(--dim)}
 .star{top:5px;color:var(--warn)}
-body:has(canvas){--low:0px;--arrow:22px;--shut-x:2px;--shut-y:2px;--under-x:2px;--under-y:2px;--turn-x:2px;--turn-y:2px;height:100vh;overflow:hidden;background:#000;cursor:none}
+body:has(canvas){--low:0px;--arrow:22px;--shut-x:2px;--shut-y:2px;--key:44px;--col:0px;--below:0px;--turn-x:2px;--turn-y:2px;height:100vh;overflow:hidden;background:#000;cursor:none}
 body:has(#off:not([hidden])){--low:calc(var(--tab) + var(--down))}
-canvas,canvas~video{position:fixed;left:0;top:0;width:100%;height:calc(100% - var(--low));object-fit:contain;touch-action:pinch-zoom;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+canvas,canvas~video{position:fixed;left:var(--near);top:0;width:calc(100% - var(--near) - var(--far) - var(--col));height:calc(100% - var(--low) - var(--below));object-fit:contain;touch-action:pinch-zoom;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
 .zoomed canvas,.zoomed video{touch-action:manipulation}
 body:has(canvas) .note{position:fixed;z-index:1;left:50%;top:50%;transform:translate(-50%,-50%);margin:0}
 body:has(canvas) .tabs{position:fixed;left:0;right:0;padding-left:max(var(--left),calc(var(--arrow) + 16px + var(--near)));visibility:hidden;transform:translateY(-101%);transition:transform .2s,visibility .2s}
@@ -115,32 +121,28 @@ body.open .tabs{visibility:visible;transform:none}
 body:has(canvas) main{padding:0}
 #turn{position:fixed;z-index:1;left:var(--turn-x);top:calc(var(--turn-y) + var(--up));min-width:0;width:var(--arrow);height:var(--arrow);min-height:0;padding:0;opacity:.85}
 #arrow.on+#turn{opacity:.55}
-.open #turn,.turned:not(.open) #pad{display:none}
+.open #turn{display:none}
 body.turned{--up:env(safe-area-inset-right);--down:env(safe-area-inset-left);--near:env(safe-area-inset-top);--far:env(safe-area-inset-bottom);--left:max(var(--side),var(--near));--right:max(var(--side),var(--far));--tabs:calc(var(--tab) + 17px + var(--up));position:fixed;left:100%;top:0;width:100vh;width:100dvh;height:100vw;transform-origin:0 0;transform:rotate(90deg)}
 body.over{cursor:default!important}
 #full,#keys{height:var(--tab);margin-left:8px}
-#pad.shut{display:none}
-#back{display:none;position:fixed;z-index:2;right:var(--under-x);bottom:calc(var(--under-y) + var(--down));width:44px;height:44px;min-width:0;padding:8px;border:0;border-radius:16px;background-clip:content-box;opacity:.5;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
-body.live:has(#why[hidden]):has(#off[hidden]):is(:has(#pad[hidden]),.turned:not(.open)):has(#keys:not([hidden])) #back{display:flex}
-#back:focus-visible,#back.down{opacity:1}
-#back.down{background-color:var(--accent);color:var(--back)}
-@media(hover:hover){#back:hover{opacity:1}}
-#pad{position:fixed;z-index:2;right:max(14px,var(--far));bottom:calc(var(--low) + max(14px,var(--down)));width:236px;padding:12px;background:var(--back);border:1px solid var(--edge);border-radius:var(--r)}
-#pad div{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
-#pad button{min-height:44px;padding:0;touch-action:none;user-select:none;-webkit-user-select:none}
-#pad .down{background:var(--accent);color:var(--back)}
-#pad dl{display:grid;grid-template-columns:auto 1fr;gap:2px 14px;margin:12px 2px 0;font-size:var(--note);color:var(--dim)}
-#pad dt{color:var(--text)}
-#pad dd{margin:0}
+#pad{display:none;position:fixed;z-index:1;right:calc(var(--far) + 2px);top:0;bottom:var(--low);width:var(--key);flex-direction:column;justify-content:center;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+body.beside{--col:calc(var(--key) + 4px)}
+body.below{--below:calc(292px + var(--down))}
+body.small{--key:26px}
+.open #pad{top:var(--tabs)}
+.below #pad{top:auto;bottom:calc(var(--low) + var(--down) + 8px);right:8px}
+body.live:is(.beside,.below):has(#why[hidden]):has(#off[hidden]) #pad{display:flex}
+#pad button{flex:0 1 44px;width:100%;min-width:0;min-height:0;padding:4px;border:0;border-radius:14px;background-clip:content-box;opacity:.5;touch-action:none}
+#pad #back{margin-top:12px}
+.small #pad button{flex-basis:32px;padding:2px 0;border-radius:8px}
+#pad .down,#pad button:focus-visible{opacity:1}
+#pad .down{background-color:var(--accent);color:var(--back)}
+@media(hover:hover){#pad button:hover{opacity:1}}
 #off{position:fixed;z-index:1;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;gap:14px;height:calc(var(--tab) + var(--down));margin:0;padding:0 var(--right) var(--down) var(--left);font-size:var(--note);white-space:nowrap;overflow:hidden;color:var(--warn);background:var(--back);border-top:1px solid var(--edge)}
 #late{position:fixed;z-index:3;margin:0;padding:6px 12px;font-size:var(--note);white-space:nowrap;pointer-events:none;background:var(--back);border:1px solid var(--edge);border-radius:var(--r);transform:translate(-50%,calc(-100% - 16px))}
 #off small{overflow:hidden;text-overflow:ellipsis}
 #off.hit{color:var(--back);background:var(--warn)}
 #off.hit small{color:inherit}
-@media(hover:none){#pad{width:min(100vw - 28px,420px)}
-#pad dl{display:none}
-#pad button{min-height:56px}}
-@media(hover:none) and (max-width:520px){body:not(.turned):has(#pad:not([hidden],.shut)) canvas,body:not(.turned):has(#pad:not([hidden],.shut)) video{height:calc(100% - var(--low) - 220px - max(14px,var(--down)))}}
 #player{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;border-radius:0;background:#000;overflow:hidden;cursor:none;outline:none}
 #player.over{cursor:default}
 #player video{display:block;width:100%;height:100%;object-fit:contain}

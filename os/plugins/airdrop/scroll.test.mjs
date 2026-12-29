@@ -117,6 +117,8 @@ beforeEach(async () => {
   await large(960, 540);
   await ask("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
   await open();
+  // the picture alone, but for the tests of the keys
+  if (await run(`const was = localStorage.getItem("pad"); localStorage.setItem("pad", "hidden"); was !== "hidden"`)) await open();
 });
 
 /** Each on its own: the browser joins those that come together. Whether the page kept it to itself. */
@@ -352,22 +354,35 @@ test("while the buttons do not count, nor does this", async () => {
   assert.deepEqual(goggles.words, []);
 });
 
-// ---- Back over the picture ----
+// ---- the keys beside the picture ----
 
-const BACK = `document.getElementById("back")`;
-const place = () => run(`(({ left, top, right, bottom, width, height }) => ({ left, top, right, bottom, width, height }))(${BACK}.getBoundingClientRect())`);
-const isSeen = async () => (await place()).width > 0;
+const boxesOf = () => run(`[...document.querySelectorAll("#pad button")].map((b) => { const { left, top, right, bottom, width, height } = b.getBoundingClientRect(); return { key: b.dataset.key, left, top, right, bottom, width, height }; })`);
+const isSeen = async () => (await boxesOf())[0].width > 0;
+const middle = (b) => [(b.left + b.right) / 2, (b.top + b.bottom) / 2];
+/** Where the picture itself is on the page that is not turned. */
+const pictureBox = () => run(`(() => { const c = document.querySelector("canvas").getBoundingClientRect(), s = Math.min(c.width / 1920, c.height / 1080), left = c.left + (c.width - 1920 * s) / 2, top = c.top + (c.height - 1080 * s) / 2; return { left, top, right: left + 1920 * s, bottom: top + 1080 * s, width: 1920 * s }; })()`);
+/** As it is at first: with the keys. */
+async function withKeys(width, height, set = large) {
+  await set(width, height);
+  await run("localStorage.clear()");
+  await open();
+}
 
-test("Back is pressed and held as on the pad, and never what is below", async () => {
-  const b = await place(), at = [b.left + b.width / 2, b.top + b.height / 2];
-  assert.ok(b.width >= 44 && b.height >= 44);
-  assert.equal(await run(`${BACK}.getAttribute("aria-label")`), "Back");
-  await drag(at);
-  assert.deepEqual(goggles.words, ["back"]);
+test("six keys, each pressed and held, and never what is below", async () => {
+  await withKeys(1180, 700);
+  const all = await boxesOf();
+  assert.deepEqual(all.map((b) => b.key), ["up", "left", "ok", "right", "down", "back"]);
+  assert.ok(all.every((b) => b.width >= 44 && b.height >= 44 && b.left === all[0].left), "one column");
+  assert.ok(all.every((b, i) => !i || b.top >= all[i - 1].bottom));
+  for (const b of all) {
+    goggles.words = [];
+    await drag(middle(b));
+    assert.deepEqual(goggles.words, [b.key]);
+  }
   goggles.words = [];
-  await mouse("mousePressed", ...at);
+  await mouse("mousePressed", ...middle(all[5]));
   await sleep(700);
-  await mouse("mouseReleased", ...at);
+  await mouse("mouseReleased", ...middle(all[5]));
   await sleep(100);
   assert.ok(goggles.words.length >= 3 && goggles.words.every((w) => w === "back"), "held");
   const { length } = goggles.words;
@@ -375,54 +390,129 @@ test("Back is pressed and held as on the pad, and never what is below", async ()
   assert.equal(goggles.words.length, length, "let go");
   // Enter is still the goggles'
   assert.equal(await run("document.activeElement === document.body"), true);
-  // a finger that goes on over the picture, and the wheel on it
+  // between them, and the wheel on them
   goggles.words = [];
-  await drag(at, [at[0] - 60, at[1] - 60], [400, 200], [400, 100]);
-  await ask("Input.dispatchMouseEvent", { type: "mouseWheel", x: at[0], y: at[1], deltaX: 0, deltaY: 300 });
+  await sleep(400);
+  await drag([middle(all[5])[0], all[5].top - 6]);
+  // Chrome gives it to the nearest key
+  assert.ok(goggles.words.every((w) => !w.startsWith("ok@")), `${goggles.words}`);
+  goggles.words = [];
+  await ask("Input.dispatchMouseEvent", { type: "mouseWheel", x: middle(all[2])[0], y: middle(all[2])[1], deltaX: 0, deltaY: 300 });
   await sleep(200);
-  assert.ok(goggles.words.length && goggles.words.every((w) => w === "back"), `${goggles.words}`);
+  assert.deepEqual(goggles.words, []);
+  assert.deepEqual(await run(`(({ touchAction, userSelect }) => [touchAction, userSelect])(getComputedStyle(document.querySelector("#pad button")))`), ["none", "none"]);
 });
 
-test("Back is there while it counts, and only one", async () => {
+test("a finger that leaves its key lets go, and a second finger has its own", async () => {
+  await withKeys(1180, 700);
+  const [up, , , , down] = await boxesOf(), held = () => run(`document.querySelector("#pad .down")?.dataset.key ?? ""`);
+  await touch("touchStart", middle(up));
+  await touch("touchMove", [up.left + 5, up.top + 5]);
+  assert.equal(await held(), "up", "on its key");
+  await touch("touchMove", [up.left - 60, up.top]);
+  await sleep(100);
+  assert.equal(await held(), "");
+  await touch("touchMove", middle(up));
+  await sleep(300);
+  assert.equal(await held(), "", "nor again before it is lifted");
+  await touch("touchEnd");
+  await sleep(100);
+  const { length } = goggles.words;
+  await sleep(500);
+  assert.equal(goggles.words.length, length);
+  // the first one is lifted while the second one stays
+  await touch("touchStart", middle(up));
+  await ask("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [up, down].map((b, id) => ({ x: middle(b)[0], y: middle(b)[1], id })) });
+  assert.equal(await held(), "down");
+  await ask("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: middle(down)[0], y: middle(down)[1], id: 1 }] });
+  await sleep(100);
+  assert.equal(await held(), "down");
+  // the goggles say no more
+  goggles.off = "drone connected";
+  await sleep(500);
+  assert.equal(await held(), "");
+  assert.equal(await isSeen(), false);
+  await touch("touchEnd");
+});
+
+test("the keys are there while they count, and as chosen", async () => {
   goggles.isDark = true;
-  await open();
+  await withKeys(1180, 700);
   assert.equal(await isSeen(), false, "no picture so far");
   goggles.watcher.write(record("P", PICTURE));
   await sleep(100);
   assert.equal(await isSeen(), true);
-  await run(`document.getElementById("keys").click()`);
-  assert.equal(await isSeen(), false, "the pad has one");
-  await run(`document.getElementById("keys").click()`);
-  assert.equal(await isSeen(), true);
-  // with the tabs open it is pressed, too
-  await run(`document.getElementById("arrow").click()`);
-  const b = await place();
-  await drag([b.left + 22, b.top + 22]);
-  assert.deepEqual(goggles.words, ["back"]);
+  const before = await pictureBox();
   goggles.watcher.write(record("T", "Screen not available"));
   await sleep(100);
   assert.equal(await isSeen(), false, "no picture");
+  assert.deepEqual(await pictureBox(), before, "it does not jump");
   goggles.watcher.write(record("T", ""));
   await sleep(100);
+  goggles.isDark = false;
+  await run(`document.getElementById("keys").click()`);
+  assert.equal(await isSeen(), false);
+  const { left, right } = await pictureBox();
+  assert.ok(Math.abs(left - (1180 - right)) < 1, "in the middle again");
+  await open();
+  assert.equal(await isSeen(), false, "remembered");
+  await run(`document.getElementById("keys").click()`);
   assert.equal(await isSeen(), true);
-  for (const off of ["Remote control off", "drone connected"]) {
-    goggles.off = off;
-    await sleep(1200);
-    assert.equal(await isSeen(), false, off);
+  await open();
+  assert.equal(await isSeen(), true);
+  for (const isThere of [false, true]) {
+    for (const type of ["keyDown", "keyUp"]) await ask("Input.dispatchKeyEvent", { type, key: "i", code: "KeyI" });
+    assert.equal(await isSeen(), isThere, "the key I");
+  }
+  // on a low page, too, the open tabs lie on no key
+  await large(844, 340);
+  await run(`document.getElementById("arrow").click()`);
+  await sleep(300);
+  const bar = await boxOf(".tabs"), all = await boxesOf();
+  assert.ok(all[0].top >= bar.bottom && all[5].bottom <= 340, `${bar.bottom} ${all[0].top} ${all[5].bottom}`);
+});
+
+test("the keys cost no picture where there is black, and lie on none of it", async () => {
+  const most = (w, h) => Math.min(w, h * 16 / 9);
+  // tablets, phones and windows: how much smaller the picture may be
+  for (const [w, h, less] of [[1180, 612, 0], [1180, 634, 0], [1180, 700, 0.045], [820, 1106, 0], [852, 393, 0], [844, 340, 0], [390, 664, 0], [667, 375, 0.08], [1024, 580, 0.05]]) {
+    await withKeys(w, h);
+    const p = await pictureBox(), all = await boxesOf(), scale = p.width / most(w, h);
+    assert.ok(scale >= 0.999 - less, `${w} x ${h}: ${scale}`);
+    assert.ok(all.every((b) => b.width >= 44 && b.height >= 44 && b.right <= w && b.bottom <= h && b.top >= 0 && b.right > w - 12), `${w} x ${h}`);
+    assert.ok(all.every((b) => b.left >= p.right - 0.5 || b.top >= p.bottom), `${w} x ${h}: over the picture`);
+    goggles.words = [];
+    await sleep(400);
+    await drag([p.left + p.width * 0.75, p.top + 20]);
+    assert.ok(goggles.words[0]?.includes("@"), `${w} x ${h}: ${goggles.words}, ${await run("document.getElementById(\"late\").textContent")}`);
+    const [x] = goggles.words[0].split("@")[1].split(",").map(Number);
+    assert.ok(Math.abs(x - 1440) <= 4, `${w} x ${h}: ${goggles.words[0]}`);
   }
 });
 
-test("Back is beside the picture where there is room", async () => {
-  for (const [w, h] of [[390, 844], [844, 390], [1440, 960], [1024, 768], [667, 375], [1920, 1080]]) {
-    await large(w, h);
-    await sleep(150);
-    const b = await place(), scale = Math.min(w / 1920, h / 1080);
-    const [side, above] = [(w - 1920 * scale) / 2, (h - 1080 * scale) / 2];
-    assert.ok(b.right <= w && b.bottom <= h && b.right > w - 70 && b.bottom > h - 80, `${w} x ${h}`);
-    if (side >= 44) assert.ok(b.left >= w - side, `${w} x ${h}`);
-    else if (above >= 44) assert.ok(b.top >= h - above, `${w} x ${h}`);
-    else assert.ok(b.left >= w - side - 45 && Math.abs(b.bottom - (h - above - 54 * scale)) < 1, `${w} x ${h}`);
-  }
+test("with a mouse the keys are small where they would cost picture", async () => {
+  await ask("Emulation.setTouchEmulationEnabled", { enabled: false });
+  try {
+    for (const [w, h, wide] of [[1440, 810, 26], [1440, 760, 44]]) {
+      await withKeys(w, h);
+      const [b] = await boxesOf(), p = await pictureBox();
+      assert.equal(b.width, wide);
+      assert.ok(p.width / Math.min(w, h * 16 / 9) > 0.975 && b.left >= p.right - 0.5);
+    }
+  } finally { await ask("Emulation.setTouchEmulationEnabled", { enabled: true }); }
+});
+
+test("beside a notch the picture and the keys are clear of it", async () => {
+  await ask("Emulation.setSafeAreaInsetsOverride", { insets: { left: 59, right: 59, bottom: 21, top: 0 } });
+  try {
+    await withKeys(852, 393);
+    const p = await pictureBox(), all = await boxesOf();
+    assert.ok(p.left >= 59 && all.every((b) => b.right <= 852 - 59 && b.left >= p.right - 0.5), JSON.stringify([p, all[0]]));
+    await sleep(400);
+    await drag([p.left + p.width / 4, p.top + p.width / 8]);
+    const [x, y] = goggles.words[0].split("@")[1].split(",").map(Number);
+    assert.ok(Math.abs(x - 480) <= 4 && Math.abs(y - 240) <= 4, goggles.words[0]);
+  } finally { await ask("Emulation.setSafeAreaInsetsOverride", { insets: { left: 0, right: 0, bottom: 0, top: 0 } }); }
 });
 
 // ---- a phone held upright ----
@@ -432,7 +522,7 @@ const boxOf = (what) => run(`(({ left, top, right, bottom, width, height }) => (
 /** A phone of 400 x 720: the picture is 1280 x 720 thirds of the goggles' across, and fills 711 x 400 of it. */
 async function hold(width = 400, height = 720) {
   await phone(width, height);
-  await run("localStorage.clear()");
+  await run(`localStorage.clear(); localStorage.setItem("pad", "hidden")`);
   await open();
 }
 /** The goggles' point on the turned page: its top is at the right. */
@@ -489,14 +579,6 @@ test("a computer and a tablet are never turned", async () => {
   } finally { await ask("Emulation.setTouchEmulationEnabled", { enabled: true }); }
 });
 
-test("without the buttons, the upright picture does not open them for later", async () => {
-  await hold();
-  // as it is while remote control is off
-  await run(`document.getElementById("keys").hidden = true; document.getElementById("turn").click()`);
-  assert.equal(await isTurned(), false);
-  assert.equal(await run(`document.getElementById("pad").hidden`), true);
-});
-
 test("turned, a tap in each corner is meant there", async () => {
   await hold();
   for (const [x, y] of [[300, 60], [1880, 40], [40, 1040], [1600, 1040], [960, 540]]) {
@@ -529,27 +611,47 @@ test("turned, up and down are those of the picture", async () => {
   assert.deepEqual(goggles.words, [], "sideways");
 });
 
-test("turned, Back and the arrow are in the picture's corners", async () => {
-  for (const [w, h] of [[400, 720], [390, 844], [375, 553]]) {
+test("turned, the keys are at the right for whoever holds it across, and nothing is lost of the picture", async () => {
+  for (const [w, h] of [[390, 844], [393, 695], [375, 553]]) {
     await hold(w, h);
-    const [b, a, t] = [await boxOf("#back"), await boxOf("#arrow"), await boxOf("#turn")];
-    assert.ok(b.left >= 0 && b.left < 60 && b.bottom <= h && b.bottom > h - 70, "bottom right");
+    await run(`document.getElementById("keys").click()`);
+    const all = await boxesOf(), c = await boxOf("canvas"), a = await boxOf("#arrow"), t = await boxOf("#turn");
+    assert.ok(all.every((b) => b.width >= 43 && b.height >= 44 && b.left >= 0 && b.right <= w && b.top >= c.bottom - 1 && b.bottom <= h), `${w} x ${h}: ${JSON.stringify(all)}`);
+    assert.ok(all.every((b, i) => !i || b.right <= all[i - 1].left), "from the top of the turned picture down");
+    if (h === 844) assert.ok(c.height * 9 / 16 >= 390, "as large as before");
     assert.ok(a.right <= w && a.right > w - 60 && a.top >= 0 && a.top < 40, "top left");
     assert.ok(t.width > 0 && (t.top >= a.bottom || t.right <= a.left), "beside the arrow");
-    goggles.words = [];
-    await drag([b.left + 22, b.top + 22]);
-    assert.deepEqual(goggles.words, ["back"]);
+    for (const b of [all[0], all[5]]) {
+      goggles.words = [];
+      await drag(middle(b));
+      assert.deepEqual(goggles.words, [b.key]);
+    }
   }
 });
 
-test("the upright picture is chosen, with the buttons below, and remembered", async () => {
+test("turned, the picture and the keys are clear of a notch, and a tap is meant where it is", async () => {
+  await ask("Emulation.setSafeAreaInsetsOverride", { insets: { left: 0, right: 0, top: 59, bottom: 34 } });
+  try {
+    await hold(393, 852);
+    await run(`document.getElementById("keys").click()`);
+    const c = await boxOf("canvas"), all = await boxesOf();
+    assert.ok(c.top >= 59 && all.every((b) => b.top >= c.bottom - 1 && b.bottom <= 852 - 34), JSON.stringify([c, all[0]]));
+    const scale = Math.min(c.height / 1920, c.width / 1080), top = c.top + (c.height - 1920 * scale) / 2, right = c.right - (c.width - 1080 * scale) / 2;
+    goggles.words = [];
+    await sleep(400);
+    await drag([right - 240 * scale, top + 480 * scale]);
+    near(goggles.words[0], 480, 240);
+  } finally { await ask("Emulation.setSafeAreaInsetsOverride", { insets: { left: 0, right: 0, bottom: 0, top: 0 } }); }
+});
+
+test("the upright picture is chosen, with the keys below, and remembered", async () => {
   await hold(390, 664);
-  await run(`document.getElementById("turn").click()`);
+  await run(`document.getElementById("keys").click(); document.getElementById("turn").click()`);
   await sleep(150);
   const isUpright = async () => {
     assert.equal(await isTurned(), false);
     const [c, p] = [await boxOf("canvas"), await boxOf("#pad")];
-    assert.ok(p.width > 0 && (c.height + 390 * 9 / 16) / 2 <= p.top, "the buttons are below the picture");
+    assert.ok(p.width > 0 && c.width === 390 && (c.height + 390 * 9 / 16) / 2 <= p.top, "the keys are below the picture");
   };
   await isUpright();
   goggles.words = [];
@@ -566,11 +668,7 @@ test("the upright picture is chosen, with the buttons below, and remembered", as
   await run(`document.getElementById("turn").click()`);
   await sleep(150);
   assert.equal(await isTurned(), true);
-  assert.equal((await boxOf("#pad")).width, 0, "no room for the buttons");
-  assert.equal(await isSeen(), true, "so Back is there");
-  await run(`document.getElementById("arrow").click()`);
-  await sleep(300);
-  assert.ok((await boxOf("#pad")).width > 0);
+  assert.equal(await isSeen(), true);
   await open();
   assert.equal(await isTurned(), true);
 });

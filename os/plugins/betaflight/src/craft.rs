@@ -3,12 +3,16 @@
 use crate::fc::{self, Band, Identity, Status};
 use crate::line::{Fault, Line};
 use crate::msp::command::*;
+use crate::profiles::Profiles;
 use crate::values::{Battery, Pids, Rates, Values, Vtx, VtxState};
 
 /// Betaflight's table of channels has no more of either.
 const TABLE_MAX: u8 = 8;
+const TRIES: usize = 3;
 /// From this version on Betaflight has sliders that calculate PIDs.
 const SLIDERS_SINCE: u8 = 44;
+/// From this version on there are battery profiles.
+const BATTERY_PROFILES_SINCE: u8 = 48;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Craft {
@@ -17,6 +21,8 @@ pub struct Craft {
     /// In hundredths of a volt.
     pub voltage: u16,
     pub values: Values,
+    /// Only to look at: from 2026.6 on it belongs to a battery profile, and the flight controller may change to another one.
+    pub battery: Option<Battery>,
     /// The VTX answers the flight controller.
     pub has_vtx: bool,
     /// Betaflight's sliders are in use: its own program may set the PIDs again.
@@ -61,21 +67,41 @@ fn vtx(line: &mut Line) -> Result<Option<VtxState>, Fault> {
 
 /// As they are now, for the profiles that are active.
 pub fn values(line: &mut Line) -> Result<Values, Fault> {
-    let status = status(line)?;
+    values_at(line).map(|(_, values)| values)
+}
+
+/// A switch may change the profile between two questions: then once more.
+fn values_at(line: &mut Line) -> Result<(Status, Values), Fault> {
+    let mut before = status(line)?;
+    for _ in 0..TRIES {
+        let values = values_of(line, &before)?;
+        let after = status(line)?;
+        let is_same = (
+            before.rate_profile,
+            before.pid_profile,
+            before.battery_profile,
+        ) == (after.rate_profile, after.pid_profile, after.battery_profile);
+        if is_same {
+            return Ok((after, values));
+        }
+        before = after;
+    }
+    Err(Fault::Silent)
+}
+
+fn values_of(line: &mut Line, status: &Status) -> Result<Values, Fault> {
+    let battery = may(line.ask(BATTERY_CONFIG, &[]), Battery::read)?;
     let rates = may(line.ask(RC_TUNING, &[]), Rates::read)?;
     let pids = may(line.ask(PID, &[]), Pids::read)?;
     let name = |p: &[u8]| String::from_utf8(p.into()).ok();
     Ok(Values {
         name: may(line.ask(NAME, &[]), name)?,
         vtx: vtx(line)?.map(|v| v.vtx),
-        battery: may(line.ask(BATTERY_CONFIG, &[]), Battery::read)?,
+        battery: battery.filter(|_| status.battery_profile.is_none()),
         rate_profile: Some(status.rate_profile),
         pid_profile: Some(status.pid_profile),
-        rates: rates
-            .map(|r| (status.rate_profile, r))
-            .into_iter()
-            .collect(),
-        pids: pids.map(|p| (status.pid_profile, p)).into_iter().collect(),
+        rates: Profiles::one(status.rate_profile, rates),
+        pids: Profiles::one(status.pid_profile, pids),
     })
 }
 
@@ -90,7 +116,6 @@ impl Craft {
         }
         let mut craft = Craft {
             identity,
-            values: values(line)?,
             ..Craft::default()
         };
         if let Some(state) = vtx(line)? {
@@ -111,12 +136,18 @@ impl Craft {
             craft.has_sliders = mode.is_some_and(|m| m != 0);
         }
         craft.look(line)?;
+        // the status says so too: both have to
+        let has_profiles = craft.status.battery_profile.is_some();
+        if has_profiles != (craft.identity.api.1 >= BATTERY_PROFILES_SINCE) {
+            return Err(Fault::Strange);
+        }
         Ok(craft)
     }
 
-    /// What changes by itself.
+    /// What changes by itself, or from the transmitter.
     pub fn look(&mut self, line: &mut Line) -> Result<(), Fault> {
-        self.status = status(line)?;
+        (self.status, self.values) = values_at(line)?;
+        self.battery = may(line.ask(BATTERY_CONFIG, &[]), Battery::read)?;
         self.voltage = may(line.ask(ANALOG, &[]), fc::voltage)?.unwrap_or(0);
         Ok(())
     }

@@ -7,6 +7,7 @@ from=$1 tree=$here/tree
 shift
 copy() { mkdir -p "$tree/$(dirname "$1")"; rsync -a --exclude target --exclude out --exclude .git "$from/$1" "$tree/$(dirname "$1")/"; }
 rm -rf "$tree"
+copy os/package/NOTICE   # the web page's About shows it
 mkdir -p "$here/out"
 for part in rust os/sys os/plugins mods/home forks/tinkerglass/device/lib/ui forks/tinkerglass/device/runtime/common forks/tinkerglass/device/sdk forks/tinkerglass/host/core/test/private-cases.txt; do copy "$part"; done
 ln -s mods/home "$tree/home"

@@ -127,6 +127,14 @@ impl Door {
         self.judge(&base64(&sent), peer, now)
     }
 
+    /// Whether this device had the right login once.
+    pub fn knows(&self, peer: IpAddr) -> bool {
+        self.tries
+            .peers
+            .iter()
+            .any(|p| p.known && p.address == peer)
+    }
+
     /// No login at all is no mistake.
     fn known_by(&mut self, login: &[u8], peer: IpAddr, now: Instant) -> Entry {
         if login.is_empty() {

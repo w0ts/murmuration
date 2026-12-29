@@ -15,6 +15,7 @@ Our own files are AGPL-3.0-or-later, also those without a licence line. This is 
 | — Open8030; gehee/fpvOS; CEVA-X reference | MIT; GPL-3.0; AGPL-3.0 | `THIRD-PARTY-NOTICES` there |
 | ELRS Backpack, Aircraft List, Real View Wide, `mods/` | AGPL-3.0-or-later | `LICENSE`, `NOTICE` there |
 | Network, AirDrop, Screencast, converted to Rust, `os/plugins` | AGPL-3.0-or-later | `NOTICE` in each |
+| Betaflight setup, `os/plugins/betaflight`: new code after [BF Configurator](https://github.com/kalabayevaltair/tinkerglass-mod-bfconfig) by kalabayevaltair; messages and limits read in Betaflight's source (GPL-3.0) | AGPL-3.0-or-later | `NOTICE` there |
 | Backgrounds `mods/home/assets/{aurora,stars}.jpg` | AGPL-3.0-or-later, made by tinkerglass's own code | `forks/tinkerglass/mods/background` |
 | OSD letters `*.dpf`, `goggles-inav.ofa` of INAV and Betaflight | GPL-3.0 | `mods/home/assets/LICENSE-GPL3.txt`, `FONTS.md` |
 | Atkinson Hyperlegible: `*.ttf`, `*.tgf`, `*.woff2`, `*-atkinson.*` | SIL OFL 1.1 | `mods/home/assets/OFL.txt`, `forks/tinkerglass/device/lib/ui/font/OFL.txt` |

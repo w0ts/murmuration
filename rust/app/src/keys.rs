@@ -55,7 +55,7 @@ impl App {
         }
         let along = matches!(key, Key::Left | Key::Right);
         // it changes a number, or the place in a recording: not without knowing when it ends
-        let changes = self.place == Place::Bar || (along && !matches!(self.place, Place::Home | Place::Channel | Place::Name | Place::Clips | Place::Crop));
+        let changes = self.place == Place::Bar || (along && !matches!(self.place, Place::Home | Place::Channel | Place::Name | Place::Clips));
         if changes && !self.lets_go[0].is_told() {
             return false;
         }
@@ -64,7 +64,7 @@ impl App {
                 let focus = self.focus;
                 self.with_home(|h| first::goes_on(h, focus, key))
             }
-            Place::Channel | Place::Name | Place::Crop => true,
+            Place::Channel | Place::Name => true,
             Place::Play => along,
             Place::Bar => self.bar_goes_on(key),
             Place::Clips => self.gallery_goes_on(key),
@@ -228,7 +228,6 @@ impl App {
                 self.grant_all(wishes);
             }
             Place::Clips => self.gallery_key(key),
-            Place::Crop => self.crop_key(key),
             Place::Dji | Place::DjiPair => {
                 self.notice.clear();
                 let (pair, mut sel) = (self.place == Place::DjiPair, self.sel.max(0) as usize);

@@ -32,13 +32,18 @@ use crate::shown::Shown;
 use crate::trust;
 use crate::watch::{Show, Viewer};
 
+#[path = "place.rs"]
+mod place;
 #[path = "visit.rs"]
 mod visit;
 #[cfg(test)]
 pub use visit::VISITORS;
 
-/// Browsers at once. One more takes the place of the one that has not said for the longest time what it wants.
+/// Browsers at once over the network. One more takes the place of somebody who is not in: see [`place`].
 pub const PLACES: usize = 8;
+/// More of them for the USB cable, which nobody in the network can take. A browser opens so many at once.
+pub const CABLE_PLACES: usize = 6;
+const ALL_PLACES: usize = PLACES + CABLE_PLACES;
 /// Of them, so many can watch the screen: the others still get their recordings.
 pub const WATCHERS: usize = 3;
 pub const REQUEST_MAX: usize = 4096;
@@ -75,8 +80,10 @@ pub struct Config {
     pub media: Arc<dyn Media>,
     /// How often it looks whether it may go on.
     pub look: Duration,
-    /// A browser that sends no whole request, or takes nothing, for this long is dropped.
+    /// A browser that takes nothing for this long is dropped.
     pub idle: Duration,
+    /// One whose request is not whole after this, however it comes.
+    pub whole: Duration,
     /// The buttons may be pressed from the page "Screen".
     pub remote: bool,
     /// Who has no login gets a receiver's picture, and nothing else.
@@ -169,7 +176,7 @@ impl Server {
             bell,
             rung,
             tell,
-            clients: Default::default(),
+            clients: std::array::from_fn(|_| None),
             paused: None,
             show: None,
             guests: None,
@@ -264,6 +271,8 @@ struct Client {
     over_cable: bool,
     /// It was let in without a login: it never sees one.
     is_free: bool,
+    /// With the login, over the cable or in a trusted network. Nobody is until the request was looked at.
+    is_in: bool,
     request: Vec<u8>,
     does: Does,
 }
@@ -294,7 +303,8 @@ struct Serving {
     bell: UnixStream,
     rung: UnixStream,
     tell: Sender<Event>,
-    clients: [Option<Client>; PLACES],
+    /// Those of the network, then those of the cable.
+    clients: [Option<Client>; ALL_PLACES],
     paused: Option<String>,
     /// Only while somebody watches.
     show: Option<Show>,
@@ -348,7 +358,15 @@ impl Serving {
                 self.look_at_visitors();
             }
             for client in &mut self.clients {
-                client.take_if(|c| now.duration_since(c.last) > self.config.idle);
+                client.take_if(|c| {
+                    let asks = matches!(c.does, Does::Ask);
+                    let longest = if asks {
+                        self.config.whole
+                    } else {
+                        self.config.idle
+                    };
+                    now.duration_since(c.last) > longest
+                });
             }
             self.count();
             let now = Instant::now();
@@ -363,7 +381,7 @@ impl Serving {
             }
             self.choose();
             self.mind_visitors();
-            for i in 0..PLACES {
+            for i in 0..ALL_PLACES {
                 let watches = |c: &Client| matches!(c.does, Does::Watch(_) | Does::Visit(_));
                 if ready.clients[i]
                     || ready.picture && self.clients[i].as_ref().is_some_and(watches)
@@ -383,18 +401,17 @@ impl Serving {
     /// `early`: no recording is sent now.
     fn wait(&self, longest: Duration, early: bool) -> io::Result<Ready> {
         // when all are busy a new browser waits, it is not turned away
-        let listens = if self.place().is_some() {
-            PollFlags::IN
-        } else {
-            PollFlags::empty()
+        let listens = |over_cable| match self.place(over_cable) {
+            Some(_) => PollFlags::IN,
+            None => PollFlags::empty(),
         };
         let mut all = vec![
             PollFd::new(&self.ended, PollFlags::IN),
-            PollFd::new(&self.listener, listens),
+            PollFd::new(&self.listener, listens(false)),
             PollFd::new(&self.rung, PollFlags::IN),
         ];
         let fixed = all.len() + usize::from(self.cable.is_some());
-        all.extend(self.cable.iter().map(|c| PollFd::new(c, listens)));
+        all.extend(self.cable.iter().map(|c| PollFd::new(c, listens(true))));
         let mut places = vec![];
         for (i, client) in self.clients.iter().enumerate() {
             let Some(client) = client else { continue };
@@ -428,18 +445,6 @@ impl Serving {
             ready.clients[place] = is(fd);
         }
         Ok(ready)
-    }
-
-    /// For a new browser: a free one, else that of the one that has not finished its request for the longest time.
-    fn place(&self) -> Option<usize> {
-        let asks = |i: &usize| {
-            self.clients[*i]
-                .as_ref()
-                .filter(|c| matches!(c.does, Does::Ask))
-                .map(|c| (c.last, *i))
-        };
-        let free = self.clients.iter().position(Option::is_none);
-        free.or_else(|| (0..PLACES).filter_map(|i| asks(&i)).min().map(|(_, i)| i))
     }
 
     /// A browser that is gone, or was dropped because of a pause meanwhile, leaves its place free.
@@ -503,7 +508,7 @@ impl Serving {
     }
 
     fn seat(&mut self, stream: TcpStream, peer: IpAddr, over_cable: bool) {
-        let Some(place) = self.place() else {
+        let Some(place) = self.place(over_cable) else {
             return;
         };
         if stream.set_nonblocking(true).is_ok() {
@@ -514,6 +519,7 @@ impl Serving {
                 peer,
                 over_cable,
                 is_free: false,
+                is_in: false,
                 request: vec![],
                 does: Does::Ask,
             });
@@ -603,6 +609,7 @@ impl Serving {
             self.tell(Event::Log(format!("a wrong login from {}", client.peer)));
         }
         client.is_free = entry == Entry::Free;
+        client.is_in = matches!(entry, Entry::In | Entry::Free);
         if !matches!(entry, Entry::In | Entry::Free) {
             // the login page has them, too
             let letters = matches!(entry, Entry::Ask).then(|| answer::letters(request));
@@ -890,7 +897,7 @@ struct Ready {
     new: bool,
     cable: bool,
     picture: bool,
-    clients: [bool; PLACES],
+    clients: [bool; ALL_PLACES],
 }
 
 impl Client {

@@ -27,6 +27,12 @@ test("name, version and parts come from one place each", () => reading({}, (home
   assert.equal(fileName(p.name, p.version), "goggles-system-0.6.0-dev.zip");
 }));
 
+test("a part behind a switch is in it only with the switch", () => reading({ "b/mod.json": '{"id":"b"}',
+  "os/package/parts.json": JSON.stringify({ services: { dir: "os/package" }, parts: [{ dir: "a" }, { dir: "b", only_with: "WITH_B" }] }) }, (home) => {
+  const ids = (env: NodeJS.ProcessEnv) => readParts(home, env).parts.map((p) => p.id);
+  assert.deepEqual([ids({}), ids({ WITH_B: "" }), ids({ WITH_B: "0" }), ids({ WITH_B: "1" })], [["a"], ["a"], ["a"], ["a", "b"]]);
+}));
+
 test("a part that is missing or there twice, and an impossible name or version, end the build", () => {
   const list = (...dirs: string[]) => ({ "os/package/parts.json": JSON.stringify({ services: { dir: "os/package" }, parts: dirs.map((dir) => ({ dir })) }) });
   const cases: [Record<string, string>, RegExp][] = [[list("b"), /b has no mod\.json/], [list("a", "a"), /a is there twice/], [list("os/package"), /screencast is there twice/],

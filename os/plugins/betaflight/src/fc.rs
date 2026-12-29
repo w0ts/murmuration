@@ -1,5 +1,5 @@
-//! What the flight controller says about itself. The places of the bytes are those of Betaflight 4.1 to 2025.12 (MSP API
-//! 1.42 to 1.47), `src/main/msp/msp.c` there.
+//! What the flight controller says about itself. The places of the bytes are those of Betaflight 4.1 to 2026.12 (MSP API
+//! 1.42 to 1.49), `src/main/msp/msp.c` there.
 
 pub fn u16_at(p: &[u8], at: usize) -> Option<u16> {
     let two = p.get(at..at + 2)?;
@@ -30,7 +30,7 @@ pub struct Identity {
 }
 
 /// The oldest and the newest MSP that this was checked against.
-const KNOWN: std::ops::RangeInclusive<u8> = 42..=47;
+const KNOWN: std::ops::RangeInclusive<u8> = 42..=49;
 
 impl Identity {
     /// Why nothing may be written to it.
@@ -90,6 +90,8 @@ pub struct Status {
     pub pid_profile: u8,
     pub pid_profiles: u8,
     pub rate_profile: u8,
+    /// None: this version has no such profiles.
+    pub battery_profile: Option<u8>,
     pub load: u16,
     /// Why it does not arm, a bit for each reason; the last of `reasons` is the arm switch.
     pub blocks: u32,
@@ -140,6 +142,8 @@ impl Status {
             load: u16_at(p, 11)?,
             pid_profiles: p[13],
             rate_profile: p[14],
+            // after the blocks: 1 for the restart, 2 for the temperature, 1 for the count of rate profiles, 1 for these
+            battery_profile: p.get(26 + more).copied(),
             reasons: blocks.map_or(0, |_| p[16 + more]),
             blocks: blocks.map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
         })
@@ -244,6 +248,14 @@ mod tests {
     }
 
     #[test]
+    fn battery_profiles_are_seen() {
+        let old = [status(0, 0), vec![4]].concat();
+        assert_eq!(Status::read(&old).unwrap().battery_profile, None);
+        let new = [old, vec![3, 2]].concat();
+        assert_eq!(Status::read(&new).unwrap().battery_profile, Some(2));
+    }
+
+    #[test]
     fn who_it_is() {
         let mut it = Identity {
             variant: variant(b"BTFL").unwrap(),
@@ -258,7 +270,7 @@ mod tests {
         assert_eq!(version(&[25, 12, 1]).unwrap(), "2025.12.1");
         for (api, variant) in [
             ((1, 41), "BTFL"),
-            ((1, 48), "BTFL"),
+            ((1, 50), "BTFL"),
             ((2, 45), "BTFL"),
             ((1, 46), "INAV"),
         ] {

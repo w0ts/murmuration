@@ -49,6 +49,27 @@ pub fn press(s: Option<&Service>, id: i32, key: Key) -> Vec<Wish> {
     }
 }
 
+/// These have a value, and a press does something
+const PRESSED: [&str; 3] = ["forget", "place.", "tv:"];
+/// And these have none, or are the flight controller's, and only say something
+const ONLY_SAID: [&str; 3] = ["about", "no_table", "item."];
+
+/// A TV that a press does nothing with
+const NO_TV: &str = "Not supported";
+
+/// What a press on this row of its own does. A service does not tell which of them only say something: they have a value. A network that
+/// can be joined says so in its help: the others do nothing
+pub(crate) fn press_word(s: Option<&Service>, id: &str) -> &'static str {
+    let Some((s, row)) = s.and_then(|s| Some((s, s.rows.iter().find(|r| r.id == id)?))) else { return "" };
+    let is = |all: &[&str]| all.iter().any(|start| id.starts_with(start));
+    let is_pressed = row.value.is_empty() || is(&PRESSED) || s.id == "betaflight";
+    match id {
+        _ if !is_pressed || is(&ONLY_SAID) || row.value == NO_TV => "",
+        "up" | "down" => "move",
+        _ => "select",
+    }
+}
+
 /// The keyboard for the code that a Mac or TV shows now
 pub fn code(s: &Service) -> Option<Wish> {
     let f = s.wants_code()?;

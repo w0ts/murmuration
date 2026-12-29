@@ -16,6 +16,7 @@ or that of the file where it names another one.
   changed  gen/tg_fpvos_contract.h
   changed  include/ar8030_fastmath.h
   changed  include/ar8030_osd.h
+  changed  include/ar8030_stream.h
   new      include/camera_back.h
   new      include/camera_first.h
   new      include/camera_view.h
@@ -55,6 +56,7 @@ or that of the file where it names another one.
   changed  preload/record.c
   changed  preload/stock_osd.c
   changed  service/ar8030_osd.c
+  changed  service/ar8030_stream.c
   changed  service/fpvos_enlarge.c
   changed  service/fpvos_join.c
   new      service/fpvos_look.c
@@ -75,6 +77,7 @@ or that of the file where it names another one.
   changed  test/fpvos_l1c_lite_test.c
   new      test/fpvos_lease_test.c
   new      test/fpvos_lend_test.c
+  changed  test/fpvos_osd_test.c
   new      test/fpvos_probe_symbols.sh
   new      test/fpvos_probe_test.c
   changed  test/fpvos_rate_test.c
@@ -82,6 +85,7 @@ or that of the file where it names another one.
   new      test/fpvos_soft_test.c
   changed  test/fpvos_supervisor_test.c
   changed  test/fpvos_unit_test.c
+  changed  test/fpvos_video_fixes_test.c
   new      test/no_room_test.c
   new      test/radio_hung_test.c
   new      test/radio_start_test.c

@@ -35,6 +35,12 @@
  * DJI's own persist.dji.storage.exportable: that outlives us, and vold then never takes back a
  * card that is lent.
  *
+ * The name on the computer (macOS and Windows show the product text): the goggles' own name, the one that the hotspot and the network
+ * have; the core keeps it in a file of its own (goggles_name.rs). DJI's is "Goggles3-<serial number>". The serial number stays in its own field, by which computers and adb know the device. Our
+ * host tools tell the goggles from a drone by the word "goggle" in this text, so a name without it gets it behind. It is written only
+ * while USB is detached, on the way into our mode, so a new name counts from the next power-on, and a session that runs keeps its USB. DJI's text comes back when our mode does
+ * not bind; else ours stays until the goggles are switched off.
+ *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include <dirent.h>
@@ -43,6 +49,7 @@
 #include <poll.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -61,6 +68,12 @@ void usb_card_apply(int ours) { (void)ours; }
 #else
 
 #define GADGET_UDC "/sys/kernel/config/usb_gadget/g1/UDC"
+#define GADGET_PRODUCT "/sys/kernel/config/usb_gadget/g1/strings/0x409/product"
+#define PRODUCT_MAX 127  /* the kernel takes 126 bytes */
+#define NAME_FILE TG_PATH_DATA "/core/goggles_name"
+/* As the network service has it (its name.rs): when none was chosen, and how long it may be, in bytes and in letters */
+#define OWN_NAME "Goggles"
+enum { OWN_NAME_BYTES = 32, OWN_NAME_LETTERS = 20 };
 #define PROP_MAX 92   /* PROP_VALUE_MAX */
 #define FFS_DIR "/dev/usb-ffs/"
 /* the placeholders have no endpoints; tg-usbd writes their descriptors before these exist */
@@ -103,8 +116,9 @@ static int name_mode(int stays) {
 void usb_card_apply(int ours) { (void)name_mode(ours && card_stays()); }
 
 static int eps_ready(void) {
+    char p[TGC_PATH_MAX];
     for (size_t i = 0; i < sizeof EPS / sizeof EPS[0]; i++)
-        if (!tgc_exists(EPS[i])) return 0;
+        if (!tgc_exists(P(p, EPS[i]))) return 0;
     return 1;
 }
 
@@ -189,6 +203,63 @@ static int ensure_rc(void) {
     return s;
 }
 
+static int is_bound(void) {
+    char p[TGC_PATH_MAX], udc[64] = "";
+    return tgc_read(P(p, GADGET_UDC), udc, sizeof udc) < 0 || (udc[0] && udc[0] != '\n');
+}
+
+/* Only while no USB is bound: the kernel frees the old text at once, and a computer may read it at any other time. No new file in
+ * its place, as tgc_write_str makes one: it is the kernel's */
+static int write_product(const char *text) {
+    char p[TGC_PATH_MAX];
+    if (is_bound()) { errno = EBUSY; return -1; }
+    int fd = open(P(p, GADGET_PRODUCT), O_WRONLY | O_TRUNC | O_CLOEXEC);
+    if (fd < 0) return -1;
+    const ssize_t len = (ssize_t)strlen(text), done = write(fd, text, (size_t)len);
+    const int why = done < 0 ? errno : EIO;
+    close(fd);
+    if (done != len) { errno = why; return -1; }
+    return 0;
+}
+
+static int is_plain(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c && strchr(" -'._", c)) || (c & 0x80);
+}
+
+/* What the computer shows: the goggles' name, without what the network service leaves out of it, and "Goggles" in it */
+static void product_name(char *out, size_t n) {
+    char p[TGC_PATH_MAX], set[128] = "", name[OWN_NAME_BYTES + 1];
+    if (tgc_read(P(p, NAME_FILE), set, sizeof set) < 0) set[0] = 0;
+    set[strcspn(set, "\n")] = 0;
+    size_t k = 0, len;
+    int letters = 0;
+    for (const char *s = set; *s && letters < OWN_NAME_LETTERS; s += len) {
+        for (len = 1; (s[len] & 0xc0) == 0x80;) len++;              /* the bytes of one letter */
+        if (!is_plain(*s) || (*s == ' ' && (!k || name[k - 1] == ' '))) continue;
+        if (k + len > OWN_NAME_BYTES) break;
+        memcpy(name + k, s, len);
+        k += len;
+        letters++;
+    }
+    while (k && name[k - 1] == ' ') k--;
+    name[k] = 0;
+    if (!k) snprintf(name, sizeof name, "%s", OWN_NAME);
+    int has = 0;
+    for (const char *p = name; *p && !has; p++) has = !strncasecmp(p, "goggle", 6);
+    snprintf(out, n, "%s%s", name, has ? "" : " Goggles");
+}
+
+/* `was`: what stood there, "" when it was left alone */
+static void show_name(const char *want, char *was, size_t n) {
+    char p[TGC_PATH_MAX], now[PRODUCT_MAX] = "";
+    was[0] = 0;
+    if (tgc_read(P(p, GADGET_PRODUCT), now, sizeof now) <= 0) return;
+    now[strcspn(now, "\n")] = 0;
+    if (!strcmp(now, want)) return;
+    if (write_product(want) < 0) { tgc_log('W', "usb", "the name for computers: %s", strerror(errno)); return; }
+    snprintf(was, n, "%s", now);
+}
+
 #define OLD_RC "an older boot.rc is loaded; restart the goggles once"
 
 static void enter(void) {
@@ -207,9 +278,13 @@ static void enter(void) {
         tgc_log('W', "usb", "tg-usbd not ready after 5 s; USB stays %s", was);
         return;
     }
+    /* before USB is off: only the writing is left for then */
+    char name[PRODUCT_MAX], djis[PRODUCT_MAX];
+    product_name(name, sizeof name);
     tgc_log('I', "usb", "functions ready after %ld ms; switching USB %s -> %s", (long)(tgc_mono_ms() - t0), was, TG_USB_CONFIG_MODE);
     plat_prop_set("sys.usb.config", "none");
     tgc_sleep_ms(1000);
+    show_name(name, djis, sizeof djis);
     plat_prop_set("sys.usb.config", TG_USB_CONFIG_MODE);
     /* at once: init binds by the name it was given, and vold reads this one when the computer is there */
     usb_card_apply(1);
@@ -222,6 +297,7 @@ static void enter(void) {
     tgc_log('W', "usb", "USB mode did not bind; back to %s", was);
     plat_prop_set("sys.usb.config", "none");
     tgc_sleep_ms(1000);
+    if (djis[0] && write_product(djis) < 0) tgc_log('W', "usb", "DJI's name for computers: %s", strerror(errno));
     plat_prop_set("sys.usb.config", was[0] ? was : TG_USB_CONFIG_STOCK);
 }
 

@@ -13,6 +13,8 @@ This is its source: the version of both is in `os/package/VERSION`. The demo als
 
 Not affiliated with, authorized or endorsed by DJI or any other maker named here.
 
+Betaflight setup (off as delivered) is for the bench only. It was tried with Betaflight's simulator, never with a real flight controller.
+
 ## Motivation
 
 The DJI Goggles 3 can receive more than DJI's own link: the tinkerglass community has written mods for Analog and fpvOS.
@@ -29,11 +31,11 @@ it may be offered to tinkerglass.
 |---|---|
 | `rust/` | Home, the screen on the goggles |
 | `mods/home/` | Home's C parts: inside DJI's UI, player, switch between receivers, simulator, OSD letters |
-| `os/` | core and services: network, web page, network folder, screen sharing, AirPlay, network filter |
+| `os/` | core and services: network, web page, network folder, screen sharing, AirPlay, Betaflight setup, network filter |
 | `mods/` (others) | ELRS Backpack, Aircraft List, Real View Wide, changed |
 | `forks/` | tinkerglass, Analog, fpvOS, changed. `CHANGED.txt` in each: from which commit, and which files |
-| `demo/` | what makes the browser demo out of the same source |
-| `site/`, `site.json` | the page and the finished demo on GitHub Pages, put together by the [w0ts site builder](https://github.com/w0ts/w0ts.github.io) |
+| `demo/` | what makes the browser demo out of the same source. On GitHub `.github/workflows/demo.yml` does it whenever one of them changes |
+| `site/`, `site.json` | the page on GitHub Pages, put together with the newest demo by the [w0ts site builder](https://github.com/w0ts/w0ts.github.io) |
 
 `home` and `tg` are links that the build uses. Pictures that the authors' READMEs show are not here; they are in the authors' repositories.
 
@@ -69,6 +71,7 @@ are the authors' own and are built from `forks/fpvos/dsp`.
 - [Analog](https://github.com/tinkerglass-org/tinkerglass-mod-analog): MacieGx, yi5 (0x796935), LAP87 ([OpenDJI](https://github.com/LAP87/OpenDJI)), dmitrii-galantsev, IIIEBA, FLORIANSV35, Zuim, stv0g, TamairNV, wrexik and [others](forks/analog/README.md#credits); [OpenN3Display](https://github.com/nitinbngowda/OpenN3Display) by nitinbngowda
 - [fpvOS](https://github.com/bkleiner/tinkerglass-mod-fpvos): Benedikt Kleiner; from [fpvDROID](https://github.com/apoorv1in/fpvDROID), [Open8030](https://github.com/gehee/Open8030), [fpvOS](https://github.com/gehee/fpvOS), [CEVA-X tools](https://github.com/E420Z/Dji-N3-G3-ceva-x-dsp-sdk-asm-dsm)
 - [Network](https://github.com/tinkerglass-org/tinkerglass-mod-network): dmitrii-galantsev. [AirDrop](https://github.com/Quintin-Online/tinkerglass-mod-airdrop): Quintin. [Screencast](https://github.com/tinkerglass-org/tinkerglass-mod-screencast): rodrigoniebla-cyber
+- Betaflight setup: what it does and in which order comes from [BF Configurator](https://github.com/kalabayevaltair/tinkerglass-mod-bfconfig) by kalabayevaltair; written anew
 - [ELRS Backpack](https://github.com/FLORIANSV35/tinkerglass-mod-backpack): FLORIANSV35, LeoArs06. [Aircraft List](https://github.com/tinkerglass-org/tinkerglass-mod-aircraft-list), [Real View Wide](https://github.com/tinkerglass-org/tinkerglass-mod-realview-wide), [OSD fonts](https://github.com/tinkerglass-org/tinkerglass-mod-osd-fonts): Zuim
 - OSD letters: [INAV](https://github.com/iNavFlight/inav-configurator), [Betaflight](https://github.com/betaflight/betaflight-configurator). Font: [Atkinson Hyperlegible](https://www.brailleinstitute.org/freefont/), Braille Institute of America
 - Home, core, services, the changes and the demo: w0ts

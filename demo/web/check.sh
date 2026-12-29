@@ -1,5 +1,6 @@
 #!/bin/bash
 # The checks of out/index.html, a few at once, about a minute; and the stills. Ends with 1 when one is wrong
+# AT_ONCE: 4 browsers at most. SPEED: of this computer, see speed.mjs
 cd "$(dirname "$0")/.." || exit 1
 D='document.getElementById("page").contentDocument'
 # the two words of the bar: inside the window, not cut, on none of its buttons, in one row where it lies across
@@ -12,9 +13,9 @@ bad=0
 pids=()
 # as many browsers at once as the computer has room for: the next ones wait
 settle() { for pid in "${pids[@]}"; do wait "$pid" || bad=1; done; pids=(); }
-run() { node web/try.mjs "$@" & pids+=($!); }
+run() { [ ${#pids[@]} -lt "${AT_ONCE:-4}" ] || settle; node web/try.mjs "$@" & pids+=($!); }
 # Settings, the wheel over the recordings, a right click on a drone, Power as only the wearer may, the bar's Back
-run mac "wait:1800,$WORDS,shot:computer,click:1556:76,new,wheel:1200:600:11,new,shot:wheel,click:181:684,new,shot:power,back-button,wait:300,back,wait:500,click:1312:838,new,wheel:900:600:5,new,back-button,new,right:290:400,new,shot:right,say:no Remote control off,is:$D.getElementById('off').hidden,say:no buttons on a computer,is:$D.getElementById('pad').hidden,fps"
+run mac "wait:1800,$WORDS,shot:computer,click:1556:76,new,wheel:1200:600:11,new,shot:wheel,click:181:684,new,shot:power,back-button,wait:300,back,wait:500,click:1312:838,new,wheel:900:600:5,new,back-button,new,right:290:400,new,shot:right,say:no Remote control off,is:$D.getElementById('off').hidden,say:six buttons beside the picture on a computer,is:(()=>{const c=$D.querySelector('canvas').getBoundingClientRect()%b=[...$D.querySelectorAll('#pad button')].map(e=>e.getBoundingClientRect());return b.length===6&&b.every(q=>q.width>15&&q.height>15&&q.left>=c.right-1&&q.right<=$D.documentElement.clientWidth+1)})(),fps"
 # a receiver's picture, and its buttons
 run mac "wait:1500,click:739:613,new,wait:1200,click:1052:905,wait:1500,say:a receiver has a picture,is:goggles.world.air()==='picture',shot:air,down,wait:600,shot:bar,back-button,wait:800,back-button,wait:900,shot:back,say:no Remote control off,is:$D.getElementById('off').hidden"
 # the page beside them: its tabs, its Screen with a click

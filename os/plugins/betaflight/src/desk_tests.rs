@@ -150,7 +150,7 @@ fn a_channel_is_chosen_from_the_table_listed_and_written() {
         u.desk.path.is_empty(),
         "nothing can be pressed while it writes"
     );
-    u.desk.done(&Ok("Written and verified".into()));
+    u.desk.done(&Ok("Written and verified".into()), false);
     assert_eq!(u.page().note, "Written and verified");
 }
 
@@ -192,7 +192,8 @@ fn numbers_stay_in_their_limits() {
         ]
     );
     let (_, to) = u.written();
-    assert_eq!((to.rates.len(), to.pids.len(), to.battery), (1, 1, None));
+    assert_eq!((to.rates.iter().len(), to.pids.iter().len()), (1, 1));
+    assert_eq!(to.battery, None);
 }
 
 #[test]
@@ -288,7 +289,7 @@ fn what_nobody_knows_is_part_of_the_question() {
         }
     );
     // another question came up while this one was on the screen
-    u.desk.done(&Ok(String::new()));
+    u.desk.done(&Ok(String::new()), false);
     u.go(&["restart"]);
     u.air = Air::Ask(Question::Lost(2));
     assert_eq!(u.press("yes"), None);
@@ -309,18 +310,20 @@ fn saving_and_putting_back_list_old_and_new() {
     });
     u.go(&["save"]);
     assert_eq!(u.lines(), ["Craft name: first to quad"]);
-    assert_eq!(u.press("yes").unwrap().task, Task::Save);
-    u.desk.done(&Ok(String::new()));
+    let shown = Box::new(u.seen.craft.clone().unwrap().values);
+    assert_eq!(u.press("yes").unwrap().task, Task::Save(shown.clone()));
+    u.desk.done(&Ok(String::new()), false);
     u.go(&["actions", "calibrate"]);
     assert!(u.page().note.starts_with("Calibration saves all values"));
     u.go(&["back", "put_back"]);
     assert_eq!(u.lines(), ["Craft name: quad to first"]);
     assert_eq!(u.written().1, old);
-    u.desk.done(&Ok(String::new()));
+    u.desk.done(&Ok(String::new()), false);
     u.seen.kept.as_mut().unwrap().saved = true;
     assert!(!u.page().rows.iter().any(|r| r.id == "save"));
     u.go(&["actions", "calibrate"]);
-    assert_eq!(u.press("yes").unwrap().task, Task::Calibrate);
+    assert!(u.page().note.contains("Saves all unsaved settings"));
+    assert_eq!(u.press("yes").unwrap().task, Task::Calibrate(shown));
 }
 
 #[test]
@@ -404,5 +407,129 @@ fn a_way_back_that_stopped_can_only_go_on() {
         page.note.len() < 160 && !page.note.contains("or put"),
         "{}",
         page.note
+    );
+}
+
+#[test]
+fn another_active_profile_ends_the_question() {
+    let mut u = User::new();
+    u.go(&[
+        "pids",
+        "pids.Roll",
+        "n.Roll P",
+        "more",
+        "back",
+        "back",
+        "back",
+        "write",
+    ]);
+    u.desk.moved();
+    let page = u.page();
+    assert!(page.note.starts_with("Active profile changed"));
+    assert!(!page.rows.iter().any(|r| r.id == "yes" || r.id == "write"));
+}
+
+#[test]
+fn a_battery_of_a_battery_profile_is_only_shown() {
+    let mut u = User::new();
+    let craft = u.seen.craft.as_mut().unwrap();
+    craft.battery = craft.values.battery.take();
+    u.go(&["battery"]);
+    assert!(u.page().note.contains("read only"));
+    assert_eq!(u.value("n.Capacity"), "1500 mAh");
+    u.go(&["n.Capacity"]);
+    assert!(u.page().rows.iter().all(|r| r.id != "more"));
+    assert_eq!(u.desk.draft, Values::default());
+}
+
+#[test]
+fn half_a_change_can_always_be_finished_or_restored() {
+    for id in ["finish", "put_back"] {
+        let mut u = User::new();
+        u.name = "racer";
+        u.go(&["name", "write"]);
+        let (from, to) = u.written();
+        let begun = Begun { to, back: false };
+        let mut kept = Kept::before(None, &from, begun);
+        kept.now.name = Some("racer".into());
+        u.seen.kept = Some(kept);
+        u.desk.done(&Err("Drone armed".into()), true);
+        assert!(!u.page().rows.iter().any(|r| r.id == "write"));
+        // also with a new draft beside it
+        u.go(&["name", "vtx", "channel", "back", id]);
+        assert!(u.press("yes").is_some(), "{id}");
+    }
+    // nothing was sent: the draft is still there for another try
+    let mut u = User::new();
+    u.name = "racer";
+    u.go(&["name", "write"]);
+    u.written();
+    u.desk
+        .done(&Err("Drone armed. Nothing changed".into()), false);
+    u.go(&["write"]);
+    assert_eq!(u.lines(), ["Craft name: quad to racer"]);
+}
+
+#[test]
+fn a_profile_that_nobody_read_is_not_saved() {
+    let mut u = User::new();
+    let now = u.seen.craft.clone().unwrap().values;
+    let old = Values {
+        rates: now.rates.with(0, Rates::read(&RATES).unwrap()),
+        name: Some("first".into()),
+        ..now.clone()
+    };
+    u.seen.kept = Some(Kept {
+        old,
+        now,
+        ..Kept::default()
+    });
+    u.go(&["save"]);
+    assert_eq!(
+        u.page().note,
+        "Rates of profile 1 not read yet. Select that profile first"
+    );
+}
+
+#[test]
+fn a_save_without_an_answer_is_listed_again() {
+    let mut u = User::new();
+    let now = u.seen.craft.clone().unwrap().values;
+    let old = Values {
+        name: Some("first".into()),
+        ..now.clone()
+    };
+    let kept = Kept {
+        old,
+        now,
+        ..Kept::default()
+    };
+    u.seen.kept = Some(kept.perhaps_saved());
+    u.go(&["save"]);
+    assert_eq!(u.lines(), ["Craft name: first to quad"]);
+}
+
+#[test]
+fn after_a_save_without_an_answer_nothing_is_left_out() {
+    let mut u = User::new();
+    let now = u.seen.craft.clone().unwrap().values;
+    let old = Values {
+        name: Some("first".into()),
+        ..now.clone()
+    };
+    let kept = Kept {
+        old,
+        now: now.clone(),
+        ..Kept::default()
+    };
+    let kept = kept.perhaps_saved();
+    // then another change
+    let now = now.set(Spot::P(0), 50);
+    u.seen.craft.as_mut().unwrap().values = now.clone();
+    u.seen.kept = Some(Kept { now, ..kept });
+    u.go(&["save"]);
+    assert_eq!(
+        u.lines(),
+        ["Craft name: first to quad", "Roll P, profile 4: 45 to 50"]
     );
 }

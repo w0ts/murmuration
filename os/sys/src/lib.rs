@@ -1,5 +1,7 @@
 //! What the system offers in C alone, behind safe functions. No other crate has unsafe code.
 
+/// Who has the SD card, and what to say of it. No unsafe code: here because Home and the services both have this crate
+pub mod card;
 pub mod frame;
 mod libraries;
 pub mod mdc;

@@ -47,7 +47,7 @@ pub fn page<'a>(h: &'a Home) -> Page<'a> {
     let mut page = Page::new("Background", "");
     // the rest of the screen is for the background
     (page.x, page.w) = (110, 620);
-    page.hint = "OK: apply. Back: cancel.".into();
+    page.hint = "Press: apply. Back: cancel.".into();
     let Some((_, f)) = setting(&h.parts) else { return page };
     let row = |(id, name): (i32, &String)| {
         let label = said(&Field { value: name.clone(), ..f.clone() }).into_owned();

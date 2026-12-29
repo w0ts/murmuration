@@ -1,7 +1,7 @@
 "use strict";
 // The goggles' own web page in a frame, without a network: it asks Home in this page. SPDX-License-Identifier: AGPL-3.0-or-later
 
-const PAGES = { "/": 0, "/settings": 1, "/logs": 2, "/screen": 3, "/mac-app": 4 }, WEB_SOCKET = "/g/run/home/web.sock", WIDTH = 1920, HEIGHT = 1080;
+const PAGES = { "/": 0, "/settings": 1, "/logs": 2, "/screen": 3, "/mac-app": 4, "/about": 5 }, WEB_SOCKET = "/g/run/home/web.sock", WIDTH = 1920, HEIGHT = 1080;
 
 /** @param world see world.js  @param data.site the page's own programs and letters  @param follows opens another tab  @param touched somebody
  *  clicks, taps or presses a key in it */

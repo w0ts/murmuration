@@ -66,6 +66,7 @@ pub struct Places {
     pub media: Arc<dyn Media>,
     pub look: Duration,
     pub idle: Duration,
+    pub whole: Duration,
 }
 
 pub trait Place {
@@ -86,6 +87,7 @@ impl Place for Goggles {
             media: Arc::new(Dji(c"tinkerglass_web")),
             look: Duration::from_secs(1),
             idle: Duration::from_secs(15),
+            whole: Duration::from_secs(5),
         }
     }
 }
@@ -213,6 +215,7 @@ impl<P: Place> AirDrop<P> {
             media: place.media,
             look: place.look,
             idle: place.idle,
+            whole: place.whole,
             remote: core.setting(REMOTE) == "on",
             video: core.setting(VIDEO) == "on",
         };

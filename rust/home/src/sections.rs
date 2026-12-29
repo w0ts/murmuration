@@ -7,7 +7,7 @@
 use home_ui::{Canvas, Font, Key};
 
 use crate::home::{Home, Nav, Place, Wish};
-use crate::kit::{self, area, ACCENT, BAD, DIM, GOOD, TEXT, WARN};
+use crate::kit::{self, area, ACCENT, BAD, DIM, ON, TEXT, WARN};
 use crate::rows::{Page, Row};
 use crate::services::Phase;
 use crate::settings::{has_drone, page_of};
@@ -60,12 +60,15 @@ pub fn now(place: Place, at: usize) -> Option<usize> {
     SECTIONS.iter().position(|(_, p, a)| *p == place && (!is_one_of_many(place) || *a == at))
 }
 
-/// Its rows right of the list, and what the buttons do
-pub fn put(page: &mut Page, nav: &Nav) {
+/// Its rows right of the list, and what the buttons do. `press`: what a press on the row in focus does (press_word.rs)
+pub(crate) fn put(page: &mut Page, nav: &Nav, press: &str) {
     let turns = page.rows.get(nav.sel).is_some_and(|r| r.turns);
+    let press = if press.is_empty() { String::new() } else { format!("Press: {press}. ") };
     if now(nav.place, nav.at).is_none() {
         if turns {
-            page.hint = "Left, Right: change. Back: return.".into();
+            page.hint = format!("Left, Right: change. {press}Back: return.").into();
+        } else if !press.is_empty() && page.hint == Page::HINT {
+            page.hint = format!("{press}{}", Page::HINT).into();
         }
         return;
     }
@@ -74,15 +77,14 @@ pub fn put(page: &mut Page, nav: &Nav) {
         page.top = BELOW;
     }
     page.hint = if nav.rail {
-        "Up, Down: choose. Right: open. Back: return."
+        "Up, Down: choose. Right: open. Back: return.".into()
     } else if turns && nav.fresh {
-        "Right: change. Left or Back: sections."
+        format!("Right: change. {press}Left or Back: sections.").into()
     } else if turns {
-        "Left, Right: change. Back: sections."
+        format!("Left, Right: change. {press}Back: sections.").into()
     } else {
-        "Left or Back: sections."
-    }
-    .into();
+        format!("{press}Left or Back: sections.").into()
+    };
 }
 
 /// A dot where something runs or needs a look
@@ -98,7 +100,7 @@ pub(crate) fn dot(h: &Home, place: Place) -> Option<u32> {
             } else {
                 // the Backpack is no receiver: only what gives a picture counts
                 let runs = if place == Place::Receivers { h.receives().is_some() } else { on().next().is_some() };
-                runs.then_some(GOOD)
+                runs.then_some(ON)
             }
         }
         _ => None,

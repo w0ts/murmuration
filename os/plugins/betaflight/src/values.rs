@@ -1,16 +1,13 @@
 //! What can be changed on the flight controller, and within which limits: Betaflight's own (`src/main/cli/settings.c`,
 //! `ratesSettingLimits`). Bytes that are not ours go back as they came.
 
-use std::collections::BTreeMap;
-
-use serde::{Deserialize, Serialize};
-
 use crate::fc::u16_at;
+use crate::profiles::Profiles;
 
 pub const AXES: [&str; 3] = ["Roll", "Pitch", "Yaw"];
 pub const NAME_MAX: usize = 16;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Vtx {
     pub band: u8,
     pub channel: u8,
@@ -57,6 +54,33 @@ impl VtxState {
 }
 
 impl Vtx {
+    /// For the file of the old values: all of it, in this order.
+    pub fn to_bytes(&self) -> [u8; 9] {
+        let ([m0, m1], [p0, p1]) = (self.mhz.to_le_bytes(), self.pit_mhz.to_le_bytes());
+        let pit = self.pit.into();
+        let Vtx {
+            band,
+            channel,
+            power,
+            low_power_disarm,
+            ..
+        } = *self;
+        [band, channel, power, pit, m0, m1, low_power_disarm, p0, p1]
+    }
+    pub fn from_bytes(p: &[u8]) -> Option<Self> {
+        let [band, channel, power, pit, m0, m1, low_power_disarm, p0, p1] = *p else {
+            return None;
+        };
+        Some(Vtx {
+            band,
+            channel,
+            power,
+            pit: pit != 0,
+            mhz: u16::from_le_bytes([m0, m1]),
+            low_power_disarm,
+            pit_mhz: u16::from_le_bytes([p0, p1]),
+        })
+    }
     fn write(&self) -> Vec<u8> {
         let place = match self.band {
             0 => self.mhz,
@@ -83,7 +107,7 @@ impl Vtx {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Rates(Vec<u8>);
 
 /// Which byte: for roll, pitch, yaw.
@@ -126,29 +150,85 @@ impl Rates {
         // the kinds of rates came with 4.2; before, they are Betaflight's
         (p.len() > LIMIT && p.len() <= 64).then(|| Rates(p.into()))
     }
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
     fn kind(&self) -> usize {
         self.0.get(RATES_KIND).map_or(0, |k| *k as usize)
     }
     pub fn kind_name(&self) -> &'static str {
-        RATES_NAMES.get(self.kind()).copied().unwrap_or("unknown")
+        rates_name(self.0.get(RATES_KIND).copied().unwrap_or(0))
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub const RATES_TYPE: &str = "Rates type";
+
+pub fn rates_name(kind: u8) -> &'static str {
+    RATES_NAMES
+        .get(usize::from(kind))
+        .copied()
+        .unwrap_or("unknown")
+}
+
+/// The bytes of a block that no [`Spot`] is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hidden {
+    Rates,
+    Pids,
+    Battery,
+}
+
+impl Hidden {
+    /// Its name and its first byte when it has two. None: a spot has it, or it says the same again.
+    pub fn name(self, at: usize) -> Option<(String, Option<usize>)> {
+        let one = |name: &str| Some((name.into(), None));
+        let two = |name: &str, first| Some((name.into(), Some(first)));
+        match (self, at) {
+            (Hidden::Rates, 0..=4 | 10..=15) => None,
+            (Hidden::Rates, 5) => one("TPA"),
+            (Hidden::Rates, 6) => one("Throttle mid"),
+            (Hidden::Rates, 7) => one("Throttle expo"),
+            (Hidden::Rates, 8 | 9) => two("TPA breakpoint", 8),
+            (Hidden::Rates, 16 | 17) => two("Roll rate limit", 16),
+            (Hidden::Rates, 18 | 19) => two("Pitch rate limit", 18),
+            (Hidden::Rates, 20 | 21) => two("Yaw rate limit", 20),
+            (Hidden::Rates, RATES_KIND) => one(RATES_TYPE),
+            (Hidden::Rates, 23) => one("Throttle hover"),
+            (Hidden::Rates, _) => one(&format!("Rate setting {at}")),
+            (Hidden::Pids, 0..=8) => None,
+            (Hidden::Pids, 9) => one("Angle strength"),
+            (Hidden::Pids, 10) => one("Horizon strength"),
+            (Hidden::Pids, 11) => one("Horizon transition"),
+            (Hidden::Pids, _) => one(&format!("PID setting {at}")),
+            (Hidden::Battery, 0..=4 | 7..=12) => None,
+            (Hidden::Battery, 5) => one("Voltage source"),
+            (Hidden::Battery, 6) => one("Current source"),
+            (Hidden::Battery, _) => one(&format!("Battery setting {at}")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pids(Vec<u8>);
 
 impl Pids {
     pub fn read(p: &[u8]) -> Option<Self> {
         (p.len() >= 9 && p.len() <= 64).then(|| Pids(p.into()))
     }
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Battery(Vec<u8>);
 
 impl Battery {
     pub fn read(p: &[u8]) -> Option<Self> {
         (p.len() >= 13 && p.len() <= 64).then(|| Battery(p.into()))
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
     }
     /// Its first bytes say the voltages again, in tenths. Betaflight takes the last ones.
     fn write(&self) -> Vec<u8> {
@@ -162,7 +242,7 @@ impl Battery {
 }
 
 /// Only what is known. As the flight controller has it, or as it should become.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Values {
     pub name: Option<String>,
     pub vtx: Option<Vtx>,
@@ -170,8 +250,8 @@ pub struct Values {
     pub rate_profile: Option<u8>,
     pub pid_profile: Option<u8>,
     /// By profile, counted from 0.
-    pub rates: BTreeMap<u8, Rates>,
-    pub pids: BTreeMap<u8, Pids>,
+    pub rates: Profiles<Rates>,
+    pub pids: Profiles<Pids>,
 }
 
 /// A profile as people count them. The flight controller may answer with any number.
@@ -213,8 +293,8 @@ impl Part {
             Part::Battery(b) => now.battery.as_ref().is_some_and(|n| n.0[3..] == b.0[3..]),
             Part::RateProfile(p) => now.rate_profile == Some(*p),
             Part::PidProfile(p) => now.pid_profile == Some(*p),
-            Part::Rates(p, rates) => now.rates.get(p) == Some(rates),
-            Part::Pids(p, pids) => now.pids.get(p) == Some(pids),
+            Part::Rates(p, rates) => now.rates.get(*p) == Some(rates),
+            Part::Pids(p, pids) => now.pids.get(*p) == Some(pids),
         }
     }
 
@@ -229,9 +309,12 @@ impl Part {
             // one that nobody knew is no other one
             Part::Rates(p, _) => then
                 .rates
-                .get(p)
-                .is_some_and(|t| now.rates.get(p) != Some(t)),
-            Part::Pids(p, _) => then.pids.get(p).is_some_and(|t| now.pids.get(p) != Some(t)),
+                .get(*p)
+                .is_some_and(|t| now.rates.get(*p) != Some(t)),
+            Part::Pids(p, _) => then
+                .pids
+                .get(*p)
+                .is_some_and(|t| now.pids.get(*p) != Some(t)),
         }
     }
 
@@ -263,38 +346,49 @@ impl Values {
         all
     }
 
-    /// Read from a file: whether every block still has its bytes.
-    pub fn is_whole(&self) -> bool {
-        self.battery
-            .as_ref()
-            .is_none_or(|b| Battery::read(&b.0).is_some())
-            && self.rates.values().all(|r| Rates::read(&r.0).is_some())
-            && self.pids.values().all(|p| Pids::read(&p.0).is_some())
+    /// Only which profiles are active.
+    pub fn is_choice(&self) -> bool {
+        let rest = Values {
+            rate_profile: None,
+            pid_profile: None,
+            ..self.clone()
+        };
+        rest == Values::default()
+    }
+
+    /// What in `now` is not as it was here. A profile that only one of them knows is no difference.
+    pub fn moved(&self, now: &Values) -> Option<Part> {
+        let is_known = |p: &Part| match p {
+            Part::Rates(p, _) => self.rates.get(*p).is_some(),
+            Part::Pids(p, _) => self.pids.get(*p).is_some(),
+            _ => true,
+        };
+        // the active profile first: the others follow from it
+        let mut parts = self.parts(now);
+        parts.reverse();
+        parts.into_iter().find(is_known)
     }
 
     /// With everything that `newer` knows.
     pub fn with(&self, newer: &Values) -> Values {
-        let (mut rates, mut pids) = (self.rates.clone(), self.pids.clone());
-        rates.extend(newer.rates.clone());
-        pids.extend(newer.pids.clone());
         Values {
             name: newer.name.clone().or(self.name.clone()),
             vtx: newer.vtx.clone().or(self.vtx.clone()),
             battery: newer.battery.clone().or(self.battery.clone()),
             rate_profile: newer.rate_profile.or(self.rate_profile),
             pid_profile: newer.pid_profile.or(self.pid_profile),
-            rates,
-            pids,
+            rates: self.rates.with_all(&newer.rates),
+            pids: self.pids.with_all(&newer.pids),
         }
     }
 
     fn bytes(&self, spot: Spot) -> Option<&[u8]> {
         Some(match spot {
-            Spot::P(_) | Spot::I(_) | Spot::D(_) => &self.pids.get(&self.pid_profile?)?.0,
+            Spot::P(_) | Spot::I(_) | Spot::D(_) => &self.pids.get(self.pid_profile?)?.0,
             Spot::CellLowest | Spot::CellWarning | Spot::CellFull | Spot::Capacity => {
                 &self.battery.as_ref()?.0
             }
-            _ => &self.rates.get(&self.rate_profile?)?.0,
+            _ => &self.rates.get(self.rate_profile?)?.0,
         })
     }
 
@@ -308,26 +402,19 @@ impl Values {
     }
 
     pub fn set(&self, spot: Spot, value: u16) -> Values {
-        let mut new = self.clone();
-        let bytes = match spot {
-            Spot::P(_) | Spot::I(_) | Spot::D(_) => self
-                .pid_profile
-                .and_then(|p| new.pids.get_mut(&p))
-                .map(|p| &mut p.0),
-            Spot::CellLowest | Spot::CellWarning | Spot::CellFull | Spot::Capacity => {
-                new.battery.as_mut().map(|b| &mut b.0)
-            }
-            _ => self
-                .rate_profile
-                .and_then(|p| new.rates.get_mut(&p))
-                .map(|r| &mut r.0),
-        };
-        let Some(bytes) = bytes else {
-            return new;
+        let Some(mut bytes) = self.bytes(spot).map(<[u8]>::to_vec) else {
+            return self.clone();
         };
         match spot.place() {
             (at, true) => bytes[at..at + 2].copy_from_slice(&value.to_le_bytes()),
             (at, false) => bytes[at] = u8::try_from(value).unwrap_or(u8::MAX),
+        }
+        let mut new = self.clone();
+        match (spot.profile_kind(), self.rate_profile, self.pid_profile) {
+            (None, ..) => new.battery = Some(Battery(bytes)),
+            (Some(true), Some(p), _) => new.rates = self.rates.with(p, Rates(bytes)),
+            (Some(false), _, Some(p)) => new.pids = self.pids.with(p, Pids(bytes)),
+            _ => {}
         }
         new
     }
@@ -336,7 +423,7 @@ impl Values {
     pub fn limits(&self, spot: Spot, api: u8) -> (u16, u16) {
         let kind = self
             .rate_profile
-            .and_then(|p| self.rates.get(&p))
+            .and_then(|p| self.rates.get(p))
             .map_or(0, Rates::kind);
         // a kind of rates that is not known: the lowest of all
         let most = |column: usize| {
@@ -583,7 +670,7 @@ mod tests {
         assert_eq!(v.get(Spot::CellFull), Some(430));
         assert_eq!(v.get(Spot::CellWarning), Some(350));
         assert_eq!(v.get(Spot::Capacity), Some(1500));
-        assert_eq!(v.rates[&1].kind_name(), "Actual");
+        assert_eq!(v.rates.get(1).unwrap().kind_name(), "Actual");
     }
 
     #[test]
@@ -636,7 +723,7 @@ mod tests {
         let now = values();
         let to = Values {
             rate_profile: Some(0),
-            rates: [(1, now.set(Spot::Expo(0), 9).rates[&1].clone())].into(),
+            rates: [(1, now.set(Spot::Expo(0), 9).rates.get(1).unwrap().clone())].into(),
             ..Values::default()
         };
         let labels: Vec<_> = now.parts(&to).iter().map(Part::label).collect();

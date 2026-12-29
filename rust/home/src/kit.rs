@@ -2,13 +2,16 @@
 
 use home_ui::{Canvas, Edge, Font, HEIGHT, WIDTH};
 
-pub use crate::theme::{ACCENT, BACK, BAD, DIM, EDGE, LIT, TEXT, TILE, WARN};
+pub use crate::theme::{ACCENT, BACK, BAD, DIM, EDGE, HEADING, LIT, TEXT, TILE, WARN};
 
-pub const SCAN: u32 = 0xff3b_8279;
+pub const SCAN: u32 = 0xff67_71ba;
+/// Switched on, wherever that is shown: icons, their dots, services
+pub const ON: u32 = ACCENT;
+/// A good value, not merely on: OK, video, a signal
 pub const GOOD: u32 = 0xff6f_dc94;
-pub const GREY: u32 = 0xff6b_7b7e;
+pub const GREY: u32 = 0xff75_778a;
 pub const BUSY: u32 = 0xffff_4d4d;
-const DRONE: u32 = 0xffbc_d0cf;
+const DRONE: u32 = 0xffca_cbd9;
 
 /// The longest text in one line, in bytes
 const LINE: usize = 159;

@@ -44,7 +44,9 @@ const ROOM_MS: i64 = 5000;
 const SLOT_SOON_MS: i64 = 200;
 /// Checking and opening a large card
 const TAKES_BACK_MS: i64 = 20_000;
-const NO_CARD: &str = "SD card not available. Unplug USB";
+/// The page asks again and again while the card is about to come
+const WEB_WANTS_MS: i64 = 5000;
+const NO_CARD: &str = slot::STAYS_AWAY;
 /// DJI's UI may be busy for a moment: only then nobody knows about an aircraft
 const UNKNOWN_MS: i64 = 1500;
 
@@ -122,7 +124,6 @@ impl App {
 
     /// Let go it plays; held it opens its page. `held`: the joystick is still pressed
     pub(crate) fn press_tick(&mut self, held: bool) {
-        self.crop_tick(held);
         let shown = &mut self.recordings.shown;
         if shown.moved_at.is_some_and(|at| self.now - at >= MONTH_MS) {
             (shown.moved_at, self.dirty) = (None, true);
@@ -145,11 +146,19 @@ impl App {
         self.recordings.slot
     }
 
-    /// The page of the recordings is open, and nobody has the card: its owner is asked for it, once each time that the computer has let
-    /// go of it. Only its owner may open it, and only while it is still like that
+    /// Somebody wants the card: the recordings are open here or in a browser. Or it stays in the goggles by the User's choice, and nothing
+    /// that flies or receives is on: with the cable in at the start, vold may lend it before anybody here can say so
+    fn wants_card(&self) -> bool {
+        let r = &self.recordings;
+        let from_the_web = r.web_wants.is_some_and(|at| self.now - at < WEB_WANTS_MS);
+        self.place == Place::Clips || self.is_on_the_ground() && (from_the_web || self.place == Place::Home && !r.lends)
+    }
+
+    /// The card is wanted, and nobody has it: its owner is asked for it, once each time that the computer has let go of it. Only its owner
+    /// may open it, and only while it is still like that
     fn use_card(&mut self) {
         let r = &self.recordings;
-        if self.place != Place::Clips || r.slot.is != slot::Is::LetGo || r.slot_tried || self.slot_now().is != slot::Is::LetGo {
+        if !self.wants_card() || r.slot.is != slot::Is::LetGo || r.slot_tried || self.slot_now().is != slot::Is::LetGo {
             return;
         }
         self.recordings.slot_tried = true;
@@ -171,6 +180,8 @@ impl App {
         let late = self.now - asked >= TAKES_BACK_MS;
         match is {
             slot::Is::Ready if self.recordings.lends => self.say("SD card in goggles. Reconnect USB for computer access"),
+            // it stays here anyway, and came by itself
+            slot::Is::Ready if self.place != Place::Clips => {}
             slot::Is::Ready => self.say("SD card in goggles"),
             slot::Is::AtTheComputer => {}
             // it is being checked or opened, or has got stuck, which is told soon
@@ -181,9 +192,16 @@ impl App {
         self.recordings.slot_asked = None;
     }
 
+    /// Asked for, and it did not come: whether a computer has had it since is watched on every page, or its next eject would count as the old one.
+    /// Not in the air: it can wait
+    fn is_owed(&self) -> bool {
+        self.recordings.slot_tried && self.is_on_the_ground()
+    }
+
     /// While somebody looks at a page that tells of the card. One that is ready now fills a list that was empty
     fn slot_tick(&mut self) {
-        if !matches!(self.place, Place::Home | Place::Clips | Place::Bar) || self.now < self.next.slot {
+        let is_told = matches!(self.place, Place::Home | Place::Clips | Place::Bar);
+        if !(is_told || self.wants_card() || self.recordings.slot_asked.is_some() || self.is_owed()) || self.now < self.next.slot {
             return;
         }
         if self.now >= self.next.room {

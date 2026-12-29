@@ -39,7 +39,7 @@ const MOST: usize = 12;
 const STEP_MS: i64 = 100;
 const BOOT: &str = "11111111-2222-3333-4444-555555555555";
 const FLEET: &str = "craft=none||mini\npaired=0|0|DJI123\ncraft=analog|R5|robin 65\ncraft=fpvos|CH 15|finch\ncraft=none||maxi\n";
-const PAGES: [Place; 41] = [
+const PAGES: [Place; 39] = [
     Place::Home,
     Place::Failed,
     Place::Add,
@@ -68,8 +68,6 @@ const PAGES: [Place; 41] = [
     Place::Power,
     Place::Sure,
     Place::Ground,
-    Place::Picture,
-    Place::Crop,
     Place::Osd,
     Place::Dji,
     Place::DjiPair,
@@ -174,7 +172,6 @@ impl World {
             core: self.0.join("run/no-core"),
             player: self.0.join("no-player"),
             hides: false,
-            photo: None,
         };
         let mut app = App::new(places, Life::begin(), tg::now() + 100_000);
         app.begin();

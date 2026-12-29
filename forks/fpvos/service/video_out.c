@@ -229,6 +229,7 @@ struct fpvos_video_out {
     void *todo;           /* decoded, waiting */
     void *big_frame[N_BIG_BUFS], *big_va[N_BIG_BUFS];
     int big_busy[N_BIG_BUFS];
+    uint32_t big_freed[N_BIG_BUFS], big_frees; /* when each came back, in order of coming back */
 
     /* the picture softened behind the home screen's panel (panel_blur.h). Under mu but for the last two, which are big_worker's */
     int soft;             /* 1: there is memory for it and a thread, -1: it cannot be done */
@@ -427,6 +428,7 @@ static void release_shown(fpvos_video_out *v, void *fb) {
         if (__atomic_load_n(&v->big_frame[i], __ATOMIC_ACQUIRE) != fb) continue;
         pthread_mutex_lock(&v->mu);
         v->big_busy[i] = 0;
+        v->big_freed[i] = ++v->big_frees;
         pthread_cond_broadcast(&v->big_cv);
         pthread_mutex_unlock(&v->mu);
         return;
@@ -1014,7 +1016,9 @@ static void *big_worker(void *arg) {
     while (!atomic_load(&v->stop)) {
         join_strips(v);
         int b = -1;
-        for (int i = 0; v->todo && i < N_BIG_BUFS && b < 0; i++) if (__atomic_load_n(&v->big_frame[i], __ATOMIC_ACQUIRE) && !v->big_busy[i]) b = i;
+        /* The longest free: one that only just came back may still be on the panel, and writing into it tears the picture (Benedikt Kleiner, fpvOS e920945) */
+        for (int i = 0; v->todo && i < N_BIG_BUFS; i++)
+            if (__atomic_load_n(&v->big_frame[i], __ATOMIC_ACQUIRE) && !v->big_busy[i] && (b < 0 || v->big_freed[i] < v->big_freed[b])) b = i;
         if (!v->todo || (b < 0 && big)) {
             pthread_cond_wait(&v->big_cv, &v->mu);
             continue;

@@ -11,6 +11,7 @@ use home_pages::home::Place;
 use home_pages::slot::{Is, CARD};
 use home_ui::Key;
 
+use super::web::ask;
 use super::{later, press, Air, World};
 use crate::App;
 
@@ -90,12 +91,83 @@ pub fn taken(w: &World) {
     press(&mut app, Key::Ok);
     assert!(was_asked(w) && app.recordings.slot_trouble.is_empty());
 
-    // nobody looks at the recordings: the card stays where it is
-    let mut app = page(w, "\n");
+    by_itself(w);
+    [NODE, LENT, CABLE, "proc/mounts"].iter().for_each(|f| w.away(f));
+}
+
+/// Nobody looks at the recordings here
+fn by_itself(w: &World) {
+    let home = |lends: &str| {
+        let mut app = page(w, "\n");
+        fs::create_dir_all(w.0.join("data/tinkerglass/state")).unwrap();
+        w.put("data/tinkerglass/state/usb_card", lends);
+        app.look_at_card();
+        app.place = Place::Home;
+        app
+    };
+    // it stays in the goggles: taken back without a word, once
+    let mut app = home("goggles");
+    on(&mut app, 2000);
+    assert!(!was_asked(w), "vold may be at it");
+    on(&mut app, 2000);
+    assert!(was_asked(w));
+    on(&mut app, 30_000);
+    assert!(!was_asked(w), "only once");
+    w.put("proc/mounts", &format!("x {CARD} exfat rw 0 0\n"));
+    on(&mut app, 1000);
+    assert_eq!((app.recordings.slot.is, app.notice.as_str()), (Is::Ready, ""));
+    // it did not come. On another page the computer gets it and lets go of it again: that is a new reason to ask
+    let mut app = home("goggles");
+    on(&mut app, 30_000);
+    assert!(was_asked(w));
+    app.place = Place::System;
+    on(&mut app, 5000);
+    w.put(LENT, "/dev/block/vold/sdcard0\n");
+    on(&mut app, 3000);
+    w.put(LENT, "\n");
+    on(&mut app, 5000);
+    assert!(!was_asked(w), "nobody wants it there");
     app.place = Place::Home;
+    on(&mut app, 4000);
+    assert!(was_asked(w), "a new eject");
+    // the computer's by choice: only when somebody wants the recordings, as in a browser
+    let mut app = home("computer");
     on(&mut app, 10_000);
     assert_eq!((app.recordings.slot.is, was_asked(w)), (Is::LetGo, false));
-    [NODE, LENT, CABLE, "proc/mounts"].iter().for_each(|f| w.away(f));
+    app.place = Place::System;
+    // what is not mounted has no files
+    let folders = ["DCIM", "OpenOFDM"].map(|f| (w.0.join(f), w.0.join(format!("away-{f}"))));
+    folders.iter().for_each(|(here, away)| fs::rename(here, away).unwrap());
+    let list = ask(w, &mut app, "change\nclips");
+    assert!(list.contains("Mounting SD card") && list.contains("\"more\":true"), "{list}");
+    on(&mut app, 1000);
+    assert!(was_asked(w));
+    on(&mut app, 25_000);
+    let list = ask(w, &mut app, "change\nclips");
+    assert!(!was_asked(w) && list.contains("SD card not available. Unplug USB") && list.contains("\"more\":false"), "{list}");
+    folders.iter().for_each(|(here, away)| fs::rename(away, here).unwrap());
+    // the computer has it: nobody takes it away
+    let mut app = home("goggles");
+    w.put(LENT, "/dev/block/vold/sdcard0\n");
+    on(&mut app, 10_000);
+    ask(w, &mut app, "change\nclips");
+    on(&mut app, 5000);
+    assert_eq!((app.recordings.slot.is, was_asked(w)), (Is::AtTheComputer, false));
+    // a drone may be in the air: nobody asks, and nobody says that it is about to come
+    for air in [Air::Lost, Air::Armed] {
+        let mut app = home("goggles");
+        w.air(air);
+        on(&mut app, 3000);
+        app.place = Place::Home;
+        on(&mut app, 10_000);
+        folders.iter().for_each(|(here, away)| fs::rename(here, away).unwrap());
+        let list = ask(w, &mut app, "change\nclips");
+        folders.iter().for_each(|(here, away)| fs::rename(away, here).unwrap());
+        assert!(list.contains("SD card ejected") && list.contains("\"more\":false"), "{air:?} {list}");
+        on(&mut app, 3000);
+        assert_eq!((app.recordings.slot.is, was_asked(w)), (Is::LetGo, false), "{air:?}");
+    }
+    w.away("data/tinkerglass/state/usb_card");
 }
 
 /// "SD card over USB" and "Give card to computer": what tgd is asked for, with one that only notes it

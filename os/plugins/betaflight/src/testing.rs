@@ -109,8 +109,12 @@ pub struct State {
     pub calibrates: bool,
     /// It says yes to this command and does nothing.
     pub ignores: Option<u8>,
+    /// It says no to this one.
+    pub refuses: Option<u8>,
     /// It arms by itself right after this command.
     pub arms_after: Option<u8>,
+    /// The transmitter chooses this rate profile right after this command.
+    pub switches_after: Option<(u8, u8)>,
     pub silent: bool,
     /// The cable comes out right after this command; it was taken over.
     silent_after: Option<u8>,
@@ -164,7 +168,9 @@ impl Betaflight {
             calibrating: 0,
             calibrates: true,
             ignores: None,
+            refuses: None,
             arms_after: None,
+            switches_after: None,
             silent: false,
             silent_after: None,
             version: [4, 5, 1],
@@ -253,11 +259,14 @@ impl State {
             return Some(reply(command, said.is_some(), &said.unwrap_or_default()));
         }
         self.changed.push((command, payload.into()));
-        let refused = self.armed && command == EEPROM_WRITE;
+        let refused = self.refuses == Some(command) || self.armed && command == EEPROM_WRITE;
         if !refused && self.ignores != Some(command) {
             self.take_over(command, payload);
         }
         self.armed |= self.arms_after == Some(command);
+        if let Some((_, profile)) = self.switches_after.filter(|(c, _)| *c == command) {
+            self.now.rate_profile = profile;
+        }
         if self.silent_after == Some(command) {
             self.silent = true;
             return None;
@@ -320,6 +329,10 @@ impl State {
         ]);
         p.extend(blocks.to_le_bytes());
         p.extend([0, 40, 0]);
+        if self.api >= 48 {
+            // 4 rate profiles, 3 battery profiles, the second is active
+            p.extend([4, 3, 1]);
+        }
         p
     }
 

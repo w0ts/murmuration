@@ -12,20 +12,22 @@
 
 /* ---- palette (the app's dark theme) ------------------------------------ */
 static const tg_palette ORIGINAL = { .color = {
-    0xff050a0bu, 0x30ffffffu, 0xffe8f1f1u, 0xffa3b5b7u,
-    0xff5fd4c4u, 0xff062320u, 0xff5ab4f0u, 0xff3a4b4eu,
-    0xff0b1315u, 0xff1e3f3du, 0xff091113u, 0xff101d20u,
-    0xff122226u, 0xff1a2f33u, 0xff1c2d30u, 0xff123a35u,
+    0xff070910u, 0x30ffffffu, 0xffeeeef4u, 0xffaeb1c0u,
+    0xff8f9cf0u, 0xff0e1654u, 0xff5ab4f0u, 0xff44475bu,
+    0xff0f111du, 0xff2f3664u, 0xff0d0f1bu, 0xff171a2eu,
+    0xff1a1d37u, 0xff252949u, 0xff252840u, 0xff232d72u,
 } };
 
 #define COLOR(role) ((ui->palette ? ui->palette : &ORIGINAL)->color[TG_PAL_##role])
-#define C_BG_TOP     (ui->palette ? C_CARD : 0xff0c1416u)
+#define C_BG_TOP     (ui->palette ? C_CARD : 0xff10121eu)
 #define C_BG_BOTTOM  COLOR(BG_BOTTOM)
 #define C_LINE       COLOR(LINE)
 #define C_TEXT       COLOR(TEXT)
 #define C_MUTED      COLOR(MUTED)
 #define C_ACCENT     COLOR(ACCENT)
 #define C_ACCENT_INK COLOR(ACCENT_INK)
+/* the logo keeps its colours unless a theme gives another accent */
+#define C_MARK_START (C_ACCENT == ORIGINAL.color[TG_PAL_ACCENT] ? 0xff5fd4c4u : C_ACCENT)
 #define C_MARK_END   COLOR(MARK_END)
 #define C_OFF        COLOR(OFF)
 #define C_DANGER     0xffff6b6bu
@@ -435,7 +437,7 @@ static uint32_t title_band(tg_ui *ui, int x, int y, int w, int h, uint32_t plain
 static uint32_t mark_color(tg_ui *ui, float t) {
     uint32_t c = 0;
     for (int sh = 0; sh < 24; sh += 8) {
-        float a = (C_ACCENT >> sh) & 255, b = (C_MARK_END >> sh) & 255;
+        float a = (C_MARK_START >> sh) & 255, b = (C_MARK_END >> sh) & 255;
         c |= (uint32_t)(a + (b - a) * t + 0.5f) << sh;
     }
     return 0xff000000u | c;
@@ -447,7 +449,7 @@ static void mark_lens(tg_ui *ui, float cx, float cy, float u, int ring_only, uns
     int x0 = (int)(cx - 124 * u) - 1, x1 = (int)(cx + 124 * u) + 2;
     int y0 = (int)(cy - 124 * u) - 1, y1 = (int)(cy + 124 * u) + 2;
     if (!touch(ui, x0, y0, x1 - x0, y1 - y0,
-               mix(mix(4, (uint64_t)C_ACCENT << 32 | C_MARK_END), (uint64_t)alpha << 1 | (unsigned)ring_only))) return;
+               mix(mix(4, (uint64_t)C_MARK_START << 32 | C_MARK_END), (uint64_t)alpha << 1 | (unsigned)ring_only))) return;
     const ui_box c = ui->clip;
     for (int py = y0; py < y1; py++) {
         if (py < c.y0 || py >= c.y1) continue;
@@ -458,7 +460,7 @@ static void mark_lens(tg_ui *ui, float cx, float cy, float u, int ring_only, uns
             float t = clamp01(((dx + 104 * u) + (dy + 104 * u)) / (416 * u));
             if (ring > 0) blend(&ui->px[(size_t)py * TG_UI_W + px], (mark_color(ui, t) & 0xffffffu) | alpha << 24, (unsigned)(ring * 255));
             float dot = ring_only ? 0 : clamp01(0.5f + 38 * u - d);
-            if (dot > 0) blend(&ui->px[(size_t)py * TG_UI_W + px], C_ACCENT, (unsigned)(dot * 255));
+            if (dot > 0) blend(&ui->px[(size_t)py * TG_UI_W + px], C_MARK_START, (unsigned)(dot * 255));
         }
     }
 }
@@ -645,15 +647,15 @@ static void dot(tg_ui *ui, int x, int y, uint32_t c) { tg_ui_rect(ui, x, y, 20, 
 #define C_SCRIM       0xc0000000u
 
 /* Derived secondary shades (stock constants kept exact when unthemed) and protected diagnostic surfaces. */
-#define C_DIM_BG          (ui->palette ? mix_rgb(C_CARD, C_ACCENT, 26) : 0xff12262au)
-#define C_DIM_ACCENT      (ui->palette ? mix_rgb(C_MUTED, C_ACCENT, 140) : 0xff6fb3adu)
-#define C_DIM_TEXT        (ui->palette ? mix_rgb(C_CARD, C_MUTED, 150) | 0xff000000u : 0xff657678u)   /* ink stays opaque on a translucent card */
-#define C_FAINT_TEXT      (ui->palette ? mix_rgb(C_CARD, C_MUTED, 200) | 0xff000000u : 0xff819698u)
-#define C_LOG_BG          (ui->palette ? mix_rgb(C_OFF, C_MUTED, 52) : 0xff4f6366u)
-#define C_LOG_TEXT        (ui->palette ? mix_rgb(C_MUTED, C_TEXT, 140) : 0xffc9d4d5u)
-#define C_DIRTY_TEXT      (ui->palette ? mix_rgb(C_TEXT, C_ACCENT, 128) : 0xff9fc7c2u)
-#define C_DIAGNOSTIC_BG   0xff0c1416u
-#define C_DIAGNOSTIC_TEXT 0xffe8f1f1u
+#define C_DIM_BG          (ui->palette ? mix_rgb(C_CARD, C_ACCENT, 26) : 0xff1c1f33u)
+#define C_DIM_ACCENT      (ui->palette ? mix_rgb(C_MUTED, C_ACCENT, 140) : 0xff9da5dau)
+#define C_DIM_TEXT        (ui->palette ? mix_rgb(C_CARD, C_MUTED, 150) | 0xff000000u : 0xff6d6f7du)   /* ink stays opaque on a translucent card */
+#define C_FAINT_TEXT      (ui->palette ? mix_rgb(C_CARD, C_MUTED, 200) | 0xff000000u : 0xff8c8e9du)
+#define C_LOG_BG          (ui->palette ? mix_rgb(C_OFF, C_MUTED, 52) : 0xff5a5d70u)
+#define C_LOG_TEXT        (ui->palette ? mix_rgb(C_MUTED, C_TEXT, 140) : 0xffd1d2ddu)
+#define C_DIRTY_TEXT      (ui->palette ? mix_rgb(C_TEXT, C_ACCENT, 128) : 0xffbec5f2u)
+#define C_DIAGNOSTIC_BG   0xff10121eu
+#define C_DIAGNOSTIC_TEXT 0xffeeeef4u
 
 typedef struct { int x, y, w, h; } pb;
 

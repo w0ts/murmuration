@@ -36,7 +36,7 @@ const HOURS: i32 = 36;
 /// A bar that is not lit, seen on a dark ground and on a bright sky
 const UNLIT: u32 = 0x70ff_ffff;
 /// Darker than a panel's: small letters, and nobody reads them long
-const STRIP: u32 = 0xd00e_1316;
+const STRIP: u32 = 0xd010_111a;
 const INK: u32 = 0xff10_1010;
 const UNUSED: u32 = 0xa0ff_ffff;
 pub const LOW_BATTERY: i32 = 15;
@@ -304,7 +304,8 @@ impl<C: Canvas> Pen<'_, C> {
             match sign {
                 Sign::Loss => self.loss(b, &text),
                 Sign::Aircraft => self.aircraft(b, &text),
-                _ => self.left(b, &text, TEXT),
+                // up to the next one, that begins with a margin of its own
+                _ => self.left(area(b.x, b.y, b.w + self.one(PAD), b.h), &text, TEXT),
             }
         }
     }

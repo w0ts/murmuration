@@ -14,8 +14,6 @@ pub struct Places {
     pub player: PathBuf,
     /// The simulator draws the picture of a receiver itself
     pub hides: bool,
-    /// Where the photo of a camera is. None: there is no camera to take one with
-    pub photo: Option<PathBuf>,
 }
 
 #[cfg(target_os = "android")]
@@ -29,8 +27,6 @@ impl Places {
             core: root.join("run/core/core.sock"),
             player: own.with_file_name("home_player"),
             hides: true,
-            // not before the goggles have shown how their camera view behaves (aircraft-pictures/README.md)
-            photo: None,
         })
     }
 }
@@ -46,7 +42,6 @@ impl Places {
             core: place("HOME_CORE").unwrap_or_default(),
             player: place("HOME_PLAYER").unwrap_or_else(|| own.with_file_name("home_player")),
             hides: place("HOME_HIDES").is_some(),
-            photo: place("HOME_PHOTO"),
         })
     }
 }
@@ -95,8 +90,5 @@ impl Places {
 
     pub fn previews(&self) -> PathBuf {
         self.root.join("data/home/previews")
-    }
-    pub fn photos(&self) -> PathBuf {
-        self.root.join("data/home/pictures")
     }
 }

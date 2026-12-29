@@ -2,6 +2,7 @@
  * ar8030_stream.c — fpvOS / AR8030 H.265 0x80 record validator and AU framer.
  *
  * Derived from apoorv1in/fpvDROID native/ar8030/stream.h (GPL-2.0-or-later).
+ * A picture is let go at AR8030_STREAM_MAX_AU: Benedikt Kleiner (fpvOS 2159b49).
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -105,6 +106,7 @@ static void flush_au(ar8030_video_stream *s) {
         s->has_vps = 0u;
     }
     report_damage(s);
+    s->too_big = 0u;
     s->slice_mask = 0u;
     s->slices_n = 0u;
 }
@@ -119,6 +121,14 @@ static void handle_unit(ar8030_video_stream *s, const uint8_t *u, size_t len) {
     if (is_first || (type >= 32 && type <= 35) || type == 39) flush_au(s);
 
     static const uint8_t k_start[4] = { 0u, 0u, 0u, 1u };
+    if (s->too_big) return;
+    if (s->au_len + sizeof k_start + len > AR8030_STREAM_MAX_AU) { /* damage has hidden its end: no picture is that large */
+        s->au_len = 0u;
+        s->has_slice = s->is_key = s->has_vps = 0u;
+        s->too_big = s->hurt = 1u;
+        report_damage(s);
+        return;
+    }
     (void)buf_append(&s->au_buf, &s->au_len, &s->au_cap, k_start, sizeof k_start);
     (void)buf_append(&s->au_buf, &s->au_len, &s->au_cap, u, len);
 
@@ -172,7 +182,7 @@ static void handle_strip(ar8030_video_stream *s, const uint8_t *rec, const uint8
         s->has_slice = s->is_key = s->has_vps = 0u;
         s->slice_mask = 0u;
         s->slices_n = 0u;
-        s->stream_open = s->hurt = 0u;
+        s->stream_open = s->hurt = s->too_big = 0u;
         s->in_strips = 1u;
         s->strip_open = 0u;
     }
@@ -267,7 +277,7 @@ void ar8030_stream_reset(ar8030_video_stream *s) {
     s->is_key = 0u;
     s->has_vps = 0u;
     s->stream_open = 0u;
-    s->hurt = 0u;
+    s->hurt = s->too_big = 0u;
     s->in_strips = s->strip_open = s->strip_got = s->strips_n = 0u;
 }
 

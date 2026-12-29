@@ -36,6 +36,8 @@ struct World {
     sel: i32,
     lock: Option<Held>,
     closes: bool,
+    /// Not in the load
+    without: Option<Source>,
 }
 
 impl World {
@@ -49,17 +51,31 @@ impl World {
         let link = Link { connected: Sure::No, losses: Some(0) };
         let radio = Radio::open(d.as_ref(), &d.path("boot"), &PLACES, link, 0).unwrap();
         let r = Receive::new(d.path(""));
-        Self { d, radio, r, s: Search::new(true), now: 0, place: Place::Home, fleet: fleet::parse(R5), said: String::new(), sel: 0, lock: None, closes: false }
+        Self {
+            d,
+            radio,
+            r,
+            s: Search::new(true),
+            now: 0,
+            place: Place::Home,
+            fleet: fleet::parse(R5),
+            said: String::new(),
+            sel: 0,
+            lock: None,
+            closes: false,
+            without: None,
+        }
     }
 
     fn turn<T>(&mut self, act: impl FnOnce(&mut Receive, &mut Search, &mut Turn, &mut i32) -> T) -> T {
-        let engine = |s: Source| engine_for(&self.fleet, &|_| true, s);
+        let installed = |engine: &str| self.without.is_none_or(|s| s.about().id != engine);
+        let engine = |s: Source| engine_for(&self.fleet, &installed, s);
         let around = Around {
             now: self.now,
             place: self.place,
             fleet: &self.fleet,
             engine: &engine,
-            installed: &|_| true,
+            installed: &installed,
             refusal: &|_, _, label| (label == "R9").then(|| "no such channel".into()),
             lives: &|_| true,
         };

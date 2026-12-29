@@ -2,6 +2,7 @@
 // shot:<name>, web:<path>, js:<expression, % for a comma>, fps, or fps:moving, where each round has a picture. On the picture, in the goggles' pixels: click:<x>:<y>, right:<x>:<y>, tap:<x>:<y>, long:<x>:<y>,
 // wheel:<x>:<y>:<rows>, drag:<x>:<y>:<pixels up>, back-button. moves:<ms> or stands:<ms>: whether the picture changes meanwhile. motion:less or motion:any. later:<ms>: the page's clock. press:<selector>: a click on the web page. After it: new or same (whether Home's page is another one, or its rows moved), is:<expression>,
 // and before that say:<what it is about>.
+// SPEED: 1, or what speed.mjs says of a slower computer: the limits of the frame rate are then that computer's, and what waits for it waits longer.
 // PAGE: out/index.html. Pictures go to shots/. Ends with 1 when something is wrong. SPDX-License-Identifier: AGPL-3.0-or-later
 import { spawn } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -12,12 +13,14 @@ const [device = "mac", steps = "wait:1500,shot:first,fps"] = process.argv.slice(
 const [width, height, scale, mobile, slow] = { mac: [1440, 860, 1, false, 1], phone: [844, 390, 3, true, 4], tall: [390, 844, 3, true, 4] }[device];
 const CODES = { up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight", ok: "Enter", back: "Escape" };
 const page = process.env.PAGE ?? "out/index.html";
+const speed = Number(process.env.SPEED ?? 1);
+if (!(speed >= 0.25 && speed <= 1)) throw new Error(`SPEED is ${process.env.SPEED}, not 0.25 to 1`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 mkdirSync(`${here}shots`, { recursive: true });
 const chrome = spawn(process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--mute-audio", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-setTimeout(() => { process.stdout.write(`WRONG ${device}: not done after 100 s\n`); chrome.kill(); process.exit(1); }, 100_000).unref();
+setTimeout(() => { process.stdout.write(`WRONG ${device}: not done in time\n`); chrome.kill(); process.exit(1); }, 100_000 / speed).unref();
 const address = await new Promise((r) => { let s = ""; chrome.stderr.on("data", (d) => { s += d; const m = s.match(/ws:\/\/\S+/); if (m) r(m[0]); }); });
 const socket = new WebSocket(address);
 await new Promise((r) => { socket.onopen = r; });
@@ -93,9 +96,10 @@ try {
       if (got !== true) wrong(`${device}, step ${done}, ${about || code}: ${JSON.stringify(got)}`);
       about = "";
     } else if (what === "moves" || what === "stands") {
-      const [one, before] = [await seen(), await pictures()];
-      await sleep(Number(a ?? 700));
-      const [two, after] = [await seen(), await pictures()];
+      const look = async () => { const from = [await seen(), await pictures()]; await sleep(Number(a ?? 700)); return [...from, await seen(), await pictures()]; };
+      let [one, before, two, after] = await look();
+      // Home itself has something new every few seconds, a time or a level: then once more. What flies is never still twice
+      if (what === "stands" && (one !== two || after !== before)) [one, before, two, after] = await look();
       if ((one !== two) !== (what === "moves") || (what === "stands" && after !== before)) wrong(`${device}, step ${done}, ${about || what}: ${after - before} new pictures, ${one === two ? "all the same" : "another one"}`);
       about = "";
     } else if (what === "press") {   // a real click on an element of the web page: press:.clip button
@@ -112,7 +116,7 @@ try {
       await sleep(300);
     } else if (what === "say") {
       about = a;
-    } else if (what === "wait") await sleep(Number(a));
+    } else if (what === "wait") await sleep(Number(a) / speed);
     else if (what === "shot") writeFileSync(`${here}shots/${device}-${a}.png`, Buffer.from((await c("Page.captureScreenshot", { format: "png" })).data, "base64"));
     else if (what === "hold") { await key("keyDown", a); await sleep(Number(b)); await key("keyUp", a); await sleep(300); }
     else if (what === "touch") {   // the middle of an element: touch:#ok
@@ -133,7 +137,10 @@ try {
       const s = (is.at - from.at) / 1000, rounds = is.rounds - from.rounds, pictures = is.pictures - from.pictures;
       // every second picture of a display is 30 a second, 29 when the 3 seconds end between two
       const least = device === "mac" ? 50 : 29, slowest = Math.min(rounds, a === "moving" ? pictures : rounds) / s;
-      if (slowest < least) wrong(`${device}, step ${done}, frame rate: ${slowest.toFixed(1)} a second`);
+      // a computer of half the speed has every second one of them in time. And what one takes, counted for the full speed, stays in its time
+      const ours = least / Math.ceil(0.9 / speed), takes = ((is.round_ms - from.round_ms) / rounds + (is.picture_ms - from.picture_ms) / (a === "moving" ? pictures : rounds)) * speed;
+      if (slowest < ours) wrong(`${device}, step ${done}, frame rate: ${slowest.toFixed(1)} a second, not ${ours.toFixed(1)}`);
+      if (speed < 1 && !(takes <= 1000 / least)) wrong(`${device}, step ${done}, a picture takes ${takes.toFixed(1)} ms at full speed, not ${(1000 / least).toFixed(1)}`);
       process.stdout.write(`${device}: ${(rounds / s).toFixed(1)} rounds/s, ${(pictures / s).toFixed(1)} pictures/s, round ${((is.round_ms - from.round_ms) / rounds).toFixed(2)} ms, picture ${((is.picture_ms - from.picture_ms) / (pictures || 1)).toFixed(2)} ms, longest ${is.longest_ms.toFixed(0)} ms, first after ${is.first_ms.toFixed(0)} ms, memory ${is.memory / 2 ** 20} MiB\n`);
     } else { await key("keyDown", what); await sleep(60); await key("keyUp", what); await sleep(260); }
   }

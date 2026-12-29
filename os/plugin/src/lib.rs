@@ -21,6 +21,7 @@
 pub mod login;
 pub mod name;
 mod run;
+pub mod version;
 pub mod wire;
 
 use std::collections::BTreeMap;

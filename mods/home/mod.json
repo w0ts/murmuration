@@ -299,7 +299,7 @@
   },
   "menu": [
     {
-      "label": "Home",
+      "label": "Murmuration",
       "subtitle": "Drones, receivers and settings",
       "run": "home",
       "priority": 90,

@@ -93,8 +93,9 @@ fn the_card_comes_and_goes() {
     b.put(MOUNTS, "proc /proc proc rw 0 0\n");
     b.core.switch("card", true);
     b.waits("card", "No SD card");
-    b.put("dev/block/mmcblk2p1", "");
-    b.waits("card", "SD card not ready");
+    // the number changes from start to start
+    b.put("dev/block/mmcblk1p1", "");
+    b.waits("card", "Mounting SD card");
     b.put(MOUNTS, MOUNTED);
     b.has("card");
     // the cable goes in
@@ -106,7 +107,7 @@ fn the_card_comes_and_goes() {
     b.put(LENT, "\n");
     b.put(MOUNTS, MOUNTED);
     b.has("card");
-    fs::remove_file(b.dir.join("dev/block/mmcblk2p1")).unwrap();
+    fs::remove_file(b.dir.join("dev/block/mmcblk1p1")).unwrap();
     b.put(MOUNTS, "");
     b.waits("card", "No SD card");
     b.core.switch("card", false);

@@ -2,7 +2,7 @@
 
 use crate::field::{Field, Kind};
 use crate::home::{Typed, Wish};
-use crate::kit::{ACCENT, BAD, DIM, GOOD, WARN};
+use crate::kit::{BAD, DIM, ON, WARN};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
@@ -137,8 +137,7 @@ impl Service {
         match (self.phase, self.tone) {
             (Phase::Failed, _) | (Phase::On, Tone::Bad) => BAD,
             (Phase::Off, _) => DIM,
-            (Phase::On, Tone::Quiet) => ACCENT,
-            (Phase::On, Tone::Good) => GOOD,
+            (Phase::On, Tone::Quiet | Tone::Good) => ON,
             _ => WARN,
         }
     }

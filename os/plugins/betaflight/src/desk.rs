@@ -5,7 +5,8 @@ use tg_air::{Air, Question};
 use tg_plugin::{Page, Row};
 
 use crate::list::{changes, on_off, place, power, Item};
-use crate::state::{is_left, unfinished};
+use crate::profiles::Profiles;
+use crate::state::{is_all_known, is_left, unfinished};
 use crate::values::{is_name, shown, Rates, Spot, Values, Vtx, AXES};
 use crate::work::{Edit, Seen, Task};
 
@@ -13,6 +14,7 @@ use crate::work::{Edit, Seen, Task};
 const ITEMS: usize = 7;
 /// Before MSP 1.45 small flight controllers had 3 rate profiles; since then all have 4.
 const RATE_PROFILES: [u8; 2] = [3, 4];
+const READ_ONLY: &str = "Battery limits: read only with this Betaflight version";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Place {
@@ -79,14 +81,21 @@ impl Desk {
         *self = Desk::default();
     }
 
+    /// Another profile is active, by a switch or the stick menu: the draft and the question were about the last one.
+    pub fn moved(&mut self) {
+        (self.draft, self.asking) = (Values::default(), None);
+        if !self.busy {
+            self.said = "Active profile changed on the flight controller".into();
+        }
+    }
+
     /// How an order ended.
-    pub fn done(&mut self, said: &Result<String, String>) {
+    /// `is_begun`: half of a change is there, and only finishing or restoring it goes on.
+    pub fn done(&mut self, said: &Result<String, String>, is_begun: bool) {
         self.busy = false;
-        self.draft = if said.is_ok() {
-            Values::default()
-        } else {
-            self.draft.clone()
-        };
+        if said.is_ok() || is_begun {
+            self.draft = Values::default();
+        }
         self.said = said.clone().unwrap_or_else(|why| why);
     }
 
@@ -222,6 +231,7 @@ impl Desk {
         }
         if let Some(spot) = Spot::all().find(|s| id == spot_id(*s)) {
             match spot {
+                _ if self.wanted(seen).get(spot).is_none() => self.said = READ_ONLY.into(),
                 Spot::ThrottleKind => self.step(seen, spot, "next"),
                 _ => self.path.push(Place::Number(spot)),
             }
@@ -273,18 +283,28 @@ impl Desk {
             return;
         }
         let unsaved = seen.kept.as_ref().filter(|k| !k.saved && k.is_changed());
+        let settles = matches!(id, "finish" | "put_back" | "restart" | "update_mode");
+        let is_begun = seen.kept.as_ref().is_some_and(|k| k.begun.is_some());
+        if is_begun && settles {
+            // what was begun goes first: a draft beside it cannot be written anyway
+            self.draft = Values::default();
+        }
         let open = !self.open_changes(seen).is_empty();
         if open && id != "write" {
             self.said = "Write or discard changes first".into();
             return;
         }
-        let settles = matches!(id, "finish" | "put_back" | "restart" | "update_mode");
         if let (Err(why), false) = (is_left(seen.kept.as_ref(), false), settles) {
             self.said = why;
             return;
         }
         if id == "calibrate" && unsaved.is_some() {
             self.said = "Calibration saves all values. Save or restore changes first".into();
+            return;
+        }
+        let now = craft.values.clone();
+        if let (Err(why), "save" | "calibrate") = (is_all_known(seen.kept.as_ref(), &now), id) {
+            self.said = why;
             return;
         }
         let Some((task, items, note, yes)) = question(seen, &self.draft, id) else {
@@ -339,7 +359,7 @@ impl Desk {
     pub fn page(&self, seen: &Seen, air: Air) -> Page {
         let Some(craft) = &seen.craft else {
             let note = if seen.missing.is_empty() {
-                "Connect flight controller to USB-C"
+                "Connect flight controller to USB-C. Propellers and transmitter off"
             } else {
                 &seen.missing
             };
@@ -379,8 +399,9 @@ impl Desk {
             Some(Place::Pids | Place::PidsOf(_)) if craft.is_some_and(|c| c.has_sliders) => {
                 "PID sliders active: Betaflight Configurator may overwrite the PIDs"
             }
-            Some(_) => "Changes are written after confirmation",
-            None => "Remove propellers. Changes are written after confirmation",
+            Some(Place::Battery) if craft.is_some_and(|c| c.values.battery.is_none()) => READ_ONLY,
+            Some(_) => "Bench only. Changes are written after confirmation",
+            None => "Bench only: propellers and transmitter off",
         }
     }
 
@@ -469,7 +490,7 @@ impl Desk {
             Place::Rates => {
                 let kind = v
                     .rate_profile
-                    .and_then(|p| v.rates.get(&p))
+                    .and_then(|p| v.rates.get(p))
                     .map_or("", Rates::kind_name);
                 let mut rows = vec![profile_row("rate_profile", v.rate_profile, kind)];
                 rows.extend(axis_rows(v, "rates", rates_of));
@@ -483,12 +504,20 @@ impl Desk {
             }
             Place::RatesOf(a) => spots(&rates_of(a)),
             Place::PidsOf(a) => spots(&pids_of(a)),
-            Place::Battery => spots(&[
-                Spot::CellLowest,
-                Spot::CellWarning,
-                Spot::CellFull,
-                Spot::Capacity,
-            ]),
+            Place::Battery => {
+                let shown = seen.craft.as_ref().and_then(|c| c.battery.clone());
+                let v = Values {
+                    battery: v.battery.clone().or(shown),
+                    ..Values::default()
+                };
+                let all = [
+                    Spot::CellLowest,
+                    Spot::CellWarning,
+                    Spot::CellFull,
+                    Spot::Capacity,
+                ];
+                all.iter().filter_map(|s| spot_row(&v, *s)).collect()
+            }
             Place::Actions => vec![
                 row(
                     "calibrate",
@@ -531,13 +560,8 @@ fn axis_rows(values: &Values, prefix: &str, of: fn(usize) -> [Spot; 3]) -> Vec<R
 }
 
 /// Only the profile that is in use.
-fn active<T: Clone>(
-    profile: Option<u8>,
-    all: std::collections::BTreeMap<u8, T>,
-) -> std::collections::BTreeMap<u8, T> {
-    all.into_iter()
-        .filter(|(p, _)| Some(*p) == profile)
-        .collect()
+fn active<T: Clone>(profile: Option<u8>, all: Profiles<T>) -> Profiles<T> {
+    all.only(|p, _| Some(p) == profile)
 }
 
 fn refuses(armed: bool, air: Air) -> Option<&'static str> {
@@ -575,10 +599,20 @@ fn question(seen: &Seen, draft: &Values, id: &str) -> Option<Question4> {
         }
         "save" => {
             let kept = kept?;
-            let items = changes(craft, kept.stored.as_ref().unwrap_or(&kept.old), &kept.now);
-            (Task::Save, items, "Save permanently:", "Save")
+            let now = kept.now.with(&craft.values);
+            let mut items = changes(craft, kept.stored.as_ref().unwrap_or(&kept.old), &now);
+            // a save without an answer: perhaps that is stored, perhaps the one before
+            let tried = kept.tried.as_ref().map_or(vec![], |t| changes(craft, t, &now));
+            let more: Vec<Item> = tried.into_iter().filter(|i| !items.contains(i)).collect();
+            items.extend(more);
+            (Task::Save(Box::new(craft.values.clone())), items, "Permanent save. Includes all unsaved settings:", "Save")
         }
-        "calibrate" => (Task::Calibrate, vec![], "Calibrate accelerometer? Drone must be level and still", "Calibrate"),
+        "calibrate" => (
+            Task::Calibrate(Box::new(craft.values.clone())),
+            vec![],
+            "Calibrate accelerometer? Drone level and motionless. Saves all unsaved settings",
+            "Calibrate",
+        ),
         "restart" => (Task::Restart, vec![], "Restart flight controller? Unsaved changes are lost", "Restart"),
         "update_mode" => (
             Task::UpdateMode,

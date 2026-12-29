@@ -5,9 +5,9 @@ use std::io;
 use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 
 use crate::contract::PATH_CONFIG;
 use crate::tg;
@@ -15,7 +15,12 @@ use crate::tg;
 /// As tinkerglass's tg_oom.h has them: a page, and Home
 pub const PAGE: i32 = 1000;
 pub const HOME: i32 = 800;
-/// Only while this is there does anybody but a page have a place in the order
+/// What plays or makes a recording, and Home over the front camera: ends before all others while that order is off, as it is. As low as it
+/// can be above DJI's programs (-1000, -950, two at 0), because the score also says how early: DJI's kernel ends those from 12 on as
+/// soon as free memory and file cache are both under 64 MB, which is every day's state, and those from 1 to 5 under 8 MB. And each
+/// time it prints a report that has crashed it (2026-12-29, twice in 29)
+pub const FIRST: i32 = 1;
+/// Only while this is there does anybody else have a place in the order
 const ORDER: &str = "memory_order";
 
 #[cfg(target_os = "android")]
@@ -52,6 +57,8 @@ pub fn can_run(program: &Path) -> bool {
     c_path(program).is_ok_and(|p| unsafe { libc::access(p.as_ptr(), libc::X_OK) == 0 })
 }
 
+const FIRST_TEXT: &[u8] = b"1\n";
+
 /// Between fork and exec: only calls that are allowed there, and no memory is asked for. Only higher: the settings may have
 /// it already. Where it cannot be written the program plays all the same
 fn first_to_go(file: &CString) {
@@ -65,8 +72,8 @@ fn first_to_go(file: &CString) {
         let read = libc::read(fd, text.as_mut_ptr().cast(), text.len());
         let digits = text.iter().take(usize::try_from(read).unwrap_or(0)).take_while(|b| b.is_ascii_digit());
         let now = digits.fold(0i32, |n, b| n.saturating_mul(10).saturating_add(i32::from(b - b'0')));
-        if read > 0 && now < PAGE {
-            libc::pwrite(fd, b"1000".as_ptr().cast(), 4, 0);
+        if read > 0 && now < FIRST {
+            libc::pwrite(fd, FIRST_TEXT.as_ptr().cast(), FIRST_TEXT.len(), 0);
         }
         libc::close(fd);
     }
@@ -136,6 +143,11 @@ pub fn kill(pid: i32) -> io::Result<()> {
     }
 }
 
+/// Ended by force, as the kernel does it when the memory runs out
+pub fn was_killed(ended: ExitStatus) -> bool {
+    ended.signal() == Some(libc::SIGKILL)
+}
+
 /// There is such a process, also one that is not ours
 pub fn is_there(pid: i32) -> bool {
     // SAFETY: signal 0 is sent to nobody
@@ -184,6 +196,36 @@ mod tests {
         let header = std::fs::read_to_string(header).unwrap();
         let has = |name: &str, score: i32| header.lines().any(|l| l.trim_start().starts_with(name) && l.contains(&format!("= {score},")));
         assert!(has("TG_OOM_PAGE", PAGE) && has("TG_OOM_HOME", HOME) && header.contains(&format!("TG_PATH_CONFIG \"/{ORDER}\"")));
+    }
+
+    /// `/sys/module/lowmemorykiller/parameters` on the goggles, measured 2026-12-28: from this score on, below so many pages of 4 kB
+    const LEVELS: [(i32, u64); 4] = [(0, 1536), (1, 2048), (6, 4096), (12, 16384)];
+
+    /// Below so much, in MB, the kernel ends one with this score
+    fn ends_below(score: i32) -> u64 {
+        LEVELS.iter().filter(|(from, _)| score >= *from).map(|(_, pages)| pages * 4 / 1024).max().unwrap_or(0)
+    }
+
+    /// 1000 had the front camera's program ended again and again with 62 MB free, and the kernel crashed over its own report
+    #[test]
+    fn it_ends_first_but_only_when_memory_is_really_short() {
+        assert_eq!((FIRST, ends_below(FIRST), ends_below(PAGE)), (1, 8, 64));
+        // before the highest of DJI's
+        assert!(FIRST > 0);
+        assert_eq!(FIRST_TEXT, format!("{FIRST}\n").as_bytes());
+        let header = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../mods/home/ui/first_to_go.h")).unwrap();
+        assert!(header.contains(&format!("FIRST_TO_GO = {FIRST} ")));
+    }
+
+    #[test]
+    fn it_only_raises_its_score() {
+        let file = std::env::temp_dir().join(format!("home-score-{}", std::process::id()));
+        for (from, to) in [("-1000", "1"), ("-950", "1"), ("0", "1"), ("1", "1"), ("800", "800")] {
+            std::fs::write(&file, format!("{from}\n")).unwrap();
+            first_to_go(&c_path(&file).unwrap());
+            assert_eq!(std::fs::read_to_string(&file).unwrap().lines().next(), Some(to), "{from}");
+        }
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]

@@ -36,7 +36,7 @@
 #define RADIO_WHY_FILE  "run/radio/why"     /* why it cannot start or go on: seq=<of the request> source=<name> why=<for the screen> */
 #define RADIO_WHY_MAX   80
 #define RADIO_SCAN      "scan"              /* the channel's name when the receiver is to listen on all of them (run/radio/levels) */
-#define RADIO_PROBE     "probe"             /* listen for the paired aircraft only, say so in run/radio/seen, and end (PAIRED.md) */
+#define RADIO_PROBE     "probe"             /* listen for the paired aircraft only, say so in run/radio/seen, and end */
 #define RADIO_FLYING_FILE "run/radio/flying" /* there while an aircraft on DJI's own link is armed */
 #define RADIO_NONE      "none"              /* the source's name when DJI's firmware is to have the radio */
 

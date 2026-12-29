@@ -303,15 +303,15 @@ typedef struct {
 #define PW           (POP_X + POP_W - PAD - PX)               /* 864 */
 #define TOP          (POP_Y + PAD + 125)                      /* 221 */
 
-#define C_PANE_ROW   0xff141f22u
-#define C_PANE_SEL   0xff1b2d30u
-#define C_PANE_CHIP  0xff19272au
-#define C_PANE_DIM   0xff0f1719u
-#define C_ACCENT     0xff5fd4c4u
-#define C_ACCENT_INK 0xff062320u
-#define C_TEXT       0xffe8f1f1u
-#define C_MUTED      0xffa3b5b7u
-#define C_DIM        0xff5d7073u
+#define C_PANE_ROW   0xff1a1c2du
+#define C_PANE_SEL   0xff252942u
+#define C_PANE_CHIP  0xff212437u
+#define C_PANE_DIM   0xff141521u
+#define C_ACCENT     0xff8f9cf0u
+#define C_ACCENT_INK 0xff0e1654u
+#define C_TEXT       0xffeeeef4u
+#define C_MUTED      0xffaeb1c0u
+#define C_DIM        0xff696c81u
 #define C_LINE       0x28ffffffu
 #define C_HIT_BG     0xff132820u
 #define C_HIT_EDGE   0xff2f7a50u
@@ -320,7 +320,7 @@ static void draw_signal_bars(tg_ui *ui, int x, int y, int level, uint32_t col)
 {
     for (int i = 0; i < 4; i++) {
         int bh = 5 + i * 3;
-        tg_ui_rect(ui, x + i * 5, y + 14 - bh, 3, bh, 1, i < level ? col : 0xff324245u);
+        tg_ui_rect(ui, x + i * 5, y + 14 - bh, 3, bh, 1, i < level ? col : 0xff3b3e52u);
     }
 }
 
@@ -428,7 +428,7 @@ static void draw_matrix_content(tg_ui *ui, const conf_t *c, const scan_t *sc, co
             const int last = (b == c->band && col == c->channel && (c->mode || c->locked));
 
             uint32_t bg = !ok ? C_PANE_DIM : sel ? C_PANE_SEL : hit ? C_HIT_BG : C_PANE_ROW;
-            uint32_t bd = !ok ? 0x14ffffffu : sel ? C_ACCENT : hit ? C_HIT_EDGE : last ? TG_UI_DOT_BLUE : C_LINE;
+            uint32_t bd = !ok ? 0x14ffffffu : sel ? C_ACCENT : hit ? C_HIT_EDGE : last ? C_MUTED : C_LINE;
             tg_ui_rect(ui, cx, ry, cw, ch, 12, bg);
             tg_ui_outline(ui, cx, ry, cw, ch, 12, sel ? 3 : (last && ok) ? 2 : 1, bd);
             if (sel) tg_ui_rect(ui, cx + 2, ry + 10, 4, ch - 20, 2, C_ACCENT);
@@ -438,9 +438,9 @@ static void draw_matrix_content(tg_ui *ui, const conf_t *c, const scan_t *sc, co
             snprintf(freq, sizeof freq, "%u", ANALOG_MHZ[b][col]);
             tg_ui_text(ui, TG_FONT_STRONG, cx + 12, ry + 6, name, !ok ? C_DIM : sel ? C_ACCENT : C_TEXT);
             if (hit) draw_signal_bars(ui, cx + cw - 28, ry + 16, bars, TG_UI_DOT_GREEN);
-            else if (last && ok) tg_ui_rect(ui, cx + cw - 18, ry + 16, 8, 8, 4, TG_UI_DOT_BLUE);
+            else if (last && ok) tg_ui_rect(ui, cx + cw - 18, ry + 16, 8, 8, 4, C_MUTED);
             tg_ui_text(ui, TG_FONT_MONO, cx + 12, ry + 54, freq,
-                       !ok ? 0xff3b494cu : sel ? C_TEXT : hit ? C_MUTED : C_DIM);
+                       !ok ? 0xff434657u : sel ? C_TEXT : hit ? C_MUTED : C_DIM);
         }
     }
 
@@ -684,7 +684,7 @@ static void draw_spectrum_content(tg_ui *ui, const view_t *v)
             if (px_tag < px0) px_tag = px0;
             if (px_tag + pw_tag > px1) px_tag = px1 - pw_tag;
             if (px_tag >= last_tag_x + 6) {
-                tg_ui_rect(ui, px_tag, py0 + 14, pw_tag, 28, 6, 0xd80d1618u);
+                tg_ui_rect(ui, px_tag, py0 + 14, pw_tag, 28, 6, 0xd8121321u);
                 tg_ui_outline(ui, px_tag, py0 + 14, pw_tag, 28, 6, 1, mcol);
                 tg_ui_text(ui, TG_FONT_SMALL, px_tag + 6, py0 + 10, tl, mcol);
                 last_tag_x = px_tag + pw_tag;

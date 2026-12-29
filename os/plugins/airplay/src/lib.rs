@@ -131,10 +131,13 @@ struct Now {
 impl<P: Place> Plugin for AirPlay<P> {
     fn info() -> Info {
         let help = "Off: any device on network";
-        Info::new("Screen mirroring from Mac", "Goggles Mirror app required")
-            .needs(Need::Network)
-            .setting(Setting::switch(CODE, "Pairing code", true).help(help))
-            .tick(TICK)
+        Info::new(
+            "Screen mirroring from Mac",
+            "Murmuration Screen Mirroring app required",
+        )
+        .needs(Need::Network)
+        .setting(Setting::switch(CODE, "Pairing code", true).help(help))
+        .tick(TICK)
     }
 
     fn start(core: &mut Core) -> Result<Self> {
@@ -305,7 +308,7 @@ impl<P: Place> AirPlay<P> {
         if let Some(why) = &self.now.why {
             return said(Tone::Warning, "Waiting", why.clone());
         }
-        let detail = "Open Goggles Mirror on the Mac".to_string();
+        let detail = "Open Murmuration on the Mac".to_string();
         said(Tone::Good, "Waiting", detail)
     }
 

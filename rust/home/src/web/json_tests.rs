@@ -82,7 +82,7 @@ fn every_page() {
             }
         }
         for more in [false, true] {
-            assert!(is_json(&show_clips(&h, more)));
+            assert!(is_json(&show_clips(&h, "", more)));
         }
     }
 }

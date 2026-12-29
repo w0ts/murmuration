@@ -179,7 +179,9 @@ fn of_drone(h: &Home, place: Place, at: usize) -> bool {
 fn is_allowed(h: &Home, place: Place, at: usize, wish: &Wish) -> bool {
     let of_drone = of_drone(h, place, at);
     match wish {
-        Wish::Set(..) | Wish::Keep(_) | Wish::KeepOsd(_) | Wish::Tones(_) | Wish::OwnLook(_) => true,
+        Wish::Set(..) | Wish::KeepOsd(_) | Wish::Tones(_) | Wish::OwnLook(_) => true,
+        // on every other page it is about a drone: the one that was last opened on the goggles, and no link leads there
+        Wish::Keep(_) => matches!(place, Place::Receivers | Place::Part | Place::Controls),
         Wish::Type { typed, .. } => !matches!(typed, Typed::Name | Typed::RadioName) && !of_drone,
         Wish::Ask { what: "press", a, .. } => {
             service(h, place, at).is_some_and(|s| s.id == NETWORK) && (a.starts_with(JOINS) || MOVES.iter().any(|(id, _)| id == a))
@@ -561,10 +563,11 @@ fn put_folder(out: &mut String, h: &Home) {
 }
 
 /// The recordings as the gallery has them: its days, order and words. `more`: some lengths are still being read
-pub fn show_clips(h: &Home, more: bool) -> String {
+/// `trouble`: what went wrong with getting the card
+pub fn show_clips(h: &Home, trouble: &str, more: bool) -> String {
     let g = Gallery::new(h.card.clips, h.wall);
     let mut out = String::from("{");
-    pair(&mut out, "note", &if h.card.clips.is_empty() { gallery::empty(h, "") } else { gallery::note(h) });
+    pair(&mut out, "note", &if h.card.clips.is_empty() { gallery::empty(h, trouble) } else { gallery::note(h) });
     put_folder(&mut out, h);
     let _ = write!(out, "\"more\":{more},\"days\":[");
     for group in &g.groups {

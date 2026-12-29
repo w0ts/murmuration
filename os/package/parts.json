@@ -1,6 +1,6 @@
 {
-  "$comment": "What is in the one package, for `tg dev pack-all` (os/PACKAGE.md). Folders from the project's root. The name is in NAME, the version in VERSION, one line each. env: for os/package/build.sh. make: a module that makes assets which are not kept with the source. try_without: the assets a try from memory leaves out, or the script that knows them; the part must cope without them.",
-  "services": { "dir": "os/package", "env": { "AIRPLAY": "1", "AIRPLAYTV": "1", "BACKPACK": "1", "FIREWALL": "1", "PCDISPLAY": "1", "SMBSHARE": "1", "SMALL": "1" } },
+  "$comment": "What is in the one package, for `tg dev pack-all` (os/PACKAGE.md). Folders from the project's root. The name is in NAME, the version in VERSION, one line each. env: for os/package/build.sh. make: a module that makes assets which are not kept with the source. try_without: the assets a try from memory leaves out, or the script that knows them; the part must cope without them. only_with: the part is in it only when this is set in the environment, as HDZERO=1; without it all others cope.",
+  "services": { "dir": "os/package", "env": { "AIRPLAY": "1", "AIRPLAYTV": "1", "BACKPACK": "1", "BETAFLIGHT": "1", "FIREWALL": "1", "PCDISPLAY": "1", "SMBSHARE": "1", "SMALL": "1" } },
   "parts": [
     { "dir": "mods/home", "try_without": ["LICENSE-GPL3.txt", "OFL.txt", "FONTS.md", "inav-inav.dpf", "bf-inav.dpf"] },
     { "dir": "forks/analog" },

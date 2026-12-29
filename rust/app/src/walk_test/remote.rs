@@ -10,8 +10,6 @@ use super::*;
 
 /// 46 of the 375 points that the smallest phone is high, in our own
 const ARROW: i32 = 46 * HEIGHT / 375;
-/// Of an OSD: Back is above it
-const LAST_LINE: i32 = 54;
 
 struct Page {
     n: u64,
@@ -160,11 +158,9 @@ fn clicks_on_every_page(w: &World) {
         put_on(&mut app, place, 0);
         let all = seen(&mut app);
         with_spots += usize::from(!all.is_empty());
-        // there the web page has the arrow for its tabs, and Back, when the picture fills the window (os/plugins/airdrop/src/screen.js)
+        // there the web page has the arrow for its tabs when the picture fills the window (os/plugins/airdrop/src/screen.js)
         let is_free = |s: &Spot| s.area.x >= ARROW || s.area.y >= ARROW;
-        let is_free_of_back = |s: &Spot| s.area.x + s.area.w <= WIDTH - ARROW || s.area.y + s.area.h <= HEIGHT - ARROW - LAST_LINE;
         assert!(all.iter().all(is_free), "{place:?}: something is below the arrow");
-        assert!(all.iter().all(is_free_of_back), "{place:?}: something is below Back");
         for spot in all {
             let mut app = shown(w, Air::Nothing);
             put_on(&mut app, place, 0);
@@ -297,14 +293,13 @@ fn scrolls(w: &World) {
 
 /// It moves along what is there, and does nothing else: no channel, no number, no other recording, no answer
 fn scrolls_on_every_page(w: &World) {
-    const STILL: [Place; 14] = [
+    const STILL: [Place; 13] = [
         Place::Live,
         Place::Hold,
         Place::Name,
         Place::Bar,
         Place::Play,
         Place::PlayAsk,
-        Place::Crop,
         Place::Stop,
         Place::Ground,
         Place::Sure,

@@ -28,11 +28,12 @@ int main(int argc, char **argv) {
     setenv("HOME_OOM", path, 1);
     setenv("TG_ROOT", argv[1], 1);          /* no switch file: the order of the others is off */
     CHECK(!tg_oom_on());
-    CHECK(after(path, 0) == TG_OOM_PAGE);
-    CHECK(after(path, -900) == TG_OOM_PAGE);
-    CHECK(after(path, TG_OOM_HOME) == TG_OOM_PAGE);     /* started by Home while the order is on */
-    CHECK(after(path, TG_OOM_PAGE) == TG_OOM_PAGE);     /* by the settings: never lower */
-    CHECK(TG_OOM_PAGE > TG_OOM_HOME && TG_OOM_PAGE > TG_OOM_SERVICE);
+    CHECK(FIRST_TO_GO > 0 && FIRST_TO_GO < 6);          /* before DJI's, and only below 8 MB: the kernel's levels are 0, 1, 6, 12 */
+    CHECK(after(path, 0) == FIRST_TO_GO);
+    CHECK(after(path, -1000) == FIRST_TO_GO);
+    CHECK(after(path, -950) == FIRST_TO_GO);
+    CHECK(after(path, TG_OOM_HOME) == TG_OOM_HOME);     /* started by Home while the order is on: never lower */
+    CHECK(after(path, TG_OOM_PAGE) == TG_OOM_PAGE);
     setenv("HOME_OOM", "/nowhere/score", 1);
     first_to_go();                    /* not on Linux: goes on */
     printf("first to go: %d checks, %d failed\n", g_n, g_bad);

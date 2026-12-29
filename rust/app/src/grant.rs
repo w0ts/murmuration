@@ -58,7 +58,6 @@ impl App {
             Wish::Edit(i) => self.craft = Some(i),
             Wish::Draft(craft) => self.draft = Some(*craft),
             Wish::Called(name) => self.receive.running = Craft { name, ..self.receive.running.clone() },
-            Wish::TakePhoto => self.take_photo(),
             Wish::Type { title, text, key, most, typed } => {
                 let (plain, secret) = (matches!(typed, Typed::Goggles | Typed::User), typed == Typed::Password);
                 let least = if secret { PASSWORD } else { 0 };
@@ -239,17 +238,10 @@ impl App {
         if fleet.resume != self.fleet.resume {
             tg::log('I', &format!("Auto-start last receiver: {} ({by})", if fleet.resume { "on" } else { "off" }));
         }
-        let photos = |f: &Fleet| f.crafts.iter().filter(|c| !c.picture.is_empty()).map(|c| c.picture.clone()).collect::<Vec<_>>();
-        let changed = photos(&self.fleet) != photos(&fleet);
         self.fleet = fleet;
         self.dirty = true;
         let saved = self.fleet.store(&self.places.fleet()).is_ok();
         self.say_when_not_saved(saved);
-        if saved && changed {
-            if let Err(why) = self.photos.tidy(&self.fleet) {
-                tg::log('W', &format!("an old photo of an aircraft stays: {why}"));
-            }
-        }
     }
 
     /// The first page, on what was stopped for a recording: one press starts it again; one that is not in the list has only its

@@ -1,6 +1,7 @@
 # Publish site/ (laid out from site.json by the shared w0ts site builder: w0ts/w0ts.github.io,
 # builder/w0ts_site.py from its main, which also fills in the w0ts header) to GitHub Pages: https://w0ts.github.io/murmuration/
-# site/index.html is the page, site/demo/index.html the demo (one file, made by the scripts in demo/, not built here).
+# site/index.html is the page. The demo (site/demo/index.html, one file) is not in the repository: demo.yml makes it from the source and
+# then calls this. Whatever starts this, it puts the newest page of main and the newest good demo online, both or nothing.
 name: Pages
 
 on:
@@ -8,43 +9,69 @@ on:
     branches: [main]
     paths: ['site/**', 'site.json', '.github/workflows/pages.yml']
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: false
 
 jobs:
   deploy:
     environment:
       name: github-pages
       url: ${{ steps.first.outputs.page_url || steps.second.outputs.page_url }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # one after the other. A later one that takes the place of a waiting one puts the same online
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: w0ts/w0ts.github.io
           ref: main
           path: .w0ts-site
+          persist-credentials: false
+      # Of demo.yml's runs on main, the last one: an old run that is started again stays an old one. GitHub keeps them for 90 days; after that the demo that is online is the newest one
+      - name: the newest good demo
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          all=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=demo&per_page=100" --jq '.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id) | "\(.workflow_run.id) \(.created_at) \(.id)"')
+          newest=$(sort -k1,1n -k2,2 <<< "$all" | tail -1 | cut -d' ' -f3)
+          rm -rf site/demo
+          mkdir -p site/demo
+          if [ -n "$newest" ]; then
+            echo "the demo: artifact $newest"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$newest/zip" > "$RUNNER_TEMP/demo.zip"
+            unzip -q "$RUNNER_TEMP/demo.zip" index.html -d site/demo
+          else
+            echo "the demo: the one that is online"
+            curl -fsSL --retry 3 -o site/demo/index.html https://w0ts.github.io/murmuration/demo/
+          fi
+          grep -q '^const PACKED = ' site/demo/index.html
       - name: the site
         run: python3 .w0ts-site/builder/w0ts_site.py build . _site
-      - uses: actions/configure-pages@v6
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
         with:
           enablement: true
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: _site
       # GitHub sometimes does not list the upload yet (2026-12-23): wait and try once more before it counts as failed.
       - id: first
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         continue-on-error: true
       - if: steps.first.outcome == 'failure'
         run: sleep 30
       - id: second
         if: steps.first.outcome == 'failure'
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

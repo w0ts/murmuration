@@ -9,6 +9,7 @@ use home_pages::home::{LogView, Place, Typed, Wish};
 use home_pages::look::Look;
 use home_pages::movie::State;
 use home_pages::services::{GOGGLES, NETWORK};
+use home_pages::slot::Is;
 use home_pages::tones::Tones;
 use home_pages::web::{self, May, What};
 use home_pages::{health, logs};
@@ -120,11 +121,15 @@ impl App {
         }
     }
 
+    /// No receiver of ours, and no DJI drone
+    pub(crate) fn is_on_the_ground(&self) -> bool {
+        let dji = &self.receive;
+        !self.is_busy() && !dji.lost_one() && dji.dji.linked != Some(true)
+    }
+
     fn web_answer(&mut self, asked: May, what: What) -> String {
         // the web server has looked, too; but a receiver or a drone may have come a moment ago
-        let dji = &self.receive;
-        let is_free = !self.is_busy() && !dji.lost_one() && dji.dji.linked != Some(true);
-        let may = if is_free { asked } else { May::Read };
+        let may = if self.is_on_the_ground() { asked } else { May::Read };
         let (place, at, said) = match what {
             What::Log(log) => return self.web_log(log),
             What::Clips => return self.web_clips(may),
@@ -218,6 +223,7 @@ impl App {
     }
 
     fn web_clips(&mut self, may: May) -> String {
+        self.recordings.web_wants = Some(self.now);
         if !self.holds_a_clip() {
             self.look_at_card();
             self.dirty = true;
@@ -229,9 +235,12 @@ impl App {
         if reads {
             unknown.iter().take(READ_AT_ONCE).for_each(|i| drop(r.movie(&self.places.card, *i)));
         }
-        let more = reads && unknown.len() > READ_AT_ONCE;
+        // nobody asks for it now
+        let trouble = if !reads && r.slot.is == Is::LetGo { r.slot.said() } else { r.slot_trouble.into() };
+        let comes = trouble.is_empty() && matches!(r.slot.is, Is::Looks | Is::LetGo);
+        let more = reads && (comes || unknown.len() > READ_AT_ONCE);
         self.web.lists = true;
-        let list = self.with_home(|h| web::show_clips(h, more));
+        let list = self.with_home(|h| web::show_clips(h, &trouble, more));
         self.web.lists = false;
         list
     }

@@ -112,6 +112,7 @@ fn a_visitor_gets_nothing_but_the_page_and_the_video() {
         "/settings/ask",
         "/logs",
         "/mac-app",
+        "/about",
         "/login",
         "/f/a.MP4",
         "/play/a.MP4",
@@ -375,6 +376,24 @@ fn who_is_in_goes_before_visitors() {
     assert_eq!(more.status(), "503");
     assert!(more.body().starts_with("Viewer limit"));
     assert!(next(&mut inside[0]).is_some());
+}
+
+#[test]
+fn a_visitor_is_not_pushed_out() {
+    let g = Goggles::new("pushed");
+    let b = visited(&g, |_| {});
+    let mut visitors: Vec<_> = (0..VISITORS).map(|_| stream(&b, VIDEO, OURS)).collect();
+    for video in &mut visitors {
+        picture(video);
+    }
+    let _full = strangers(&b, 2 * PLACES);
+    assert_eq!(b.get("/").status(), "200");
+    // signs of life go on, as long as nothing moves in the picture
+    for video in &mut visitors {
+        for _ in 0..3 {
+            assert!(next(video).is_some());
+        }
+    }
 }
 
 #[test]

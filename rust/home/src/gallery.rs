@@ -9,7 +9,7 @@ use crate::clips::Clip;
 use crate::days::{moment, Day, Moment};
 use crate::home::{Home, Wish};
 use crate::icons::{self, Icon};
-use crate::kit::{self, area, Area, ACCENT, BACK, DIM, LIT, TEXT, TILE, WARN};
+use crate::kit::{self, area, Area, ACCENT, BACK, DIM, HEADING, LIT, TEXT, TILE, WARN};
 use crate::movie::{self, State};
 use crate::previews::{self, Small};
 use crate::recordings;
@@ -320,7 +320,7 @@ pub fn draw(c: &mut impl Canvas, h: &Home, g: &Gallery, v: View) {
         if head.month {
             kit::text(c, Font::Strong, head.x, y + 6, head.w, &head.long, TEXT);
         } else {
-            kit::text(c, Font::Body, head.x, y + 2, head.w, if long { &head.long } else { &head.short }, ACCENT);
+            kit::text(c, Font::Body, head.x, y + 2, head.w, if long { &head.long } else { &head.short }, HEADING);
         }
     }
     for i in g.seen(scroll) {

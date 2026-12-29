@@ -31,12 +31,6 @@ impl App {
             self.play.player.close();
             self.takes(0);
         }
-        if place != Place::Crop {
-            self.crop = None;
-        }
-        if !matches!(place, Place::Home | Place::Picture | Place::Dji) {
-            self.photos.only([].iter());
-        }
         if matches!(place, Place::Home | Place::Clips) {
             self.look_at_card();
         }

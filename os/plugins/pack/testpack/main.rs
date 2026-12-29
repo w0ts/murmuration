@@ -67,6 +67,7 @@ impl plugin_airdrop::Place for Here {
             media: Arc::new(video::Video),
             look: Duration::from_millis(50),
             idle: Duration::from_secs(2),
+            whole: Duration::from_secs(2),
         }
     }
 }

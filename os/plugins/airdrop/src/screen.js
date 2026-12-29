@@ -6,9 +6,9 @@ let stop = null;
 
 // ---- the tabs: away, for they would lie over what is to be clicked. An arrow opens and closes them ----
 
-const STAYS = 2000, FINGER = 44, OSD = 54;
+const STAYS = 2000;
 const root = document.documentElement, looks = document.body.classList;
-const full = document.getElementById("full"), arrow = document.getElementById("arrow"), back = document.getElementById("back"), turner = document.getElementById("turn"), pictures = [...document.querySelectorAll("canvas, video")];
+const full = document.getElementById("full"), arrow = document.getElementById("arrow"), pad = document.getElementById("pad"), padButton = document.getElementById("keys"), turner = document.getElementById("turn"), pictures = [...document.querySelectorAll("canvas, video")];
 let later = 0, closed = -Infinity;
 
 /** The pointer. */
@@ -32,15 +32,28 @@ function openTabs(isOpen) {
 arrow.addEventListener("click", (e) => { if (e.timeStamp - closed >= TWICE) openTabs(!looks.contains("open")); });
 /** A click beside the open tabs only closes them. The second of a double one is none either. */
 addEventListener("pointerdown", (e) => {
-  if (!looks.contains("open") || e.target.closest?.(".tabs, #arrow, #turn, #pad, #back")) return;
+  if (!looks.contains("open") || e.target.closest?.(".tabs, #arrow, #turn, #pad")) return;
   e.stopPropagation();
   openTabs(false);
 }, true);
 
+/** What the keys take at the right, and below the picture. */
+const COLUMN = 48, BELOW = 340;
+const mouseOnly = matchMedia("(pointer:fine)");
+/** The keys' column takes the black of both sides first, then a little of the picture; with a mouse the keys are small rather than that. Where a page is that high, they are below the picture and take nothing. */
+function putKeys() {
+  const { offsetWidth: wide, offsetHeight } = document.body, high = looks.contains("turned") ? offsetHeight : root.clientHeight;
+  const isThere = !pad.hidden && !padButton.hidden, isBelow = high - wide * HIGH / WIDE >= BELOW;
+  looks.toggle("below", isThere && isBelow);
+  looks.toggle("beside", isThere && !isBelow);
+  looks.toggle("small", mouseOnly.matches && !isBelow && wide - high * WIDE / HIGH < COLUMN);
+}
+
 /** The arrow is beside the picture where that leaves room (across, a phone has its notch lower down there), and else in its corner, where Home has nothing to click. */
 function putArrow() {
+  putKeys();
   const area = sizeOf(canvas), size = arrow.offsetWidth, scale = Math.min(area.width / WIDE, area.height / HIGH);
-  const [side, above] = [(area.width - WIDE * scale) / 2, (area.height - HIGH * scale) / 2];
+  const [side, above] = [area.left + (area.width - WIDE * scale) / 2, (area.height - HIGH * scale) / 2];
   const [x, y] = side >= size ? [Math.min((side - size) / 2, 14), 10] : above >= size ? [8, Math.min((above - size) / 2, 10)] : [side + 2, above + 2];
   arrow.classList.toggle("on", side < size && above < size);
   arrow.style.setProperty("--shut-x", `${x}px`);
@@ -49,10 +62,6 @@ function putArrow() {
   const isUnder = side >= size;
   turner.style.setProperty("--turn-x", `${isUnder ? x : x + size + 4}px`);
   turner.style.setProperty("--turn-y", `${isUnder ? y + size + 4 : y}px`);
-  // Back is as large as a finger, in the corner across. Over the picture it is above the last line of an OSD
-  const [right, bottom] = side >= FINGER ? [Math.min((side - FINGER) / 2, 14), 8] : above >= FINGER ? [8, Math.min((above - FINGER) / 2, 8)] : [side, above + OSD * scale];
-  back.style.setProperty("--under-x", `${right}px`);
-  back.style.setProperty("--under-y", `${bottom}px`);
 }
 
 function whole() {
@@ -64,11 +73,11 @@ function whole() {
 const WIDE = 1920, HIGH = 1080;
 /** Where it is on the page, as the page is turned. */
 const spot = (e) => looks.contains("turned") ? { x: e.clientY, y: root.clientWidth - e.clientX } : { x: e.clientX, y: e.clientY };
-const sizeOf = (picture) => ({ width: picture.offsetWidth, height: picture.offsetHeight });
+const sizeOf = (picture) => ({ left: picture.offsetLeft, width: picture.offsetWidth, height: picture.offsetHeight });
 const scaleOf = (box) => Math.min(box.width / WIDE, box.height / HIGH);
 function place(e) {
   const picture = pictures.find((p) => !p.hidden), box = sizeOf(picture), size = scaleOf(box), on = spot(e);
-  const x = Math.floor((on.x - (box.width - WIDE * size) / 2) / size);
+  const x = Math.floor((on.x - box.left - (box.width - WIDE * size) / 2) / size);
   const y = Math.floor((on.y - (box.height - HIGH * size) / 2) / size);
   return x >= 0 && y >= 0 && x < WIDE && y < HIGH ? { x, y } : null;
 }
@@ -106,9 +115,6 @@ turner.addEventListener("click", () => {
   isUpright = !isUpright;
   try { localStorage.setItem("upright", isUpright ? "1" : ""); } catch { /* across again next time */ }
   turn();
-  // below the picture there is room for the buttons
-  const keys = document.getElementById("keys");
-  if (isUpright && !keys.hidden && document.getElementById("pad").hidden) keys.click();
   turner.blur();
 });
 narrow.addEventListener("change", turn);
@@ -127,6 +133,8 @@ const LONG = 800;
 const RESTS = 500;
 /** The second click of a double click is no press. */
 const TWICE = 350, NEAR_BY = 30, MOVES = 12;
+/** So far beside its key a finger has left it. */
+const SLIPS = 12;
 /** A row of a list, as the goggles count it. Never more than one in PACE ms, and none is kept for later. */
 const ROW = 82, PACE = 60;
 /** The wheel at rest for so long: what comes then is meant anew. A line of it, where it counts in lines. */
@@ -138,7 +146,7 @@ const STEADY = 120, HOLDS = 0.93, GAP = 50, BIG = 50;
 const SWITCHED_OFF = "Remote control off", WHERE = "Settings > Network > Web page > Remote control";
 
 function remote(pad) {
-  const icon = document.getElementById("keys"), off = document.getElementById("off"), buttons = [...pad.querySelectorAll("button"), back];
+  const icon = document.getElementById("keys"), off = document.getElementById("off"), buttons = [...pad.querySelectorAll("button")];
   // the same after a reload: another one would have to wait until this one has gone
   let who = crypto.getRandomValues(new Uint32Array(1))[0];
   try { who = sessionStorage.getItem("who") ?? who; sessionStorage.setItem("who", who); } catch { /* another one each time */ }
@@ -159,8 +167,8 @@ function remote(pad) {
     const [what, where] = off.children;
     if (what.textContent !== text) what.textContent = text;
     where.textContent = text === SWITCHED_OFF ? WHERE : "";
-    icon.hidden = text === SWITCHED_OFF;
-    pad.classList.toggle("shut", icon.hidden);
+    const isOff = text === SWITCHED_OFF;
+    if (icon.hidden !== isOff) { icon.hidden = isOff; putArrow(); }
     paint();
   }
   /** Somebody presses. */
@@ -324,15 +332,24 @@ function remote(pad) {
     pad.hidden = !isOpen;
     icon.setAttribute("aria-expanded", isOpen);
     icon.blur();
-    try { localStorage.setItem("pad", isOpen ? "open" : ""); } catch { /* closed again next time */ }
+    try { localStorage.setItem("pad", isOpen ? "" : "hidden"); } catch { /* there again next time */ }
+    putArrow();
   }
-  try { if (localStorage.getItem("pad")) open(true); } catch { /* closed */ }
+  let isHidden = false;
+  try { isHidden = localStorage.getItem("pad") === "hidden"; } catch { /* there */ }
+  open(!isHidden);
   icon.addEventListener("click", () => open(pad.hidden));
 
   for (const b of buttons) {
     b.tabIndex = -1;
-    b.addEventListener("pointerdown", (e) => { b.setPointerCapture(e.pointerId); hold(b.dataset.key); });
-    for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(end, letGo);
+    // another finger may hold another one since
+    const { key } = b.dataset, end = () => { if (held === key) letGo(); };
+    b.addEventListener("pointerdown", (e) => { b.setPointerCapture(e.pointerId); hold(key); });
+    b.addEventListener("pointermove", (e) => {
+      const { left, right, top, bottom } = b.getBoundingClientRect();
+      if (e.clientX < left - SLIPS || e.clientX > right + SLIPS || e.clientY < top - SLIPS || e.clientY > bottom + SLIPS) end();
+    });
+    for (const ends of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(ends, end);
     // else it has the focus, and Enter is its own
     for (const no of ["contextmenu", "mousedown"]) b.addEventListener(no, (e) => e.preventDefault());
   }
@@ -351,7 +368,7 @@ function remote(pad) {
   document.addEventListener("visibilitychange", () => { if (document.hidden) letGo(); });
   say();
 }
-remote(document.getElementById("pad"));
+remote(pad);
 
 // ---- the picture: DJI's video, or the goggles' small pictures while there is none ----
 

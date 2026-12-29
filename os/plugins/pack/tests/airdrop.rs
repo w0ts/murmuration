@@ -356,9 +356,9 @@ fn it_moves_with_the_network() {
 fn the_page_has_the_goggles_name() {
     let mut b = on("air-name");
     let at = address(&b);
-    assert!(get(&at, "/").unwrap().contains(">Attic Goggles</p>"));
+    assert!(get(&at, "/").unwrap().contains(">Attic Goggles</small>"));
     b.core.press("net", "renamed");
     b.until("again", |b| served(b) && address(b) != at);
     let page = get(&address(&b), "/").unwrap();
-    assert!(page.contains(">Mia&#39;s &lt;3</p>"));
+    assert!(page.contains(">Mia&#39;s &lt;3</small>"));
 }

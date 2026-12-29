@@ -53,7 +53,16 @@ static int scale(void *to, int w, int h, void *from) {
 }
 int fpvos_enlarge_open(fpvos_enlarge *e, void *hal, int width) { (void)hal; (void)width; memset(e, 0, sizeof *e); return 0; }
 int fpvos_enlarge_draw(fpvos_enlarge *e, void *to, uint32_t w, uint32_t h, void *from) { (void)e; return scale(to, (int)w, (int)h, from); }
-int fpvos_enlarge_picture(fpvos_enlarge *e, void *to, void *from) { const int r = scale(to, 1920, 1080, from); if (!r) e->n++; return r; }
+static void *_Atomic d_back;    /* what the display gave back last: the panel may still be reading it */
+static atomic_uint d_back_at;   /* so many pushes before that */
+static atomic_uint d_pushes, e_tears; /* and it was drawn into before the display had another one, with others free for longer */
+int fpvos_enlarge_picture(fpvos_enlarge *e, void *to, void *from) {
+    const int soon = to == atomic_load(&d_back) && atomic_load(&d_pushes) == atomic_load(&d_back_at), r = scale(to, 1920, 1080, from);
+    if (r) return r;            /* (tries that fail go round all of them, with nothing shown in between) */
+    if (soon) atomic_fetch_add(&e_tears, 1);
+    e->n++;
+    return 0;
+}
 
 /* pictures in strips only, and there are none here */
 int fpvos_enlarge_rows(fpvos_enlarge *e, void *to, void *from, int w, int from_y, int rows, int to_y) {
@@ -98,6 +107,8 @@ static int f_push(void *d, int8_t p, void *fb) {
     atomic_fetch_add(&d_soft, is_soft);
     atomic_fetch_add(&d_shown, 1);
     pthread_mutex_unlock(&d_mu);
+    atomic_store(&d_back_at, atomic_fetch_add(&d_pushes, 1) + 1u);
+    atomic_store(&d_back, v.big ? old : NULL);
     if (old) on_disp_pop(d, p, old, &v);
     return 0;
 }
@@ -279,9 +290,10 @@ ends:
         busy = !v.stuck && (v.todo || v.work_since);
         pthread_mutex_unlock(&v.mu);
     }
+    if (atomic_load(&e_tears)) fprintf(stderr, "%s: %u pictures drawn into a buffer that had only just come back\n", what, atomic_load(&e_tears));
     int with = 0;
     for (int i = 0; i < N; i++) with += atomic_load(&g_free[i]);
-    assert(with >= N - d_holds && !atomic_load(&g_twice) && !atomic_load(&d_order) && !atomic_load(&d_bad));  /* but for what the display holds */
+    assert(with >= N - d_holds && !atomic_load(&g_twice) && !atomic_load(&d_order) && !atomic_load(&d_bad) && !atomic_load(&e_tears));  /* but for what the display holds */
     v.ret_started = 1; v.ret_thread = ret; v.vdec = &v;
     pthread_mutex_lock(&v.plane_mu);
     v.disp = NULL;

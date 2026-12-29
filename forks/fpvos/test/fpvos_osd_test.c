@@ -159,7 +159,178 @@ static void test_link(void) {
     rmdir(root);
 }
 
+/* The flight controller's bytes as the air unit sends them: at most 172 a message, after the type byte, which the length counts; then a 0 and the
+ * checksum. A message of the flight controller's runs on into the next one. Returns the bytes. */
+static int g_fe; /* checksums of 0xfe, which also begins a message: wrong ones, but of a message that is whole in its packet nobody asks */
+static size_t air_wire(uint8_t *out, const uint8_t *d, size_t n) {
+    size_t w = 0;
+    for (size_t at = 0; at < n;) {
+        const size_t k = n - at < 172u ? n - at : 172u, len = k + 1u;
+        uint8_t *m = out + w;
+        m[0] = 0xfe, m[1] = 0xa5, m[3] = (uint8_t)at, m[4] = (uint8_t)(len << 4), m[5] = (uint8_t)(len >> 4), m[6] = 2;
+        m[2] = (uint8_t)(m[3] + m[4] + m[5]);
+        memcpy(m + 7, d + at, k);
+        m[7 + k] = 0;
+        const uint32_t crc = ar8030_crc32c_raw(m, 8u + k);
+        for (int i = 0; i < 4; i++) m[8 + k + (size_t)i] = g_fe ? 0xfe : (uint8_t)(crc >> 8 * i);
+        w += 12u + k;
+        at += k;
+    }
+    return w;
+}
+
+static uint8_t dvb_s2(const uint8_t *d, size_t n) {
+    uint8_t c = 0;
+    while (n--) {
+        c ^= *d++;
+        for (int b = 0; b < 8; b++) c = (uint8_t)(c & 0x80u ? (c << 1) ^ 0xd5 : c << 1);
+    }
+    return c;
+}
+
+/* `rows` rows of twenty letters, the first of them `first` */
+#define SCREEN_MOST (8 + 3 + 20 * 24 + 1)
+#define WIRE_MOST   (SCREEN_MOST + 12 * 3)
+static size_t screen_msg(uint8_t *m, int rows, char first) {
+    size_t n = 8u;
+    m[0] = '$', m[1] = 'X', m[2] = '>', m[3] = 0, m[4] = 182, m[5] = 0;
+    m[n++] = 0x35, m[n++] = 1, m[n++] = 0;
+    for (int r = 0; r < rows; r++) {
+        m[n++] = 24, m[n++] = (uint8_t)r, m[n++] = 3, m[n++] = 0;
+        memset(m + n, first + r, 20);
+        n += 20;
+    }
+    m[6] = (uint8_t)(n - 8u), m[7] = (uint8_t)((n - 8u) >> 8);
+    m[n] = dvb_s2(m + 3, n - 3u);
+    return n + 1u;
+}
+
+/* A screen longer than one message, with each message whole in its packet. (Benedikt Kleiner's test, fpvOS 7490ace) */
+static void test_long_screen(void) {
+    static ar8030_osd_parser p;
+    static uint8_t m[SCREEN_MOST], w[WIRE_MOST];
+    ar8030_osd_init(&p);
+    for (int rows = 1; rows <= 20; rows++) {
+        const size_t n = air_wire(w, m, screen_msg(m, rows, 'A'));
+        const uint64_t before = p.screen.count;
+        for (size_t at = 0; at < n; at += 184u) (void)ar8030_osd_push(&p, w + at, n - at < 184u ? n - at : 184u);
+        assert(p.screen.count == before + 1u);
+        assert(p.screen.cell[0][3] == 'A' && p.screen.cell[rows - 1][22] == 'A' + rows - 1 && !p.screen.cell[rows - 1][23]);
+    }
+}
+
+/* The radio cuts the same bytes into packets anywhere: a message goes on in the next one. (g3-ascent edb4dabb, wdunn001) */
+static void test_cut_screen(void) {
+    static ar8030_osd_parser p;
+    static uint8_t m[SCREEN_MOST], w[WIRE_MOST];
+    const size_t n = air_wire(w, m, screen_msg(m, 18, 'A'));
+    for (size_t cut = 1; cut < n; cut++) {
+        ar8030_osd_init(&p);
+        int fresh = ar8030_osd_push(&p, w, cut);
+        fresh |= ar8030_osd_push(&p, w + cut, n - cut);
+        assert(fresh == 1 && p.screen.count == 1u);
+        assert(p.screen.cell[0][3] == 'A' && p.screen.cell[17][22] == 'R');
+    }
+    for (size_t piece = 1; piece < 300u; piece++) { /* and into many */
+        ar8030_osd_init(&p);
+        for (int k = 0; k < 3; k++)
+            for (size_t at = 0; at < n; at += piece) (void)ar8030_osd_push(&p, w + at, n - at < piece ? n - at : piece);
+        assert(p.screen.count == 3u && p.screen.cell[17][22] == 'R');
+    }
+    /* the rest got lost, and another message comes: the screen goes, nothing of it gets into the next */
+    ar8030_osd_init(&p);
+    assert(ar8030_osd_push(&p, w, 100) == 0);
+    assert(ar8030_osd_push(&p, w, n) == 1 && p.screen.count == 1u && p.screen.cell[17][22] == 'R');
+}
+
+/* What only looks like a message's beginning, too long for any or with nothing in it, hides nothing behind it, and is not kept */
+static void test_false_start(void) {
+    static ar8030_osd_parser p;
+    static uint8_t d[AR8030_INFO_MAX + 50];
+    for (size_t len = 0; len < 4096u; len = len ? len + 1u : 1142u)
+        for (size_t n = AR8030_INFO_MAX - 2u; n <= AR8030_INFO_MAX + 2u; n++) {
+            if (len && 7u + len <= n) continue; /* whole */
+            ar8030_osd_init(&p);
+            memset(d, 0, sizeof d);
+            d[0] = 0xfe, d[1] = 0xa5, d[4] = (uint8_t)(len << 4), d[5] = (uint8_t)(len >> 4), d[6] = 2;
+            d[2] = (uint8_t)(d[4] + d[5]);
+            uint8_t *report = d + 20;
+            report[0] = 0xfe, report[1] = 0xa5, report[4] = (uint8_t)(39u << 4), report[5] = 39u >> 4, report[6] = 5;
+            (void)ar8030_osd_push(&p, d, n);
+            assert(p.air.count == 1u && !p.cut_len);
+            (void)ar8030_osd_push(&p, d + 100, 1);
+            assert(!p.cut_len);
+        }
+}
+
+/* Packets get lost, and the screens differ: one is shown as it was sent or not at all, not a part of one with a part of another. (With
+ * the end of one lost and the beginning of the next only the flight controller's 8 bits of checksum are left: 1 of 40000 may pass.) The number of a
+ * screen stands in each of its rows. */
+static void test_lost(void) {
+    static ar8030_osd_parser p;
+    static uint8_t m[SCREEN_MOST], w[WIRE_MOST], s[2 * WIRE_MOST];
+    for (int rows = 5; rows <= 20; rows += 5) {
+        size_t have = 0;
+        unsigned mixed = 0;
+        ar8030_osd_init(&p);
+        srand(3);
+        for (unsigned k = 0; k < 40000u; k++) {
+            size_t n = screen_msg(m, rows, 'A') - 1u;
+            for (int r = 0; r < rows; r++) memcpy(m + 11 + r * 24 + 4, &k, sizeof k);
+            m[n] = dvb_s2(m + 3, n - 3u);
+            n = air_wire(w, m, n + 1u);
+            memcpy(s + have, w, n);
+            have += n;
+            size_t at = 0;
+            for (; have - at >= 200u; at += 200u) {
+                if (rand() % 100 < 15 || !ar8030_osd_push(&p, s + at, 200u)) continue;
+                for (int r = 1; r < rows; r++)
+                    if (memcmp(&p.screen.cell[r][3], &p.screen.cell[0][3], sizeof k)) { mixed++; break; }
+            }
+            memmove(s, s + at, have -= at);
+        }
+        printf("lost packets, %d rows: %u of 40000 screens, %u mixed\n", rows, (unsigned)p.screen.count, mixed);
+        assert(mixed <= 1u && p.screen.count > 10000u);
+    }
+}
+
+/* Damaged and lost packets: nothing outside of the buffers (with the sanitizers), and the next whole screens show */
+static void test_damage(void) {
+    static ar8030_osd_parser p;
+    static uint8_t m[SCREEN_MOST], w[WIRE_MOST], x[WIRE_MOST];
+    ar8030_osd_init(&p);
+    srand(7);
+    for (int k = 0; k < 20000; k++) {
+        const size_t n = air_wire(w, m, screen_msg(m, 1 + rand() % 20, 'A'));
+        memcpy(x, w, n);
+        for (int f = rand() % 4; f; f--) x[(size_t)rand() % n] = (uint8_t)rand();
+        for (size_t at = 0; at < n;) {
+            size_t take = 1u + (size_t)rand() % 300u;
+            if (take > n - at) take = n - at;
+            if (rand() % 5) (void)ar8030_osd_push(&p, x + at, take);
+            at += take;
+        }
+        assert(p.msp_len <= sizeof p.msp_buf && p.cut_len <= sizeof p.cut && p.info_len <= sizeof p.info);
+        if (k % 100) continue;
+        /* a damaged length may ask for as much as the buffer holds */
+        const size_t good = air_wire(w, m, screen_msg(m, 18, 'a'));
+        const uint64_t before = p.screen.count;
+        int tries = 0;
+        do (void)ar8030_osd_push(&p, w, good); while (p.screen.count == before && ++tries < 40);
+        assert(tries < 40);
+    }
+}
+
 int main(void) {
+    for (int i = 0; i < 2; i++) {
+        g_fe = i;
+        test_long_screen();
+    }
+    g_fe = 0;
+    test_cut_screen();
+    test_false_start();
+    test_lost();
+    test_damage();
     test_feed();
     test_link();
     printf("fpvos_osd_test: ok\n");

@@ -43,3 +43,7 @@ strip = true
 # it works on millions of points for each picture
 [profile.release.package.tg-panel]
 opt-level = 3
+
+# not in a hurry, and room is short on the goggles
+[profile.release.package.plugin-betaflight]
+opt-level = "z"

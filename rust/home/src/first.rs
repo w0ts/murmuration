@@ -11,9 +11,8 @@ use crate::fleet::{Craft, Fleet};
 use crate::gallery;
 use crate::home::{Home, Place, Wish};
 use crate::icons::{self, Icon};
-use crate::kit::{self, area, Area, ACCENT, BACK, BAD, DIM, EDGE, GOOD, TEXT, WARN};
+use crate::kit::{self, area, Area, ACCENT, BACK, BAD, DIM, EDGE, GOOD, HEADING, ON, TEXT, WARN};
 use crate::parts::{Press, HOME};
-use crate::photo;
 use crate::recordings;
 use crate::services::{Phase, Tone, BROWSER, FOLDER, NETWORK};
 use crate::slot::Is;
@@ -29,7 +28,7 @@ const WIDE: i32 = 1740;
 const PLUS: i32 = 76;
 /// The clock's room, left of the battery
 const CLOCK: i32 = 96;
-pub const CRAFT_SHOWN: usize = 4;
+const CRAFT_SHOWN: usize = 4;
 /// The newest recordings, as in their own page
 pub const CLIPS_SHOWN: usize = 3;
 
@@ -106,7 +105,7 @@ struct State {
 }
 
 fn state(h: &Home, t: &Top) -> State {
-    let as_on = |on: bool| State { on, word: if on { "On" } else { "Off" }.into(), color: GOOD };
+    let as_on = |on: bool| State { on, word: if on { "On" } else { "Off" }.into(), color: ON };
     if t.icon == Icon::Resume {
         return as_on(h.fleet.resume);
     }
@@ -116,18 +115,18 @@ fn state(h: &Home, t: &Top) -> State {
     if let Some((_, on)) = room(h).filter(|_| t.icon == Icon::Room) {
         // never "on" with nothing to be seen
         let why = if h.room_why.is_empty() { "no video yet" } else { &h.room_why };
-        return if on && h.room_waits { State { on: false, word: why.into(), color: GOOD } } else { as_on(on) };
+        return if on && h.room_waits { State { on: false, word: why.into(), color: ON } } else { as_on(on) };
     }
     if t.service.is_empty() {
-        return State { on: false, word: String::new(), color: GOOD };
+        return State { on: false, word: String::new(), color: ON };
     }
     if let Some(s) = h.services.list.iter().find(|s| s.id == t.service) {
         let warns = s.phase == Phase::On && s.tone >= Tone::Warning;
-        return State { on: s.is_on(), word: s.word().into(), color: if warns { s.color() } else { GOOD } };
+        return State { on: s.is_on(), word: s.word().into(), color: if warns { s.color() } else { ON } };
     }
     match h.parts.find(t.service) {
         Some(p) => as_on(p.entries.iter().any(|e| e.kind == Press::Switch && e.on)),
-        None => State { on: false, word: "Not available".into(), color: GOOD },
+        None => State { on: false, word: "Not available".into(), color: ON },
     }
 }
 
@@ -250,13 +249,16 @@ fn draw_battery(c: &mut impl Canvas, percent: i32, charging: bool) {
 }
 
 fn draw_top(c: &mut impl Canvas, h: &Home, f: Focus, cells: &Cells) {
-    c.text(Font::Title, LEFT, 44, "Home", TEXT);
     for (i, t) in tops(h).into_iter().enumerate() {
         let (focus, s, b) = (f.line == Line::Top && f.at == i, state(h, t), cells.place(Line::Top, i));
         let off = if focus || t.icon == Icon::Settings { TEXT } else { DIM };
         kit::tile(c, b, b.h / 2, focus);
         icons::draw(c, t.icon, middle(b), b.y + b.h / 2, if s.on { s.color } else { off });
         if s.on {
+            // the frame of the one in focus has the same colour: a gap keeps them apart
+            if focus {
+                c.rect(b.x + b.w - 22, b.y, 22, 22, 11, BACK);
+            }
             c.rect(b.x + b.w - 18, b.y + 4, 14, 14, 7, s.color);
         }
         if focus {
@@ -271,7 +273,7 @@ fn draw_top(c: &mut impl Canvas, h: &Home, f: Focus, cells: &Cells) {
     }
 }
 
-/// One aircraft: its photo, or the drawing, with its name
+/// One aircraft: the drawing, with its name
 pub fn draw_craft(c: &mut impl Canvas, h: &Home, craft: &Craft, b: Area, focus: bool) {
     let is_on = h.is_on(craft);
     let (sub, color) = match () {
@@ -280,10 +282,7 @@ pub fn draw_craft(c: &mut impl Canvas, h: &Home, craft: &Craft, b: Area, focus: 
         _ => (craft.sub(), DIM),
     };
     kit::tile(c, b, 24, focus);
-    match h.photos.of(craft) {
-        Some(own) => photo::fill(c, b, 24, own),
-        None => kit::drone(c, middle(b), b.y + 98, craft.source.about().rotor),
-    }
+    kit::drone(c, middle(b), b.y + 98, craft.source.about().rotor);
     if is_on && !focus {
         c.outline(b.x, b.y, b.w, b.h, Edge { radius: 24, width: 4 }, GOOD);
     }
@@ -320,7 +319,7 @@ pub fn to_the_one_on(h: &Home, f: Focus, name: &Name) -> Option<Focus> {
 }
 
 fn draw_crafts(c: &mut impl Canvas, h: &Home, f: Focus, cells: &Cells) {
-    c.text(Font::Small, LEFT, 150, "My drones", ACCENT);
+    c.text(Font::Small, LEFT, 150, "My drones", HEADING);
     let from = c.text_width(Font::Small, "My drones") + 32;
     kit::text(c, Font::Small, LEFT + from, 150, WIDE - from, &who_is_on(h), GOOD);
     let n = h.fleet.crafts.len();
@@ -391,7 +390,7 @@ fn receiver(h: &Home, source: Source) -> (String, u32, Option<i32>) {
 }
 
 fn draw_receivers(c: &mut impl Canvas, h: &Home, f: Focus, cells: &Cells) {
-    c.text(Font::Small, LEFT, 512, "Receivers", ACCENT);
+    c.text(Font::Small, LEFT, 512, "Receivers", HEADING);
     let all = h.receivers();
     if is_legacy(h, all.len()) {
         let (b, focus) = (cells.place(Line::Receiver, all.len()), f.line == Line::Receiver && f.at == all.len());
@@ -420,7 +419,7 @@ fn when(clip: i64, now: i64) -> [String; 2] {
 
 /// The last seconds, the newest recordings, all of them
 fn draw_clips(c: &mut impl Canvas, h: &Home, f: Focus, cells: &Cells) {
-    c.text(Font::Small, LEFT, 704, "Recordings", ACCENT);
+    c.text(Font::Small, LEFT, 704, "Recordings", HEADING);
     if !cells.replay {
         c.text(Font::Strong, LEFT - 44, 816, "‹", ACCENT);
     }
@@ -998,7 +997,7 @@ mod tests {
         // the program of all of them has stopped: a fault, which is said
         let gone = Home { services: Services { list: vec![], seen: true, there: false, ..Services::default() }, ..Home::default() };
         let s = state(&gone, tops(&gone)[1]);
-        assert_eq!((tops(&gone).len(), s.on, &*s.word, s.color), (3, false, "Not available", GOOD));
+        assert_eq!((tops(&gone).len(), s.on, &*s.word, s.color), (3, false, "Not available", ON));
         let own = Part { id: HOME.into(), fields: vec![Field { key: ROOM.into(), value: "off".into(), ..Field::default() }], ..Part::default() };
         let mut h = Home { parts: Parts { list: vec![own], ..Parts::default() }, ..Home::default() };
         assert_eq!(tops(&h).iter().map(|t| t.icon).collect::<Vec<_>>(), [Icon::Resume, Icon::Room, Icon::Settings]);

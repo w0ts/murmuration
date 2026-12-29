@@ -15,7 +15,9 @@ use std::{env, fs, io, thread};
 use rustix::fs::{flock, FlockOperation};
 use tg_core::channel::Channel;
 use tg_core::guard::{self, Keeper};
-use tg_core::{old_network, product, Limits, Memory, Needs, Places, Supervisor};
+use tg_core::{
+    old_network, product, GogglesName, Limits, Memory, MemoryWatch, Needs, Places, Supervisor,
+};
 use tg_sys::spare;
 
 use power_on::PowerOn;
@@ -24,7 +26,7 @@ const HOME: &str = "data/tinkerglass";
 const TURN: Duration = Duration::from_millis(50);
 /// Until what could not be written is tried again
 const AGAIN: Duration = Duration::from_secs(2);
-/// Between two looks at the room that is kept back for the settings. The first one comes when the start is over
+/// Between two looks at the memory, and at the room that is kept back for the settings. The first one comes when the start is over
 const SPARE: Duration = Duration::from_secs(60);
 /// The longest stop of a service is Network's, 3.5 s: a question to hostapd without an answer (1 s), hostapd and dnsmasq that
 /// ignore their end (0.7 s each), and the interface given back (2 x 0.5 s). tinkerglass ends us after 5 s; the second between
@@ -83,6 +85,8 @@ fn run(root: &Path, home: &Path, log: PathBuf) -> Result<(), Box<dyn std::error:
     let late = power_on::fast(&home.join("config/home.conf")).then_some(run.as_path());
     let mut power_on = PowerOn::begin(&data.join("power_on"), &mut core, late);
     let mut keeper = Keeper::new(root, home);
+    let mut goggles_name = GogglesName::new(&data);
+    let mut memory = MemoryWatch::new(root);
     eprintln!("ready: {} services", core.view().count());
 
     let mut changed = true;
@@ -95,10 +99,12 @@ fn run(root: &Path, home: &Path, log: PathBuf) -> Result<(), Box<dyn std::error:
             if let Err(e) = spare::keep(home) {
                 eprintln!("no room is kept back for the settings: {e}");
             }
+            memory.look().iter().for_each(|line| eprintln!("{line}"));
             spared = Instant::now();
         }
         channel.step(&mut core, changed);
         power_on.step(&mut core);
+        goggles_name.step(&core);
         keeper.step();
         thread::sleep(TURN);
         changed = core.step();

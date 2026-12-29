@@ -1,26 +1,26 @@
 //! The values from before this service changed them, so that they can be put back. One file for each flight controller and
 //! firmware: what belongs to another one is never offered.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
 use tg_sys::spare;
 
 use crate::fc::Identity;
+use crate::profiles::Profiles;
+use crate::record;
 use crate::values::Values;
 
 /// A change that was begun. It is written down before the first command, and goes when all of it was read back.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Begun {
     pub to: Values,
     /// `to` is what the flight controller had itself before.
     pub back: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Kept {
     /// The pilot's own, from before the first change. Written down once: gone only when they are proven to be back and saved, or
     /// when the pilot changes something else after a save.
@@ -30,11 +30,11 @@ pub struct Kept {
     /// The flight controller keeps `now` without power.
     pub saved: bool,
     /// What it has kept since the last save: comes back without power. None: the old values.
-    #[serde(default)]
     pub stored: Option<Values>,
+    /// A save without an answer: the flight controller may have stored this one instead.
+    pub tried: Option<Values>,
     pub begun: Option<Begun>,
     /// Which profiles the pilot had when it was begun.
-    #[serde(default)]
     pub at: Values,
 }
 
@@ -52,7 +52,7 @@ fn file(folder: &Path, craft: &Identity) -> PathBuf {
             '_'
         }
     };
-    folder.join(text.chars().map(safe).collect::<String>() + ".json")
+    folder.join(text.chars().map(safe).collect::<String>() + ".txt")
 }
 
 impl Kept {
@@ -60,16 +60,21 @@ impl Kept {
     pub fn load(folder: &Path, craft: &Identity) -> Option<Self> {
         let path = file(folder, craft);
         let text = fs::read_to_string(&path).ok()?;
-        let kept: Option<Kept> = serde_json::from_str(&text).ok();
-        let whole = kept.filter(|k| {
-            let begun = k.begun.as_ref().is_none_or(|b| b.to.is_whole());
-            let stored = k.stored.as_ref().is_none_or(Values::is_whole);
-            k.old.is_whole() && k.now.is_whole() && stored && begun
-        });
-        if whole.is_none() {
-            eprintln!("{} cannot be read", path.display());
+        let kept = record::read(&text);
+        if kept.is_none() {
+            // not overwritten by the next change: somebody may still read it
+            let bad = path.with_extension("bad");
+            eprintln!(
+                "{} cannot be read: {:?}",
+                path.display(),
+                fs::rename(&path, bad)
+            );
         }
-        whole
+        kept
+    }
+
+    pub fn is_there(folder: &Path, craft: &Identity) -> bool {
+        file(folder, craft).exists()
     }
 
     /// Whole or not at all, also when the power goes.
@@ -77,7 +82,7 @@ impl Kept {
         let whole = file(folder, craft);
         let mut part = whole.clone().into_os_string();
         part.push(".part");
-        let text = serde_json::to_string(self)?;
+        let text = record::write(self);
         spare::save(&whole, text.len(), || {
             let mut out = fs::File::create(&part)?;
             out.write_all(text.as_bytes())?;
@@ -97,7 +102,10 @@ impl Kept {
     /// Before something is written: what was not changed yet joins the old values. A change after a save begins a new copy;
     /// the way back never does.
     pub fn before(kept: Option<Kept>, now: &Values, begun: Begun) -> Kept {
-        let open = kept.filter(|k| !k.saved || begun.back).unwrap_or_default();
+        // another profile alone is no new tune: the first values stay the way back
+        let is_choice = begun.to.is_choice();
+        let goes_on = |k: &Kept| !k.saved || begun.back || is_choice;
+        let open = kept.filter(goes_on).unwrap_or_default();
         let to = Values {
             // where the pilot is, when the change says nothing about it
             rate_profile: begun.to.rate_profile.or(now.rate_profile),
@@ -109,6 +117,7 @@ impl Kept {
             now: now.with(&open.now).with(now),
             saved: false,
             stored: open.stored,
+            tried: open.tried,
             begun: Some(Begun { to, ..begun }),
             at: Values {
                 rate_profile: now.rate_profile,
@@ -139,6 +148,7 @@ impl Kept {
             Some(&self.now),
             Some(&self.old),
             self.stored.as_ref(),
+            self.tried.as_ref(),
             to.as_ref(),
         ];
         let all: Vec<&Values> = all.into_iter().flatten().collect();
@@ -157,11 +167,38 @@ impl Kept {
         matters.then_some(kept)
     }
 
+    /// Before the command to save: when no answer comes, the flight controller may have stored it or not.
+    pub fn perhaps_saved(self) -> Kept {
+        let base = self.stored.as_ref().unwrap_or(&self.old);
+        // an earlier one that says more than this stays
+        let is_news = !base.parts(&self.now).is_empty() || self.tried.is_none();
+        let tried = if is_news {
+            Some(self.now.clone())
+        } else {
+            self.tried
+        };
+        Kept { tried, ..self }
+    }
+
+    /// `seen` was read again: what is in a profile that was changed and is active now.
+    pub fn seen_again(self, seen: &Values) -> Kept {
+        let news = Values {
+            rates: seen.rates.only(|p, _| self.old.rates.get(p).is_some()),
+            pids: seen.pids.only(|p, _| self.old.pids.get(p).is_some()),
+            ..Values::default()
+        };
+        Kept {
+            now: self.now.with(&news),
+            ..self
+        }
+    }
+
     /// The flight controller has saved what it has now. None: that is the old values.
     pub fn after_save(self) -> Option<Kept> {
         let kept = Kept {
             saved: true,
             stored: Some(self.now.clone()),
+            tried: None,
             ..self
         };
         kept.is_changed().then_some(kept)
@@ -170,7 +207,8 @@ impl Kept {
     /// Something else than the old values is there, or would come back without power.
     pub fn is_changed(&self) -> bool {
         let other = |v: &Values| !v.parts(&self.old).is_empty();
-        self.differs_now() || self.stored.as_ref().is_some_and(other)
+        let maybe = [&self.stored, &self.tried];
+        self.differs_now() || maybe.into_iter().flatten().any(other)
     }
 
     pub fn differs_now(&self) -> bool {
@@ -181,11 +219,10 @@ impl Kept {
 /// Of the profiles that cannot be seen now: those that are the same wherever they are named.
 fn sure<T: Clone + PartialEq>(
     all: &[&Values],
-    of: impl Fn(&Values) -> &BTreeMap<u8, T>,
-) -> BTreeMap<u8, T> {
-    let same = |p: &u8, one: &T| all.iter().all(|v| of(v).get(p).is_none_or(|o| o == one));
-    let first = all.first().map(|v| of(v).clone()).unwrap_or_default();
-    first.into_iter().filter(|(p, one)| same(p, one)).collect()
+    of: impl Fn(&Values) -> &Profiles<T>,
+) -> Profiles<T> {
+    let same = |p: u8, one: &T| all.iter().all(|v| of(v).get(p).is_none_or(|o| o == one));
+    all.first().map(|v| of(v).only(same)).unwrap_or_default()
 }
 
 /// The same for one value.

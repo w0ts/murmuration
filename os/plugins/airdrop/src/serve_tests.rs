@@ -13,7 +13,7 @@ use tg_plugin::{login::Login, Trusted};
 
 use crate::door::{CABLE, CABLE_SHORT};
 use crate::may::Sources;
-use crate::serve::{Config, Event, Server, PLACES, REQUEST_MAX};
+use crate::serve::{Config, Event, Server, CABLE_PLACES, PLACES, REQUEST_MAX};
 use crate::testing::{Folder, Frame, Studio};
 
 const LOOK: Duration = Duration::from_millis(50);
@@ -72,6 +72,7 @@ fn config(all: &Folder, address: Ipv4Addr) -> Config {
         media: Arc::new(Studio::closed()),
         look: LOOK,
         idle: IDLE,
+        whole: IDLE,
         remote: false,
         video: false,
     }
@@ -584,9 +585,66 @@ fn silent_ones_do_not_keep_others_out() {
     assert!(begin.elapsed() < IDLE / 2);
 }
 
+/// They have asked and got the login page, and do not go.
+fn strangers(b: &Bench, how_many: usize) -> Vec<TcpStream> {
+    let ask = |_| {
+        let mut stream = b.begin("GET /", "");
+        assert_ne!(stream.read(&mut [0; 16]).unwrap(), 0);
+        stream
+    };
+    (0..how_many).map(ask).collect()
+}
+
+/// As long as nothing but another one's place helps.
+fn patient(name: &str) -> Bench {
+    Bench::with(name, |c| (c.idle, c.whole) = (SOON * 6, SOON * 6))
+}
+
+#[test]
+fn who_has_no_login_keeps_nobody_out() {
+    let b = patient("strangers");
+    let mut inside = watch(&b, "/screen/live");
+    let _full = strangers(&b, PLACES);
+    for _ in 0..3 {
+        assert_eq!(b.get("/").status(), "200");
+    }
+    // also somebody who is not in yet
+    assert_eq!(b.as_guest("GET /", "").status(), "401");
+    let _more = strangers(&b, 3 * PLACES);
+    let _silent: Vec<_> = (0..PLACES).map(|_| b.connect()).collect();
+    assert_eq!(b.get("/").status(), "200");
+    // who is in was not cut off: signs of life go on
+    let mut later = vec![0; 4096];
+    inside.set_nonblocking(true).unwrap();
+    while matches!(inside.read(&mut later), Ok(1..)) {}
+    inside.set_nonblocking(false).unwrap();
+    assert_ne!(inside.read(&mut later).unwrap(), 0);
+}
+
+#[test]
+fn the_cable_has_places_of_its_own() {
+    let b = patient("cable-places");
+    let all: Vec<_> = (0..PLACES)
+        .map(|_| {
+            let mut stream = b.begin("GET /f/big.MP4", LOGIN);
+            stream.read_exact(&mut [0; 1024]).unwrap();
+            stream
+        })
+        .collect();
+    let _waits = b.connect();
+    for _ in 0..2 * CABLE_PLACES {
+        assert_eq!(over_cable(&b, "GET /", CABLE, "").status(), "200");
+    }
+    // who is in stays, and the next one waits for them
+    for mut stream in all {
+        stream.read_exact(&mut [0; 1024]).unwrap();
+    }
+    assert_eq!(b.get("/").status(), "200");
+}
+
 #[test]
 fn a_slow_request_is_dropped() {
-    let b = Bench::new("slow");
+    let b = Bench::with("slow", |c| c.idle = SOON * 6);
     let mut slow = b.send("GET / HTTP/1.1\r\n");
     let begin = Instant::now();
     // every letter comes in time, the whole request does not

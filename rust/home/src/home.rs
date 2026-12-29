@@ -12,7 +12,6 @@ use crate::look;
 use crate::offers;
 use crate::osd_set::OsdSet;
 use crate::parts::Parts;
-use crate::photo::Photos;
 use crate::power::Do;
 use crate::readings::Reading;
 use crate::receive::engine_for;
@@ -68,11 +67,8 @@ pub enum Place {
     DjiAsk,
     /// Only where Back goes: Home closes
     Out,
-    /// What is on an aircraft's tile, and what of a new photo is
-    Picture,
-    Crop,
-    /// Back is held over a receiver's picture (back.rs)
-    Hold,
+    /// Back is held over a receiver's picture (back.rs). 32 and 33 were a drone's photo: the numbers are addresses of the web page
+    Hold = 34,
     /// What can be done with a tile of the first page (tile.rs)
     Tile,
     /// What the goggles show over a picture (osd_page.rs)
@@ -102,7 +98,7 @@ pub enum Place {
 
 impl Place {
     /// Those that are a list of rows
-    pub(crate) const LISTS: [Place; 30] = [
+    pub(crate) const LISTS: [Place; 29] = [
         Place::Add,
         Place::New,
         Place::Craft,
@@ -121,7 +117,6 @@ impl Place {
         Place::Log,
         Place::Power,
         Place::Sure,
-        Place::Picture,
         Place::Tile,
         Place::Osd,
         Place::DjiSettings,
@@ -253,10 +248,6 @@ pub struct Home<'a> {
     /// Analog's picture for each camera, and the user's own look of HDZero's, as their page in Settings shows them
     pub tones: Tones,
     pub own_look: look::Look,
-    /// The user's photos of those that are on the screen
-    pub photos: Photos,
-    /// A photo can be taken
-    pub camera: bool,
     pub health: Health,
     /// In the order of `What::ALL`
     pub readings: Vec<Reading>,
@@ -377,8 +368,6 @@ pub enum Wish {
     Draft(Box<Craft>),
     /// What the running receiver has is in the list now, with this name. Its radio is left alone
     Called(String),
-    /// Of the edited aircraft
-    TakePhoto,
     /// The first page begins at its first aircraft
     First,
     Scan(Source),

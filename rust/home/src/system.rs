@@ -95,6 +95,9 @@ pub fn press(h: &Home, id: i32, key: Key) -> Vec<Wish> {
     }
 }
 
+/// The whole goggles system's name, as the user sees it
+pub const PRODUCT: &str = "Murmuration";
+
 fn author(id: &str) -> &'static str {
     match id {
         "home" => "w0ts",
@@ -116,6 +119,7 @@ fn author(id: &str) -> &'static str {
 pub fn about<'a>(h: &'a Home) -> Page<'a> {
     let mut page = Page::new("About", "Free software, AGPL-3.0. Not affiliated with DJI.");
     page.rows = vec![
+        Row::new(1, PRODUCT).state("Copyright 2026 w0ts"),
         Row::new(2, "tinkerglass").state("Copyright 2026 Zuim"),
         Row::new(3, "Based on").state("toolya (https://toolya.dev), natartos by grom-labs"),
         Row::new(4, "Sounds, fonts, background").state("Zuim, grom-labs"),
@@ -130,6 +134,17 @@ mod tests {
     use super::*;
     use crate::home::Typed;
     use crate::services::Login;
+
+    #[test]
+    fn our_name_is_above_the_authors_who_all_stay() {
+        let h = Home::default();
+        let page = about(&h);
+        let rows: Vec<String> = page.rows.iter().map(|r| format!("{}: {}", r.label.as_deref().unwrap_or_default(), r.state)).collect();
+        assert_eq!(rows[0], "Murmuration: Copyright 2026 w0ts");
+        for theirs in ["tinkerglass: Copyright 2026 Zuim", "toolya (https://toolya.dev)", "natartos by grom-labs", "Betaflight, INAV: GPL-3.0"] {
+            assert!(rows[1..].iter().any(|r| r.contains(theirs)), "{theirs}: {rows:#?}");
+        }
+    }
 
     #[test]
     fn the_login() {

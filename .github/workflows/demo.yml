@@ -1,0 +1,118 @@
+# The demo, made anew from the source in here whenever the source or demo/ changes: demo/out/index.html, one file, built and tested on a
+# runner. Only when all of that is right it is kept as the artifact "demo", and pages.yml puts the newest one online with the page.
+# When something is wrong nothing is published, and what is online stays. By hand (Run workflow): the same; on another branch than main
+# it is built and tested only.
+name: Demo
+
+on:
+  push:
+    branches: [main]
+    # what demo/web/setup.sh takes of the source, and all that makes the demo
+    paths:
+      - 'rust/**'
+      - 'os/**'
+      - 'mods/home/**'
+      - 'forks/tinkerglass/device/**'
+      - 'forks/tinkerglass/host/core/test/private-cases.txt'
+      - 'demo/**'
+      - '.github/workflows/demo.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  RUST: 1.101.0
+  EMSCRIPTEN: 7.0.5
+  EMSDK_COMMIT: 5ae2b4675db7bf3f066f9b2c74f6e45837e2c0dd   # its tag 7.0.5
+  CHROME_VERSION: 159.0.8154.112
+  CHROME_SHA256: 6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    # a newer source makes the older one's demo needless
+    concurrency:
+      group: demo-${{ github.ref }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      # demo/web asks rustup for "stable": in a folder of its own that is this version, not the runner's
+      - name: Rust
+        run: |
+          home=$RUNNER_TEMP/rustup host=$(rustc -vV | sed -n 's/^host: //p')
+          RUSTUP_HOME=$home rustup toolchain install "$RUST" --profile minimal --no-self-update
+          mv "$home/toolchains/$RUST-$host" "$home/toolchains/stable-$host"
+          echo "RUSTUP_HOME=$home" >> "$GITHUB_ENV"
+          RUSTUP_HOME=$home rustup run stable rustc --version | grep -F "rustc $RUST "
+      # demo/web/build.sh copies Emscripten's ready-made libraries from where Homebrew has them, unless demo/cache is there
+      - name: Emscripten
+        run: |
+          git init -q "$RUNNER_TEMP/emsdk"
+          cd "$RUNNER_TEMP/emsdk"
+          git fetch -q --depth 1 https://github.com/emscripten-core/emsdk.git "$EMSDK_COMMIT"
+          git checkout -q FETCH_HEAD
+          ./emsdk install "$EMSCRIPTEN"
+          ./emsdk activate "$EMSCRIPTEN"
+          cp -R upstream/emscripten/cache "$GITHUB_WORKSPACE/demo/cache"
+          echo "$PWD/upstream/emscripten" >> "$GITHUB_PATH"
+      # Ubuntu lets only programs that it knows make a sandbox by themselves. Chrome brings a helper for that, which must be root's
+      - name: Chrome
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsS --retry 3 -o chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/linux64/chrome-linux64.zip"
+          echo "$CHROME_SHA256  chrome.zip" | sha256sum -c
+          unzip -q chrome.zip
+          sudo chown root:root chrome-linux64/chrome_sandbox
+          sudo chmod 4755 chrome-linux64/chrome_sandbox
+          chrome-linux64/chrome --version
+          echo "CHROME=$PWD/chrome-linux64/chrome" >> "$GITHUB_ENV"
+          echo "CHROME_DEVEL_SANDBOX=$PWD/chrome-linux64/chrome_sandbox" >> "$GITHUB_ENV"
+      # demo/web/clips.json is in the repository. demo/web/clips.mjs makes it anew, with ffmpeg, when one of these four is not as it was then
+      - name: ffmpeg, if the recordings changed
+        working-directory: demo/web
+        run: |
+          now=$( (cat c/scene.h; printf '\0'; cat c/scene.c; printf '\0'; cat c/clip.c; printf '\0'; cat clips.mjs) | sha256sum | cut -d' ' -f1)
+          [ "$now" = "$(node -p 'JSON.parse(require("fs").readFileSync("clips.json", "utf8")).of')" ] || { sudo apt-get update -q && sudo apt-get install -q -y --no-install-recommends ffmpeg; }
+      - name: build
+        run: JOBS=$(nproc) bash demo/build.sh
+      # a runner is slower than the Mac that the limits of the frame rate are from, and has no graphics chip: one browser at a time
+      - name: check
+        run: |
+          SPEED=$(node demo/web/speed.mjs)
+          AT_ONCE=1 SPEED=$SPEED bash demo/web/check.sh
+      - name: pictures of the checks
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shots
+          path: demo/shots
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: demo
+          path: demo/out/index.html
+          if-no-files-found: error
+          retention-days: 90
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml

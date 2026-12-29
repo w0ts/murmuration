@@ -791,6 +791,64 @@ describe("commit", () => {
     assert.equal(now.ok, true, "this version's rc answers with its own layout");
   });
 
+  /** `usb enter` from DJI's mode, on goggles where init does what it is told, or never binds ours. What the computer would read. */
+  async function entered(name: string | null, binds = true, lets_go = true) {
+    const r = makeRoot(), gadget = join(r.dir, "sys/kernel/config/usb_gadget/g1");
+    const product = join(gadget, "strings/0x409/product"), udc = join(gadget, "UDC"), config = join(r.dir, "props/sys.usb.config");
+    for (const d of [dirname(product), join(r.dir, "props"), join(r.dir, "data/tinkerglass/data/core")]) mkdirSync(d, { recursive: true });
+    for (const link of [device.usb.functions.link0, device.usb.functions.link1]) {
+      mkdirSync(join(r.dir, "dev/usb-ffs", link), { recursive: true });
+      writeFileSync(join(r.dir, "dev/usb-ffs", link, "ep2"), "");
+    }
+    writeFileSync(join(r.dir, "props/dji.tinkerglass.usb_layout"), device.usb.layout);
+    writeFileSync(product, "Goggles3-SERIAL\n");
+    writeFileSync(udc, "f9100000.usb\n");
+    writeFileSync(config, "rndis,mass_storage");
+    if (name !== null) writeFileSync(join(r.dir, "data/tinkerglass/data/core/goggles_name"), `${name}\n`);
+    const c = spawn(TGD, ["usb", "enter"], { env: r.env, stdio: "ignore" });
+    let seen = "";
+    const over = exited(c), init = setInterval(() => {
+      const now = readFileSync(config, "utf8").trim(), ours = [device.usb.config_mode, device.usb.config_keeps].includes(now);
+      writeFileSync(udc, lets_go && (now === "none" || (ours && !binds)) ? "\n" : "f9100000.usb\n");
+      if (ours) seen = readFileSync(product, "utf8").trim();
+      if (!ours || binds) writeFileSync(join(r.dir, "props/sys.usb.state"), now);
+    }, 20);
+    try { await over; } finally { clearInterval(init); }
+    return { seen, after: readFileSync(product, "utf8").trim(), config: readFileSync(config, "utf8").trim() };
+  }
+
+  test("usb: a computer shows the goggles' own name, with the word that our tools know them by, and no serial number", async () => {
+    const long = "\u00e9".repeat(40);
+    const all = await Promise.all([null, "Attic goggles", "Mia", " Z\u00fcrich 3 ", "a;b/$(c)", "", long].map((n) => entered(n)));
+    assert.deepEqual(all.map((x) => x.seen), ["Goggles", "Attic goggles", "Mia Goggles", "Z\u00fcrich 3 Goggles", "abc Goggles", "Goggles", `${"\u00e9".repeat(16)} Goggles`]);
+    for (const x of all) {
+      assert.match(x.seen, /goggle/i, "usbpick.ts and screencast.ts");
+      assert.equal(x.after, x.seen);
+    }
+  });
+
+  test("usb: a name that a computer may be reading is left alone: USB was not let go", async () => {
+    const x = await entered("Mia", true, false);
+    assert.deepEqual([x.seen, x.after], ["Goggles3-SERIAL", "Goggles3-SERIAL"]);
+    assert.ok([device.usb.config_mode, device.usb.config_keeps].includes(x.config), "USB goes on into our mode");
+  });
+
+  test("usb: DJI's name comes back when our mode does not bind", async () => {
+    assert.deepEqual(await entered("Mia", false), { seen: "Mia Goggles", after: "Goggles3-SERIAL", config: "rndis,mass_storage" });
+  });
+
+  test("usb: a session that runs keeps its USB and the name on it; a new name waits for the next start", () => {
+    const r = makeRoot(), gadget = join(r.dir, "sys/kernel/config/usb_gadget/g1"), product = join(gadget, "strings/0x409/product");
+    for (const d of [dirname(product), join(r.dir, "props"), join(r.dir, "data/tinkerglass/data/core")]) mkdirSync(d, { recursive: true });
+    writeFileSync(product, "Goggles\n");
+    writeFileSync(join(gadget, "UDC"), "f9100000.usb\n");
+    for (const p of ["config", "state"]) writeFileSync(join(r.dir, `props/sys.usb.${p}`), device.usb.config_keeps);
+    writeFileSync(join(r.dir, "data/tinkerglass/data/core/goggles_name"), "Mia\n");
+    tgd(r, "usb", "enter");
+    assert.equal(readFileSync(product, "utf8"), "Goggles\n");
+    assert.equal(readFileSync(join(r.dir, "props/sys.usb.config"), "utf8").trim(), device.usb.config_keeps, "USB was not switched");
+  });
+
   /** Goggles in our USB mode, with vold's file that names a lent card. */
   function atTheCable(config: string) {
     const r = makeRoot();

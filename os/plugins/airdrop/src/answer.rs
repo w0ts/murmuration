@@ -11,7 +11,7 @@ use crate::door::Entry;
 use crate::http::{self, Parsed, Range, Request};
 use crate::may::May;
 use crate::page::{
-    self, FILES, FILM_PROGRAM, HOME_PROGRAM, ICONS_PROGRAM, LETTERS, LOGS, MAC_APP, PLAY,
+    self, ABOUT, FILES, FILM_PROGRAM, HOME_PROGRAM, ICONS_PROGRAM, LETTERS, LOGS, MAC_APP, PLAY,
     PLAY_PROGRAM, PRIVATE_PROGRAM, PROGRAM, RECORDINGS, SCREEN, SETTINGS, SMALL, VIDEO_PROGRAM,
 };
 use crate::{date, path};
@@ -84,6 +84,15 @@ impl Answer {
         }
         if request.path == MAC_APP.as_bytes() {
             return page(page::mac_app(site.name, page::MAC_APP_ADDRESS));
+        }
+        if request.path == ABOUT.as_bytes() {
+            let program = std::env::current_exe().ok();
+            let version = program.and_then(|p| tg_plugin::version::of(&p));
+            return page(page::about(
+                site.name,
+                version.as_deref(),
+                page::SOURCE_ADDRESS,
+            ));
         }
         let programs = [
             (PROGRAM, &include_bytes!("screen.js")[..]),

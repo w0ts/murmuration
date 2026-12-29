@@ -19,8 +19,12 @@ pub const FILM_PROGRAM: &str = "/film.js";
 pub const SETTINGS: &str = "/settings";
 pub const LOGS: &str = "/logs";
 pub const MAC_APP: &str = "/mac-app";
+/// What this is, and whose work.
+pub const ABOUT: &str = "/about";
 /// Where its download is. Empty: it is not released, and the page says so.
 pub const MAC_APP_ADDRESS: &str = "";
+/// Where the source of this version is, which the AGPL asks for. Empty: it is not published, and the page says so.
+pub const SOURCE_ADDRESS: &str = "https://github.com/w0ts/murmuration";
 /// Of the recordings, the settings and the logs.
 pub const HOME_PROGRAM: &str = "/home.js";
 /// What takes private lines out of a log before it is saved: made from tinkerglass's filter by `private-js.mjs`.
@@ -54,6 +58,24 @@ const ARROW: &str =
 /// Only on a phone that is held upright: whether the picture lies across it.
 const TURN: &str = "<button id=\"turn\" data-icon=\"turn\" title=\"Rotate\" hidden></button>";
 const PAD: &str = include_str!("pad.html");
+/// With tinkerglass's, which toolya's terms ask for wherever a page has an About.
+const NOTICE: &str = include_str!("../../../package/NOTICE");
+/// Their names and notices stay, whatever the product is called.
+const CREDITS: [(&str, &str); 10] = [
+    ("tinkerglass", "Copyright 2026 Zuim"),
+    (
+        "Based on",
+        "toolya — https://toolya.dev, natartos. Copyright 2026 grom-labs",
+    ),
+    ("Web page", "Quintin"),
+    ("Network", "dmitrii-galantsev"),
+    ("Screen mirroring to PC", "rodrigoniebla-cyber"),
+    ("Analog", "MacieGx, yi5, LAP87 and others"),
+    ("fpvOS", "Benedikt Kleiner"),
+    ("HDZero", "fpvdangy, yi5, earlynerd, Spacebug"),
+    ("ELRS Backpack", "FLORIANSV35, LeoArs06"),
+    ("Font", "Atkinson Hyperlegible, Braille Institute: OFL"),
+];
 /// The same on every page.
 const TABS: &str = include_str!("tabs.html");
 pub const END: &str = "</main></body></html>\n";
@@ -105,7 +127,7 @@ pub fn head(name: &str, path: &str) -> Vec<u8> {
 /// To who is not in: what the browser shows when its question for the login was closed. `to`: where it is asked again.
 pub fn login(why: &str, to: &str) -> Vec<u8> {
     let page = format!(
-        "<main class=\"login\"><h1>Login</h1><p>{why}</p><p><a class=\"button\" href=\"{to}\">Log in</a></p>\n"
+        "<main class=\"login\"><p class=\"dim\">Murmuration</p><h1>Login</h1><p>{why}</p><p><a class=\"button\" href=\"{to}\">Log in</a></p>\n"
     );
     [&filled(HEAD, "Goggles"), &*page, END].concat().into()
 }
@@ -167,7 +189,7 @@ pub fn home(name: &str, addresses: &[String], path: &str, token: &str) -> Vec<u8
         ("", "")
     };
     let content = format!(
-        "{sections}<main><div id=\"home\"{class} data-token=\"{token}\"></div>\n<p class=\"at\">{}</p>\n\
+        "{sections}<main><div id=\"home\"{class} data-token=\"{token}\"></div>\n<p class=\"at\">{}</p>\n<p class=\"at\"><a href=\"{ABOUT}\">About Murmuration</a></p>\n\
          <script src=\"{ICONS_PROGRAM}\"></script>\n{player}<script src=\"{HOME_PROGRAM}\"></script>\n",
         addresses.join("<br>")
     );
@@ -187,6 +209,32 @@ pub fn mac_app(name: &str, address: &str) -> Vec<u8> {
          <p>macOS 26, Apple silicon. USB: adb</p><p>{download}</p>\n"
     );
     [&*head(name, MAC_APP), content.as_bytes(), END.as_bytes()].concat()
+}
+
+/// `version`: of the package that runs. `source`: where its source is.
+pub fn about(name: &str, version: Option<&str>, source: &str) -> Vec<u8> {
+    let row = |(what, who): (&str, &str)| {
+        format!("<div class=\"row\"><b>{what}</b><small>{who}</small></div>\n")
+    };
+    let source = if source.is_empty() {
+        "Not published yet".to_string()
+    } else {
+        format!("<a class=\"button\" href=\"{source}\" target=\"_blank\" rel=\"noopener noreferrer\">Source code</a>")
+    };
+    let ours = [
+        ("Version", version.unwrap_or("Unknown")),
+        ("Copyright", "2026 w0ts"),
+        ("License", "AGPL-3.0 or later, no warranty"),
+        ("Source code", &source),
+    ];
+    let content = format!(
+        "<main class=\"about\"><h1>Murmuration</h1><p>Goggles system, built on tinkerglass. Not affiliated with DJI</p>\n\
+         {}<h2>Credits</h2>\n{}<details><summary>Notices</summary><pre>{}</pre></details>\n",
+        ours.map(row).concat(),
+        CREDITS.map(row).concat(),
+        String::from_utf8_lossy(&as_text(NOTICE.as_bytes()))
+    );
+    [&*head(name, ABOUT), content.as_bytes(), END.as_bytes()].concat()
 }
 
 /// Home's small picture of a recording (rust/home/src/previews.rs: "TGP1", both sides, RGB565) as a browser takes it.
@@ -271,7 +319,7 @@ mod tests {
         let all = ["goggles.local", "mia.local", "192.168.1.7"].map(String::from);
         let page = String::from_utf8(home("Mia", &all, SETTINGS, "x")).unwrap();
         let there =
-            "</div>\n<p class=\"at\">goggles.local<br>mia.local<br>192.168.1.7</p>\n<script";
+            "</div>\n<p class=\"at\">goggles.local<br>mia.local<br>192.168.1.7</p>\n<p class=\"at\"><a href=\"/about\">About Murmuration</a></p>\n<script";
         assert!(page.contains(there));
     }
 
@@ -308,6 +356,42 @@ mod tests {
         assert_eq!(after.matches("http").count(), 1);
         // of ours, or none
         assert!(MAC_APP_ADDRESS.is_empty() || MAC_APP_ADDRESS.starts_with("https://"));
+    }
+
+    #[test]
+    fn the_product_and_the_goggles_have_both_their_names() {
+        let page = String::from_utf8(head("Mia", SETTINGS)).unwrap();
+        assert!(page.contains("<title>Mia, Murmuration</title>"));
+        assert!(page.contains("<a href=\"/about\">Murmuration</a><small>Mia</small>"));
+        let login = String::from_utf8(login("x", "/")).unwrap();
+        assert!(login.contains("<title>Goggles, Murmuration</title>"));
+        assert!(login.contains("Murmuration</p><h1>Login</h1>"));
+    }
+
+    #[test]
+    fn about_has_the_version_the_licence_and_everybody() {
+        let page = |version, source| String::from_utf8(about("Mia", version, source)).unwrap();
+        let now = page(Some("1.2-x"), "");
+        for word in [
+            "<b>Version</b><small>1.2-x</small>",
+            "2026 w0ts",
+            "AGPL-3.0 or later",
+            "<b>Source code</b><small>Not published yet</small>",
+            "<b>tinkerglass</b><small>Copyright 2026 Zuim</small>",
+            "toolya — https://toolya.dev",
+            "Copyright (c) 2026 grom-labs",
+            "Additional terms under section 7(b)",
+            "Not affiliated with, authorized, or endorsed by DJI",
+        ] {
+            assert!(now.contains(word), "{word}");
+        }
+        assert!(!now.contains("href=\"http"));
+        assert!(page(None, "").contains("<small>Unknown</small>"));
+        let after = page(None, "https://example.org/s");
+        assert!(
+            after.contains("href=\"https://example.org/s\"") && !after.contains("Not published")
+        );
+        assert!(SOURCE_ADDRESS.is_empty() || SOURCE_ADDRESS.starts_with("https://"));
     }
 
     #[test]

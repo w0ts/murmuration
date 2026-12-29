@@ -35,7 +35,7 @@
   },
   "airplay": {
     "name": "Screen mirroring from Mac",
-    "help": "Goggles Mirror app required",
+    "help": "Murmuration Screen Mirroring app required",
     "interface": 0,
     "needs": [
       "Network"
@@ -145,7 +145,7 @@
   },
   "betaflight": {
     "name": "Betaflight setup",
-    "help": "Flight controller on USB-C. Propellers off",
+    "help": "Bench only, over USB-C. Propellers and transmitter off",
     "interface": 0,
     "needs": [],
     "gives": [],

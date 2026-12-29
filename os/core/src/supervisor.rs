@@ -374,6 +374,12 @@ impl Supervisor {
         .collect()
     }
 
+    /// As the user chose it, unchecked; `None`: nobody did.
+    pub fn chosen(&self, id: &str, key: &str) -> Option<&str> {
+        let value = self.store.now.settings.get(id)?.get(key)?;
+        Some(value)
+    }
+
     /// Whether there is anything to press.
     pub fn press(&mut self, id: &str, row: &str) -> bool {
         let Some(i) = self

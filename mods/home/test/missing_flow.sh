@@ -59,8 +59,17 @@ short, long = words("short"), words("long")
 assert sum(b > 100 for b in short) > 2000, "no text there"
 assert short == long, "the text under an aircraft is gone after 480 presses"
 PY
+# A load without HDZero (os/package/parts.json, HDZERO=1 puts it in): the last receiver and a drone are its own. Nothing starts at power-on nor by a
+# press, all pages open, and what is saved stays
+mkdir -p "$dir/bare" "$dir/hdzero/root/data/home"; cp "$here/../sim/installed/"* "$dir/bare/"
+for f in index menu settings; do grep -Ev 'open_ofdm' "$here/../sim/installed/$f" >"$dir/bare/$f"; done
+printf 'resume=1\nlast=open_ofdm|R1|robin\nreceiver=analog|R5|\nreceiver=fpvos|CH 15|\nreceiver=open_ofdm|F4|used\ncraft=open_ofdm|R1|robin\ncraft=analog|R5|quad\n' >"$dir/hdzero/root/data/home/aircraft"
+cp "$dir/hdzero/root/data/home/aircraft" "$dir/before"
+(export HOME_INSTALLED="$dir/bare" TG_UI_DUMP="$dir/hdzero/last.ppm"; drive hdzero "WAIT,WAIT,OK,WAIT,HOLD@OK,WAIT,LET,DOWN,DOWN,BACK,LEFT,OK,DOWN,OK,DOWN,DOWN,DOWN,OK,BACK,BACK,WAIT")
+for line in resume=1 'last=open_ofdm|R1|robin' 'receiver=open_ofdm|F4|used' 'craft=open_ofdm|R1|robin' 'craft=analog|R5|quad'; do grep -qxF "$line" "$dir/hdzero/root/data/home/aircraft" || { echo "hdzero: lost: $line"; cat "$dir/hdzero/root/data/home/aircraft"; exit 1; }; done
+! grep -rq 'source=[a-z]' "$dir/hdzero/root/run/radio/want" 2>/dev/null || { echo "hdzero: a receiver was started"; cat "$dir/hdzero/root/run/radio/want"; exit 1; }
 # The filter of DJI's list: the first row of DJI, the second one in Receivers. The second and the last one off, the first one off and on again
 drive djis LEFT,DOWN,OK,DOWN,OK,OK,OK,LEFT,DOWN,RIGHT,DOWN,DOWN,DOWN,DOWN,DOWN,DOWN,DOWN,DOWN,OK,WAIT
 left=$(sort "$dir/djis/root/data/tinkerglass/config/aircraft_list.conf" | tr '\n' ' ')
 [ "$left" = "show_126=0 show_159=0 " ] || [ "$left" = "show_126=0 show_152=1 show_159=0 " ] || { echo "djis: $left"; exit 1; }
-echo "missing: 22 checks, 0 failed"
+echo "missing: 28 checks, 0 failed"

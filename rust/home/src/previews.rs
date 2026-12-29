@@ -70,11 +70,6 @@ impl Picture {
         kit::between(row(top), row(top + 1), down)
     }
 
-    /// The same, of one pixel only
-    pub fn nearest(&self, x: i32, y: i32, w: i32, h: i32) -> u32 {
-        rgb(self.pixels[y as usize * self.h / h as usize * self.w + x as usize * self.w / w as usize])
-    }
-
     /// A file, of so many pixels at most
     pub fn parse(b: &[u8], most: (usize, usize)) -> Option<Self> {
         let (head, body) = b.split_at_checked(HEAD)?;
@@ -85,11 +80,6 @@ impl Picture {
         }
         let pixels: Vec<u16> = body.as_chunks().0.iter().copied().map(u16::from_le_bytes).collect();
         (!pixels.is_empty()).then_some(Self { w, h, pixels })
-    }
-
-    pub fn bytes(&self) -> Vec<u8> {
-        let sides = [self.w, self.h].map(|n| (n as u16).to_le_bytes()).concat();
-        MAGIC.iter().copied().chain(sides).chain(self.pixels.iter().flat_map(|p| p.to_le_bytes())).collect()
     }
 }
 

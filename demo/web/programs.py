@@ -21,7 +21,7 @@ def change(name, *pairs):
 
 change("ui/src/lib.rs", ("pub mod child;\n", f"pub mod child;\n{HERE}mod made_up;\n"))
 change("ui/src/child.rs",
-       ("use std::process::{Child, Command, Stdio};\n", f"{ELSEWHERE}pub use std::process::Child;\n{ELSEWHERE}use std::process::{{Command, Stdio}};\n"),
+       ("use std::process::{Child, Command, ExitStatus, Stdio};\n", f"{ELSEWHERE}pub use std::process::Child;\nuse std::process::ExitStatus;\n{ELSEWHERE}use std::process::{{Command, Stdio}};\n"),
        ("use crate::tg;\n", f"{HERE}pub use crate::made_up::{{end, end_later, start, start_with_us, Child}};\nuse crate::tg;\n"),
        *((f"\n{comment}\npub fn {name}(", f"\n{comment}\n{ELSEWHERE}pub fn {name}(") for comment, name in [
            ("/// Starts it with pipes to and from it, which never make us wait. It ends first when the goggles run out of memory", "start"),
@@ -30,11 +30,11 @@ change("ui/src/child.rs",
            ("/// Asks it to end once what it lies over has gone (mods/home/over)", "end_later")]),
        ("fn tell(child: &Child,", f"{ELSEWHERE}fn tell(child: &Child,"))
 # only its start uses these
-change("ui/src/child.rs", ("use std::os::unix::process::CommandExt;\n", f"{ELSEWHERE}use std::os::unix::process::CommandExt;\n"),
+change("ui/src/child.rs", ("use std::os::unix::process::{CommandExt, ExitStatusExt};\n", f"{ELSEWHERE}use std::os::unix::process::CommandExt;\nuse std::os::unix::process::ExitStatusExt;\n"),
        ("use std::os::fd::AsFd;\n", f"{ELSEWHERE}use std::os::fd::AsFd;\n"), ("use std::os::fd::AsRawFd;\n", f"{ELSEWHERE}use std::os::fd::AsRawFd;\n"),
        ("use std::path::{Path, PathBuf};\n", f"use std::path::Path;\n{ELSEWHERE}use std::path::PathBuf;\n"),
        ('#[cfg(not(target_os = "android"))]\nfn score()', '#[cfg(not(any(target_os = "android", target_os = "emscripten")))]\nfn score()'),
-       ("fn first_to_go(", f"{ELSEWHERE}fn first_to_go("), ("fn without_waiting(", f"{ELSEWHERE}fn without_waiting("))
+       ("const FIRST_TEXT:", f"{ELSEWHERE}const FIRST_TEXT:"), ("fn first_to_go(", f"{ELSEWHERE}fn first_to_go("), ("fn without_waiting(", f"{ELSEWHERE}fn without_waiting("))
 for name in ["home/src/player.rs", "home/src/previews.rs", "home/src/making.rs", "app/src/room.rs"]:
     change(name, ("use std::process::{Child, ", "use home_ui::child::Child;\nuse std::process::{"))
 

@@ -72,7 +72,7 @@ fn parse(text: &str) -> Result<Receiver, String> {
         }
     };
     if field("receiver")? != FORMAT {
-        return Err("tinkerglass update required".into());
+        return Err("Murmuration update required".into());
     }
     let it = Receiver {
         name: field("name")?,

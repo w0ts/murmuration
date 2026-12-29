@@ -275,6 +275,59 @@ pub(crate) fn begin(places: &Places, told: Arc<Told>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use home_pages::osd_set::Size;
+    use home_ui::{Edge, Font};
+
+    /// The goggles' own letters, and what was written with them
+    struct Letters(Card, Vec<String>);
+
+    impl Canvas for Letters {
+        fn rect(&mut self, _: i32, _: i32, _: i32, _: i32, _: i32, _: u32) {}
+        fn outline(&mut self, _: i32, _: i32, _: i32, _: i32, _: Edge, _: u32) {}
+        fn paint(&mut self, _: i32, _: i32, _: i32, _: i32, _: &dyn Fn(i32, i32, u32) -> u32) {}
+        fn text(&mut self, _: Font, _: i32, _: i32, text: &str, _: u32) {
+            self.1.push(text.into());
+        }
+        fn text_width(&mut self, font: Font, text: &str) -> i32 {
+            self.0.canvas().text_width(font, text)
+        }
+        fn line_height(&mut self, font: Font) -> i32 {
+            self.0.canvas().line_height(font)
+        }
+    }
+
+    #[test]
+    fn nothing_is_cut_off_in_the_strip() {
+        let _alone = crate::run::tests::STARTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::env::set_var("TG_UI_FONTS", std::path::Path::new(env!("TG_SRC")).join("device/lib/ui/font"));
+        let mut c = Letters(Card::new().unwrap(), Vec::new());
+        let osd = |db, clock: &str| Osd {
+            channel: Some("CH 15".into()),
+            battery: Some((100, false)),
+            db: Some(db),
+            kbps: Some(24_000),
+            latency: Some(128),
+            clock: Some(clock.into()),
+            card: Some(Space::Missing),
+            picture: Some("1080p60".into()),
+            heat: Some(100),
+            loss: Some(888),
+            aircraft: Some(100),
+            recording: Some(3599),
+            ..Osd::default()
+        };
+        for size in [Size::Normal, Size::Large] {
+            // so few signs that the large ones have room, too
+            for signs in Sign::ALL.chunks(4) {
+                let when = Sign::ALL.map(|s| if signs.contains(&s) { When::Always } else { When::Off });
+                for db in [-94, -100, 31] {
+                    draw(&mut c, &osd(db, "20:44"), &Set { when, size, ..Set::default() }, (0, 0));
+                }
+            }
+        }
+        let cut: Vec<_> = c.1.iter().filter(|t| t.contains('…')).collect();
+        assert!(cut.is_empty() && c.1.iter().any(|t| t == "-94dB"), "{cut:?}");
+    }
 
     #[test]
     fn a_recording_that_ended_is_told_once() {

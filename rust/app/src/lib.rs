@@ -19,7 +19,6 @@ mod leads;
 mod look;
 mod naming;
 mod open_page;
-mod photo;
 mod picture;
 mod places;
 mod point;
@@ -63,7 +62,6 @@ use home_pages::making::Making;
 use home_pages::movie::Movie;
 use home_pages::osd_set::OsdSet;
 use home_pages::parts::Parts;
-use home_pages::photo::{Crop, Photos};
 use home_pages::play::Play;
 use home_pages::previews::Album;
 use home_pages::readings::{Meter, Reading};
@@ -156,6 +154,8 @@ struct Recordings {
     slot_tried: bool,
     /// Why it did not come, for the page
     slot_trouble: &'static str,
+    /// A browser asked for the recordings
+    web_wants: Option<i64>,
     movies: RefCell<Vec<Movie>>,
     by: RecordedBy,
     favourites: Favourites,
@@ -247,9 +247,6 @@ pub struct App {
     craft: Option<usize>,
     /// The current drone, before it is saved
     draft: Option<fleet::Craft>,
-    photos: Photos,
-    /// A photo was taken: what of it is on the tile
-    crop: Option<Crop>,
     receiver: Source,
     notice: String,
     back: Button,
@@ -363,8 +360,6 @@ impl App {
             typed: None,
             craft: Some(0),
             draft: None,
-            photos: Photos::new(places.photos()),
-            crop: None,
             receiver: Source::default(),
             notice: String::new(),
             back: Button::new(&places.root),
@@ -416,7 +411,7 @@ impl App {
             heard_at: 0,
             recordings: Recordings { by: RecordedBy::load(places.recorded_by()), favourites: Favourites::load(places.favourites()), ..Recordings::default() },
             naming: naming::Naming::load(places.flight()),
-            slot: Slot::default(),
+            slot: slot::open(),
             play: Play::default(),
             program: None,
             cover: Cover::default(),

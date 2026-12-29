@@ -104,7 +104,7 @@ fn a_profile_that_cannot_be_seen_is_unknown_and_not_old() {
     let begun = Kept::before(None, &rates(2, 1), to(rates(1, 40)));
     assert_eq!(begun.begun.as_ref().unwrap().to.rate_profile, Some(1));
     let met = begun.met(&active(1)).unwrap();
-    assert!(met.now.rates.is_empty());
+    assert!(met.now.rates.iter().len() == 0);
     assert!(met.is_changed(), "putting back looks at it");
     // also when the flight controller had no power: what is seen does not prove it
     let done = Kept {
@@ -113,7 +113,7 @@ fn a_profile_that_cannot_be_seen_is_unknown_and_not_old() {
         ..Kept::default()
     };
     let met = done.met(&active(1).with(&named("a"))).unwrap();
-    assert!(met.now.rates.is_empty() && met.is_changed());
+    assert!(met.now.rates.iter().len() == 0 && met.is_changed());
 }
 
 #[test]

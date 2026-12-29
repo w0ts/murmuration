@@ -76,8 +76,10 @@ pub struct Page<'a> {
 }
 
 impl<'a> Page<'a> {
+    pub(crate) const HINT: &'static str = "Back: return.";
+
     pub fn new(title: impl Into<Cow<'a, str>>, note: impl Into<Cow<'a, str>>) -> Self {
-        Self { title: title.into(), note: note.into(), hint: "Back: return.".into(), x: 330, w: 1260, top: 228, rows: Vec::new() }
+        Self { title: title.into(), note: note.into(), hint: Self::HINT.into(), x: 330, w: 1260, top: 228, rows: Vec::new() }
     }
 }
 
@@ -173,12 +175,14 @@ pub fn draw(c: &mut impl Canvas, p: &Page, sel: Option<usize>, foot: &str) {
     draw_foot(c, p, if foot.is_empty() { help } else { foot });
 }
 
-/// The help has the line. The buttons are told right of it, or not at all
+/// The help has the line. The buttons are told right of it: all, or without Back, the last one, or not at all
 fn draw_foot(c: &mut impl Canvas, p: &Page, say: &str) {
     kit::text(c, Font::Small, p.x, FOOT, p.w, say, kit::TEXT);
-    if c.text_width(Font::Small, say) + APART + c.text_width(Font::Small, &p.hint) <= p.w {
+    let room = p.w - c.text_width(Font::Small, say) - APART;
+    let short = p.hint.rfind(". ").map_or("", |i| &p.hint[..=i]);
+    if let Some(hint) = [&*p.hint, short].into_iter().find(|hint| c.text_width(Font::Small, hint) <= room) {
         let line = c.line_height(Font::Small);
-        kit::right(c, Font::Small, area(p.x, FOOT, p.w, line), 0, &p.hint, kit::DIM);
+        kit::right(c, Font::Small, area(p.x, FOOT, p.w, line), 0, hint, kit::DIM);
     }
 }
 
@@ -319,6 +323,9 @@ mod tests {
         assert_eq!(at_the_foot(&p, None, ""), ["Back: return."]);
         assert_eq!(at_the_foot(&p, Some(0), "Saved"), ["Saved", "Back: return."], "news first");
         assert_eq!(at_the_foot(&p, Some(2), "").len(), 1, "the help goes before the buttons");
+        // the press is told longer than the way back
+        let long = Page { rows: vec![Row::new(1, "Phrase").help("x".repeat(90))], hint: "Press: edit. Left or Back: sections.".into(), ..Page::new("", "") };
+        assert_eq!(at_the_foot(&long, Some(0), "").last().map(String::as_str), Some("Press: edit."));
         // never twice, and the state stays in its row
         let mut c = Seen::default();
         draw(&mut c, &p, Some(0), "");

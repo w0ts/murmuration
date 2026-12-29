@@ -137,7 +137,7 @@ function notePixels(ppm: string) {
   for (let y = 136; y < 206; y++)
     for (let x = 1300; x < 1554; x++) {
       const i = off + (y * 1920 + x) * 3;
-      if (b[i] === 0x5f && b[i + 1] === 0xd4 && b[i + 2] === 0xc4) n++;
+      if (b[i] === 0x8f && b[i + 1] === 0x9c && b[i + 2] === 0xf0) n++;
     }
   return n;
 }
@@ -162,10 +162,10 @@ function pixels(ppm: string) {
 const PALETTE_MAGIC = 0x5447504c;
 const PALETTE_VERSION = 1;
 const PALETTE_ORIGINAL = [
-  0xff050a0b, 0x30ffffff, 0xffe8f1f1, 0xffa3b5b7,
-  0xff5fd4c4, 0xff062320, 0xff5ab4f0, 0xff3a4b4e,
-  0xff0b1315, 0xff1e3f3d, 0xff091113, 0xff101d20,
-  0xff122226, 0xff1a2f33, 0xff1c2d30, 0xff123a35,
+  0xff070910, 0x30ffffff, 0xffeeeef4, 0xffaeb1c0,
+  0xff8f9cf0, 0xff0e1654, 0xff5ab4f0, 0xff44475b,
+  0xff0f111d, 0xff2f3664, 0xff0d0f1b, 0xff171a2e,
+  0xff1a1d37, 0xff252949, 0xff252840, 0xff232d72,
 ];
 const PALETTE_EMBER = [
   0xff0a0605, 0x30ffe5d0, 0xfff8eee8, 0xffc6a89c,
@@ -194,7 +194,7 @@ test("dynamic run/ui/palette recolors the console; removing or breaking it keeps
   const stockDir = mkdtempSync(join(TMP, "pal-stock-"));
   run(root(), "DOWN", join(stockDir, "f-%02d.ppm"));
   const stockFrame = readFileSync(lastFrame(stockDir, "f-"));
-  assert.deepEqual(pixels(lastFrame(stockDir, "f-"))(1500, 800), [0x0b, 0x13, 0x15]);
+  assert.deepEqual(pixels(lastFrame(stockDir, "f-"))(1500, 800), [0x0f, 0x11, 0x1d]);
 
   const origDir = mkdtempSync(join(TMP, "pal-orig-"));
   const rOrig = root();
@@ -215,7 +215,7 @@ test("dynamic run/ui/palette recolors the console; removing or breaking it keeps
   mkdirSync(join(rBad, "data/tinkerglass/run/ui"), { recursive: true });
   writeFileSync(join(rBad, "data/tinkerglass/run/ui/palette"), "not-a-palette");
   run(rBad, "DOWN", join(badDir, "f-%02d.ppm"));
-  assert.deepEqual(pixels(lastFrame(badDir, "f-"))(1500, 800), [0x0b, 0x13, 0x15], "malformed palette file falls back to stock");
+  assert.deepEqual(pixels(lastFrame(badDir, "f-"))(1500, 800), [0x0f, 0x11, 0x1d], "malformed palette file falls back to stock");
 });
 
 test("an open console follows dynamic run/ui/palette updates and restores original when removed", async () => {
@@ -290,7 +290,7 @@ test("a long title ends before the note and inside the pane", () => {
   const bright = ([red, green, blue]: number[]) => red >= 0xc0 && green >= 0xc0 && blue >= 0xc0;
   const noted = pixels(join(dir, "f-07.ppm"));
   let pill = 1554;
-  for (let x = 900; x < 1554; x++) if (noted(x, 168).join() === "95,212,196") { pill = x; break; }
+  for (let x = 900; x < 1554; x++) if (noted(x, 168).join() === "143,156,240") { pill = x; break; }
   assert.ok(pill < 1500, "the note is there");
   for (let y = 128; y < 206; y++)
     for (let x = pill - 20; x < pill; x++) assert.ok(!bright(noted(x, y)), `title at ${x},${y}, the note starts at ${pill}`);
@@ -509,8 +509,8 @@ test("Power off asks first, then requests power-off from the running session", a
 test("confirmation dialogs do not show navigation hints", () => {
   const dir = mkdtempSync(join(TMP, "dialog-"));
   run(root(), `${SYSTEM},OK,BACK,BACK,BACK`, join(dir, "f-%02d.ppm"));
-  assert.equal(count(join(dir, "f-06.ppm"), 640, 584, 1280, 614, [0x1c, 0x2d, 0x30]), 0);
-  assert.equal(count(join(dir, "f-06.ppm"), 640, 584, 1280, 614, [0xa3, 0xb5, 0xb7]), 0);
+  assert.equal(count(join(dir, "f-06.ppm"), 640, 584, 1280, 614, [0x25, 0x28, 0x40]), 0);
+  assert.equal(count(join(dir, "f-06.ppm"), 640, 584, 1280, 614, [0xae, 0xb1, 0xc0]), 0);
 });
 
 test("Stop asks first: Back keeps the mods running, OK stops them", () => {
@@ -600,7 +600,7 @@ function screens(r: string, keys: string, remember = false): Screen[] {
 }
 const last = (r: string, keys: string) => screens(r, keys).at(-1)!;
 const of = (s: Screen, kind: number) => s.items.filter((i) => i.kind === kind);
-const DOT = { GREY: "ff6b7b7e", GREEN: "ff3ec46d", AMBER: "ffffb020", RED: "ffe5484d", BLUE: "ff3b8cf6" };
+const DOT = { GREY: "ff75778a", GREEN: "ff3ec46d", AMBER: "ffffb020", RED: "ffe5484d", BLUE: "ff3b8cf6" };
 const MODS_LIST = "DOWN,OK";   // the Mods list, by name: Background, PC Display, Stream (radar has no page)
 const STREAM = `${MODS_LIST},DOWN,DOWN`;   // its row
 const ERRORS = "RIGHT,DOWN,DOWN";   // Home's first error, past the Stream card and the PC Display row
@@ -844,7 +844,7 @@ test("the strings set in the web app sit at the pane's foot, however few rows ar
     const px = pixels(join(dir, "f-03.ppm"));
     for (let y = 300; y < 1080; y++) {
       let n = 0;
-      for (let x = 710; x < 1000; x++) { const [r, g, b] = px(x, y); n += +(g > 150 && b > 140 && g - r > 70); }
+      for (let x = 710; x < 1000; x++) { const [r, g, b] = px(x, y); n += +(r > 110 && r < 180 && b > 170 && b - r > 75); }
       if (n && n < 200) return y;
     }
     return -1;
@@ -867,7 +867,7 @@ test("rows hidden below are counted right under the last row shown, not in the k
     const lines: number[] = [];
     for (let y = 300; y < 1000; y++) {
       let n = 0;
-      for (let x = 1000; x < 1250; x++) { const [r, g, b] = px(x, y); n += +(g > 150 && b > 140 && g - r > 70); }
+      for (let x = 1000; x < 1250; x++) { const [r, g, b] = px(x, y); n += +(r > 110 && r < 180 && b > 170 && b - r > 75); }
       if (n && n < 200) lines.push(y);
     }
     return lines;
@@ -1114,11 +1114,11 @@ test("navigation hints render keycaps on the rail, settings page and dropdown", 
     ...background, config: { picture: { type: "enum", label: "Picture", default: "a", options: ["a", "b", "c", "d", "e", "f", "g"] } },
   });
   run(root(undefined, bundle(picker)), `${RAIL},OK,OK,BACK,BACK,BACK,BACK`, join(dir, "f-%02d.ppm"));
-  const chip = [0x1c, 0x2d, 0x30];
+  const chip = [0x25, 0x28, 0x40];
   assert.ok(count(join(dir, "f-00.ppm"), 690, 947, 800, 984, chip) > 500, "rail arrow keycaps");
   assert.ok(count(join(dir, "f-03.ppm"), 690, 947, 800, 984, chip) > 500, "settings arrow keycaps");
   assert.ok(count(join(dir, "f-04.ppm"), 1056, 851, 1119, 881, chip) > 500, "dropdown arrow keycaps");
-  const muted = [0xa3, 0xb5, 0xb7];
+  const muted = [0xae, 0xb1, 0xc0];
   assert.ok(count(join(dir, "f-00.ppm"), 760, 955, 778, 959, muted) > 0, "Categories begins with a capital");
   assert.ok(count(join(dir, "f-03.ppm"), 760, 955, 778, 959, muted) > 0, "Change begins with a capital");
 });
@@ -1140,7 +1140,7 @@ test("the rail previews a category while it has the keys, and Right opens it", (
   const dir = mkdtempSync(join(TMP, "frames-"));
   run(r, "DOWN,DOWN,BACK", join(dir, "f-%02d.ppm"));
   // f-0 is the rail on Home, f-1 the rail on Mods: the title follows the rail
-  const TITLE = [0xe8, 0xf1, 0xf1];
+  const TITLE = [0xee, 0xee, 0xf4];
   const home = count(join(dir, "f-00.ppm"), 690, 130, 1300, 205, TITLE);
   const apps = count(join(dir, "f-01.ppm"), 690, 130, 1300, 205, TITLE);
   assert.notEqual(home, apps, "the title follows the rail");
@@ -1164,7 +1164,7 @@ test("a palette with light accent ink keeps warning and error tags in their orig
   writeFileSync(join(r, "data/tinkerglass/log/tinkerglass.log"), APP_LOG);
   const dir = mkdtempSync(join(TMP, "theme-logs-"));
   run(r, LOGS, join(dir, "f-%02d.ppm"));
-  assert.ok(count(lastFrame(dir, "f-"), 700, 300, 1560, 900, [0x06, 0x23, 0x20]) > 50,
+  assert.ok(count(lastFrame(dir, "f-"), 700, 300, 1560, 900, [0x0e, 0x16, 0x54]) > 50,
     "semantic badges keep dark, readable text instead of the palette's white accent ink");
 });
 
@@ -1178,7 +1178,7 @@ test("a styled palette file changes the console's shapes; an empty style and a c
   const stock = readFileSync(frame());
   assert.ok(readFileSync(frame(PALETTE_ORIGINAL, new Array(STYLE_FIELDS).fill(0))).equals(stock),
     "a style of zeros is the console's own look");
-  assert.deepEqual(pixels(frame(PALETTE_EMBER, new Array(STYLE_FIELDS - 1).fill(0)))(1500, 800), [0x0b, 0x13, 0x15],
+  assert.deepEqual(pixels(frame(PALETTE_EMBER, new Array(STYLE_FIELDS - 1).fill(0)))(1500, 800), [0x0f, 0x11, 0x1d],
     "a style of the wrong size is an invalid file: the original colors stay");
 
   const MAGENTA = 0xffff00ff, LIME = 0xff00ff00;
@@ -1205,14 +1205,14 @@ test("Custom cannot hide error alerts or detail text behind matching palette col
   const homeDir = mkdtempSync(join(TMP, "custom-error-home-"));
   run(r, "", join(homeDir, "f-%02d.ppm"));
   const home = lastFrame(homeDir, "f-");
-  assert.ok(count(home, 300, 350, 1600, 1000, [0x0c, 0x14, 0x16]) > 1000, "error row uses a protected dark surface");
+  assert.ok(count(home, 300, 350, 1600, 1000, [0x10, 0x12, 0x1e]) > 1000, "error row uses a protected dark surface");
   assert.ok(count(home, 300, 350, 1600, 1000, [0xff, 0x6b, 0x6b]) > 0, "error badge ink stays visible");
 
   const logsDir = mkdtempSync(join(TMP, "custom-error-detail-"));
   run(r, `${LOGS},DOWN,OK`, join(logsDir, "f-%02d.ppm"));
   const detail = lastFrame(logsDir, "f-");
-  assert.ok(count(detail, 350, 180, 1570, 920, [0x0c, 0x14, 0x16]) > 10000, "diagnostic modal uses a protected dark surface");
-  assert.ok(count(detail, 350, 180, 1570, 920, [0xe8, 0xf1, 0xf1]) > 20, "diagnostic body uses protected readable text");
+  assert.ok(count(detail, 350, 180, 1570, 920, [0x10, 0x12, 0x1e]) > 10000, "diagnostic modal uses a protected dark surface");
+  assert.ok(count(detail, 350, 180, 1570, 920, [0xee, 0xee, 0xf4]) > 20, "diagnostic body uses protected readable text");
 });
 
 test("Logs: warnings and errors by default, each level in its own colour", () => {

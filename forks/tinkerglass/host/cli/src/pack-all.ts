@@ -14,7 +14,7 @@ import { build } from "./build.ts";
 import { act, dev, int, ROOT } from "./registry.ts";
 
 interface Part { dir: string; id: string; make?: string; tryWithout?: string | string[] }
-interface RawPart { dir: string; make?: string; try_without?: string | string[] }
+interface RawPart { dir: string; make?: string; try_without?: string | string[]; only_with?: string }
 interface Parts { name: string; version: string; services: Part & { env: Record<string, string> }; parts: Part[] }
 type Log = (s: string) => void;
 
@@ -24,8 +24,8 @@ const oneLine = (file: string, form: RegExp): string => {
   return text;
 };
 
-/** What parts.json, NAME and VERSION say. `home`: the project's root. */
-export function readParts(home: string): Parts {
+/** What parts.json, NAME and VERSION say. `home`: the project's root. A part with `only_with` is left out unless `env` has that. */
+export function readParts(home: string, env: NodeJS.ProcessEnv = process.env): Parts {
   const at = join(home, "os/package"), raw = JSON.parse(readFileSync(join(at, "parts.json"), "utf8")) as {
     services: { dir: string; env?: Record<string, string> }; parts: RawPart[];
   };
@@ -34,7 +34,7 @@ export function readParts(home: string): Parts {
     if (!existsSync(file)) throw new Error(`parts.json: ${p.dir} has no mod.json`);
     return { dir, id: (JSON.parse(readFileSync(file, "utf8")) as { id: string }).id, ...(p.make ? { make: p.make } : {}), ...(p.try_without ? { tryWithout: p.try_without } : {}) };
   };
-  const services = part(raw.services), parts = raw.parts.map(part);
+  const services = part(raw.services), parts = raw.parts.filter((p) => !p.only_with || env[p.only_with] === "1").map(part);
   const ids = [services, ...parts].map((p) => p.id), twice = ids.find((id, i) => ids.indexOf(id) !== i);
   if (twice) throw new Error(`parts.json: ${twice} is there twice`);
   return {

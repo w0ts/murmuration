@@ -81,10 +81,11 @@ static inline badge_show badge_show_of(const char *v) {
     return !v ? BADGE_SHOW_ALL : !strcmp(v, "off") ? BADGE_SHOW_OFF : !strcmp(v, "active") ? BADGE_SHOW_ACTIVE : BADGE_SHOW_ALL;
 }
 
-static const uint32_t badge_fill[] = { 0xa0161c1eu, 0xff3ec46du, 0xffffb020u, 0xffe5484du, 0xff3b8cf6u };
-#define BADGE_INK 0xff0a1012u
-#define BADGE_MUTED 0xff8a979au
-#define BADGE_EDGE 0xff4c585bu
+static const uint32_t badge_fill[] = { 0xa0191b23u, 0xff8f9cf0u, 0xffffb020u, 0xffe5484du, 0xff333c85u };   /* on; warning; fault; waiting: dark, not to be taken for on */
+#define BADGE_INK 0xff0d0e18u
+#define BADGE_LIGHT 0xffeeeef4u   /* the ink on the dark one */
+#define BADGE_MUTED 0xff9294a1u
+#define BADGE_EDGE 0xff545564u
 
 #define BADGE_GAP 8
 #define BADGE_PAD 10
@@ -205,7 +206,7 @@ static inline void badge_render(uint32_t *out, int w, int h, badge_show show, co
         if (x[i] < 0) continue;
         const badge_pill *p = &s->p[i];
         int sw = badge_slot_w(p);
-        uint32_t ink = p->tone == TG_TONE_GREY ? BADGE_MUTED : BADGE_INK;
+        uint32_t ink = p->tone == TG_TONE_GREY ? BADGE_MUTED : p->tone == TG_TONE_BLUE ? BADGE_LIGHT : BADGE_INK;
         badge_pill_fill(out, w, h, x[i], 0, x[i] + sw, h, 10, badge_fill[p->tone]);
         if (p->tone == TG_TONE_GREY) badge_pill_edge(out, w, h, x[i], 0, x[i] + sw, h, 10, 2, BADGE_EDGE);
         int gx = x[i] + BADGE_PAD, gy = (h - 28) / 2;

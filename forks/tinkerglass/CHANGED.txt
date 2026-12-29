@@ -12,6 +12,7 @@ or that of the file where it names another one.
   new      device/core/display/air.h
   new      device/core/display/alone.h
   new      device/core/display/atstart.h
+  changed  device/core/display/badge.h
   new      device/core/display/cameras.h
   changed  device/core/display/cull.h
   changed  device/core/display/display.c
@@ -28,6 +29,7 @@ or that of the file where it names another one.
   new      device/core/display/test/alone_driver.c
   new      device/core/display/test/atstart.test.ts
   new      device/core/display/test/atstart_driver.c
+  changed  device/core/display/test/badge.test.ts
   new      device/core/display/test/cameras.test.ts
   new      device/core/display/test/cameras_driver.c
   changed  device/core/display/test/cull_driver.c
@@ -74,6 +76,7 @@ or that of the file where it names another one.
   changed  device/core/settings/test/settings.test.ts
   changed  device/core/settings/test/uidrive.test.ts
   new      device/lib/ui/canvas.h
+  changed  device/lib/ui/draw.c
   changed  device/lib/ui/test/canvas.test.ts
   new      device/lib/ui/test/lines_driver.c
   changed  device/lib/ui/test/pane.test.ts
