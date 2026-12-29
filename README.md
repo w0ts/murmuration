@@ -5,7 +5,7 @@ One screen starts DJI's own link, Analog, and fpvOS; network, web page, recordin
 
 **Experimental, not for flying.** Most of it was tested on a computer only. It takes the radio from DJI's software; fpvOS transmits on
 5.8 GHz. Use it on the bench, propellers off, at your own risk. No warranty (LICENSE, sections 15 and 16).
-Known fault: with the front camera behind Home, the goggles can crash and restart (seen twice on 2026-12-29, each time after more than an hour). A mend is being tested.
+Mended on 2026-12-29: with the front camera behind Home, the goggles could crash and restart (seen twice, each time after more than an hour).
 
 **Page:** https://w0ts.github.io/murmuration/
 **Demo in the browser:** https://w0ts.github.io/murmuration/demo/ (everything in it is made up).
