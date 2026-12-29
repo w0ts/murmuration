@@ -1,6 +1,6 @@
 # Murmuration
 
-A home screen and services for the DJI Goggles 3 (`zv902`, firmware `01.00.1600`), built on [tinkerglass](https://github.com/tinkerglass-org/tinkerglass).
+A new OS for the DJI Goggles 3 (`zv902`, firmware `01.00.1600`), based on [tinkerglass](https://github.com/tinkerglass-org/tinkerglass). DJI's own system stays underneath.
 One screen starts DJI's own link, Analog, and fpvOS; network, web page, recordings and settings are in the same place.
 
 **Experimental, not for flying.** Most of it was tested on a computer only. It takes the radio from DJI's software; fpvOS transmits on
