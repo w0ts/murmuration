@@ -1,0 +1,6 @@
+{
+  "site": {"name": "Murmuration", "prefix": "murmuration", "repo": "https://github.com/w0ts/murmuration"},
+  "build": [
+    {"copy": "site/", "why": "the page and the demo (site/demo/index.html, one file); the w0ts header goes into <!--w0ts:header-->"}
+  ]
+}

@@ -1,0 +1,9 @@
+What a plugin of the core is made of: a library in Rust.
+Copyright (c) 2026 w0ts
+
+Licensed under the GNU Affero General Public License v3.0 or later. See ../LICENSE.
+
+The crates it is built with keep their own licences.
+
+Not affiliated with, authorized, or endorsed by DJI. DJI, Goggles 3, and related
+product names are trademarks of SZ DJI Technology Co., Ltd.

@@ -1,0 +1,1 @@
+This fpvOS can look for the paired air unit (service/fpvos_probe.c). The home screen offers that only when this file is there.

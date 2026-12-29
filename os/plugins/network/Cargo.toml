@@ -1,0 +1,17 @@
+[package]
+name = "plugin-network"
+description = "The goggles' hotspot, or a Wi-Fi network they join"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tg-receivers.workspace = true
+tg-nearby.workspace = true
+tg-plugin.workspace = true
+tg-sys.workspace = true
+# runs and ends the system's network programs, and tells the time since power-on, without unsafe code
+rustix = { workspace = true, features = ["fs", "process", "termios", "time"] }
+
+[lints]
+workspace = true

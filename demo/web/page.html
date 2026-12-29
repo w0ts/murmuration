@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex"><title>Murmuration, DJI G3 demo</title>
+<style>
+@font-face{font-family:Letters;src:url(@regular@) format("woff2")}
+@font-face{font-family:Letters;font-weight:700;src:url(@bold@) format("woff2")}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:#060b0c;color:#e8f1f0;font:17px Letters,sans-serif}
+header{display:flex;align-items:center;gap:8px;padding:calc(8px + env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) 8px max(14px,env(safe-area-inset-left))}
+header button{white-space:nowrap}header p{flex:1;display:flex;align-items:baseline;gap:8px;margin:0 4px;white-space:nowrap}#demo{color:#8fa9a8;font-size:15px}#about b{display:none}
+button{font:inherit;color:inherit;background:#132125;border:1px solid #29444a;border-radius:9px;padding:7px 14px;cursor:pointer}
+button[aria-pressed=true]{background:#1d3438;border-color:#5fb8b0}
+button:focus-visible{outline:2px solid #5fb8b0;outline-offset:2px}
+main{position:relative;flex:1;min-width:0;min-height:0;padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);background:#000}
+#page{display:block;width:100%;height:100%;border:0}
+#say{position:absolute;inset:0;display:grid;place-items:center;margin:0;color:#8fa9a8;background:#060b0c}
+dialog{max-width:min(760px,92vw);max-height:84vh;overflow:auto;background:#0a1113;color:inherit;border:1px solid #29444a;border-radius:12px}
+dialog a{color:#5fb8b0}
+dialog::backdrop{background:#000a}
+pre{white-space:pre-wrap;font:13px/1.45 ui-monospace,monospace;color:#b9cccb}
+/* a phone across: the bar goes beside the picture, where there is room */
+@media(max-height:460px){header{padding-block:4px}}
+@media(max-height:460px) and (min-aspect-ratio:1/1){.wearer{flex-direction:row}
+.wearer header{flex-direction:column;align-items:stretch;padding:8px 6px 8px max(6px,env(safe-area-inset-left))}
+.wearer header button{font-size:13px;padding:7px 6px}.wearer header p{flex-direction:column;align-items:center;gap:2px;margin:0;font-size:14px}.wearer #demo{font-size:13px}
+.wearer main{padding-left:0}}
+/* a phone upright: both words in full */
+@media(max-width:520px){header{gap:6px}header button{padding:7px 11px}.long,#about span{display:none}#about b{display:inline;font-weight:400;padding:0 4px}}
+</style></head><body class="wearer">
+<header><button id="to-goggles" aria-pressed="true">Goggles</button><button id="to-web" aria-pressed="false" aria-label="Web page">Web<span class="long"> page</span></button><p><span id="name">Murmuration</span><span id="demo">Demo</span></p><button id="about" aria-label="Licences" title="Licences"><span>Licences</span><b>i</b></button></header>
+<main><iframe id="page" title="Goggles" allow="fullscreen"></iframe><p id="say">Loading</p></main>
+<dialog id="licences"><form method="dialog"><button>Close</button></form><p>Source: <a href="https://github.com/w0ts/murmuration" target="_blank" rel="noopener">github.com/w0ts/murmuration</a></p><pre>@licences@</pre></dialog>
+<script>@programs@</script>
+</body></html>

@@ -1,0 +1,354 @@
+{
+  "schema": 3,
+  "sdk": "^1.5.0",
+  "id": "analog",
+  "name": "Analog FPV",
+  "version": "0.9.0",
+  "summary": "Analog 5.8 GHz video, received by the goggles' own radio.",
+  "description": "Analog video via the goggles' own O4 radio, no receiver module. Combines all four antennas (maximum-ratio combining) for a steadier picture on weak links. Band search lists active channels. Adds ANALOG to the Select Aircraft menu. Stable on Goggles 3 (firmware 01.00.1600), new on Goggles N3 (01.00.0900).",
+  "authors": [
+    {
+      "name": "MacieGx",
+      "github": "https://github.com/MacieGx"
+    },
+    {
+      "name": "yi5",
+      "github": "https://github.com/0x796935"
+    },
+    {
+      "name": "LAP87",
+      "github": "https://github.com/LAP87"
+    },
+    {
+      "name": "contributors",
+      "website": "https://github.com/tinkerglass-org/tinkerglass-mod-analog/blob/main/README.md#credits"
+    }
+  ],
+  "license": "AGPL-3.0-or-later",
+  "links": {
+    "source": "https://github.com/tinkerglass-org/tinkerglass-mod-analog",
+    "issues": "https://github.com/tinkerglass-org/tinkerglass-mod-analog/issues"
+  },
+  "platforms": {
+    "zv902": "1.0.1600",
+    "zv300": "1.0.900"
+  },
+  "default": false,
+  "maturity": "stable",
+  "capabilities": [
+    "restarts the goggles' O4 radio with a small receive program in its RAM while analog is on, and with DJI's firmware afterwards",
+    "switches off the goggles' 2.4 GHz link to DJI's remotes while analog is on (Goggles 3)",
+    "adds an ANALOG row to the stock Select Aircraft menu",
+    "records what the goggles show with their own recorder while analog is on, also when another mod asks for it or, if set, by itself",
+    "sets DJI's recorder to the camera's frame rate for each analog recording and gives it back after, and rewrites the frame times of its own analog recordings on the SD card in place",
+    "changes one instruction in the memory of DJI's media service during an analog recording, so that it records every field (60 or 50 a second), and puts it back after",
+    "hides the O4 link, what the OSD shows of an aircraft and the connection messages while analog is on",
+    "moves the panel's pixel clock by up to 250 millionths (Goggles N3: 0.13 %) through /dev/mem while an analog picture is shown, so that the panel follows the camera, and puts it back after",
+    "keeps the goggles awake while analog is on",
+    "with Power save or Power off after set, parks the radio when unused, and switches the goggles off after a 60 s warning",
+    "answers DJI's repeated question for the last O4 background clip from memory while analog is on, which saves CPU",
+    "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
+    "adds an Analog FPV page to the tinkerglass console's Mods, the channel list first, and a row on its Home",
+    "takes the joystick pushed up over the analog picture for a quick bar of band, channel, frequency and signal, and of the picture's brightness, contrast and colour, kept for four cameras in the mod's data (picture.conf)",
+    "shows a reception HUD of antennas, signal bars and channel over the analog picture, through core.display's overlay card"
+  ],
+  "assets": [
+    "assets/icon.rgba",
+    "assets/tile.rgba"
+  ],
+  "build": {
+    "preload": {
+      "src": [
+        "aircraft_switch.c",
+        "capture.c",
+        "clip_poll.c",
+        "entry.c",
+        "idle.c",
+        "movtime.c",
+        "playback.c",
+        "power_off.c",
+        "power_watch.c",
+        "record.c",
+        "see_through.c",
+        "stock_ui.c"
+      ],
+      "libs": [
+        "m"
+      ]
+    },
+    "bins": {
+      "channels": {
+        "src": [
+          "channels.c"
+        ],
+        "use": [
+          "ui"
+        ]
+      },
+      "quickbar": {
+        "src": [
+          "quickbar.c",
+          "adjust.c"
+        ],
+        "use": [
+          "ui"
+        ]
+      },
+      "analog_view": {
+        "src": [
+          "view/*.c",
+          "capture.c"
+        ],
+        "libs": [
+          "dl",
+          "m"
+        ],
+        "cflags": [
+          "-O3",
+          "-mtune=cortex-a55",
+          "-DCVBS_OUT_YUV"
+        ]
+      }
+    },
+    "images": {
+      "radio_hook.bin": {
+        "src": "hook/hook.c",
+        "ld": "hook/hook.ld",
+        "max": 24576
+      },
+      "cp_hook.bin": {
+        "src": "hook/cp_hook.c",
+        "ld": "hook/cp_hook.ld",
+        "cflags": ["-Wframe-larger-than=160"],
+        "max": 6912
+      }
+    }
+  },
+  "config": {
+    "auto_rec": {
+      "type": "bool",
+      "label": "Auto-record",
+      "default": false,
+      "live": true,
+      "help": "Stops 5 s after video loss"
+    },
+    "bandwidth": {
+      "type": "enum",
+      "label": "Bandwidth",
+      "default": "20 MHz",
+      "options": [
+        "10 MHz",
+        "20 MHz"
+      ],
+      "live": true,
+      "help": "20 MHz: less noise. Dropout on change"
+    },
+    "antennas": {
+      "type": "enum",
+      "label": "Antennas",
+      "default": "All four",
+      "options": [
+        "Best one",
+        "Two combined",
+        "All four"
+      ],
+      "live": true,
+      "help": "Short video dropout on change"
+    },
+    "picture_shape": {
+      "type": "enum",
+      "label": "Aspect ratio",
+      "default": "4:3",
+      "options": [
+        "4:3",
+        "16:9",
+        "Native 2x",
+        "Small"
+      ],
+      "live": true,
+      "help": "Native 2x: sharp OSD. Dropout on change"
+    },
+    "hud_side": {
+      "type": "enum",
+      "label": "Reception HUD",
+      "default": "Center",
+      "options": [
+        "Center",
+        "Right",
+        "Left",
+        "Off"
+      ],
+      "live": true,
+      "help": "Antennas, channel, signal, goggles battery"
+    },
+    "hud_vpos": {
+      "type": "enum",
+      "label": "HUD position",
+      "default": "Top",
+      "options": [
+        "Top",
+        "Middle",
+        "Bottom"
+      ],
+      "live": true
+    },
+    "hud_size": {
+      "type": "enum",
+      "label": "HUD size",
+      "default": "Medium",
+      "options": [
+        "Small",
+        "Medium",
+        "Large",
+        "Extra large"
+      ],
+      "live": true
+    },
+    "click_filter": {
+      "type": "enum",
+      "label": "Click filter",
+      "default": "Phase impulses",
+      "options": [
+        "Off",
+        "Single samples",
+        "Phase impulses"
+      ],
+      "live": true,
+      "help": "Fewer white and black dots"
+    },
+    "channel_filter": {
+      "type": "bool",
+      "label": "Channel filter",
+      "default": true,
+      "live": true,
+      "help": "Less noise, slightly softer. Four antennas only"
+    },
+    "weak_recovery": {
+      "type": "bool",
+      "label": "Weak signal recovery",
+      "default": false,
+      "live": true,
+      "help": "Cleaner at range limit. Four antennas, 20 MHz"
+    },
+    "steady_black": {
+      "type": "bool",
+      "label": "Black level lock",
+      "default": true,
+      "live": true,
+      "help": "Less line streaking on weak signal"
+    },
+    "weak_picture": {
+      "type": "bool",
+      "label": "Weak signal filter",
+      "default": true,
+      "live": true,
+      "help": "Less noise, softer detail"
+    },
+    "sync_flywheel": {
+      "type": "bool",
+      "label": "Sync stabilisation",
+      "default": true,
+      "live": true,
+      "help": "Less tearing and rolling on weak signal"
+    },
+    "hold_lost_lines": {
+      "type": "bool",
+      "label": "Line dropout fill",
+      "default": true,
+      "live": true,
+      "help": "Fills lost lines from previous frame"
+    },
+    "temporal_filter": {
+      "type": "bool",
+      "label": "Noise reduction",
+      "default": true,
+      "live": true,
+      "help": "Averages static areas between frames"
+    },
+    "search_on_open": {
+      "type": "bool",
+      "label": "Search on open",
+      "default": false,
+      "live": true,
+      "help": "Channel list: automatic scan after 10 min"
+    },
+    "cp_offload": {
+      "type": "bool",
+      "label": "CP offload",
+      "default": true,
+      "live": true,
+      "help": "Antenna combining on radio processor. Short dropout"
+    },
+    "power_save": {
+      "type": "enum",
+      "label": "Power save",
+      "default": "Off",
+      "options": [
+        "Off",
+        "1 min",
+        "5 min",
+        "10 min"
+      ],
+      "live": true,
+      "help": "Idle radio shutdown. Goggles 3 only"
+    },
+    "power_off": {
+      "type": "enum",
+      "label": "Power off after",
+      "default": "Off",
+      "options": [
+        "Off",
+        "5 min",
+        "10 min",
+        "15 min",
+        "30 min"
+      ],
+      "live": true,
+      "help": "Switch-off when idle. Warning 60 s before"
+    },
+    "power_volume": {
+      "type": "int",
+      "label": "Warning volume",
+      "default": 50,
+      "min": 0,
+      "max": 200,
+      "step": 10,
+      "unit": "%",
+      "live": true,
+      "help": "Power-off warning. 0: power-off disabled"
+    }
+  },
+  "menu": [
+    {
+      "label": "Analog FPV",
+      "subtitle": "Tune the analog radio, search the band",
+      "run": "channels",
+      "page_label": "Band and channel",
+      "priority": 200,
+      "icon": "assets/icon.rgba"
+    },
+    {
+      "label": "Analog quick bar",
+      "subtitle": "Band and channel at the foot of the picture",
+      "run": "quickbar",
+      "kind": "hidden"
+    }
+  ],
+  "home": {
+    "order": 25,
+    "glyph": "picture",
+    "idle": "Off",
+    "hint": "In Select Aircraft, pick ANALOG",
+    "card": true,
+    "footer": "Analog",
+    "pills": [
+      "picture"
+    ],
+    "logs": [
+      {
+        "label": "Analog",
+        "file": "service.log"
+      }
+    ]
+  }
+}

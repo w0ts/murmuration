@@ -1,0 +1,8 @@
+This plugin contains no third-party assets. It is built with these Rust crates:
+
+rustix, linux-raw-sys, errno   Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+bitflags, libc                 MIT OR Apache-2.0
+serde, serde_json, itoa        MIT OR Apache-2.0
+memchr                         Unlicense OR MIT
+
+It runs these programs of the goggles, and contains none of them: hostapd, wpa_supplicant, dnsmasq, busybox, ip, insmod.

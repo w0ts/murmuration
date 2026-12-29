@@ -1,0 +1,49 @@
+[package]
+name = "plugin-firewall"
+description = "Shows what the goggles' programs call on the internet, and blocks it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The plugin with other places, for its tests
+[[bin]]
+name = "firewall-apart"
+path = "tests/bench/apart.rs"
+test = false
+
+# Needs a Linux with firewall rights and a second machine: tests/kernel.sh runs it in containers
+# The same for a kernel that cannot hold packets, as the goggles' is
+[[test]]
+name = "gate"
+path = "tests/gate.rs"
+test = false
+harness = false
+
+[[test]]
+name = "ports"
+path = "tests/ports.rs"
+test = false
+harness = false
+
+[[test]]
+name = "kernel"
+path = "tests/kernel.rs"
+test = false
+harness = false
+
+[dependencies]
+tg-receivers.workspace = true
+tg-plugin.workspace = true
+tg-sys.workspace = true
+# the kernel's queue of packets, without unsafe code
+rustix = { workspace = true, features = ["net", "process"] }
+
+# frames of one network device: their direction, and the device's address
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["net", "socket"] }
+
+[dev-dependencies]
+tg-core.workspace = true
+
+[lints]
+workspace = true

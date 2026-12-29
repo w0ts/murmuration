@@ -1,0 +1,13 @@
+# made by building
+target/
+out/
+node_modules/
+.svelte-kit/
+__pycache__/
+.DS_Store
+/demo/tree/
+/demo/cache/
+/demo/sysroot/
+/demo/fetched/
+/demo/shots/
+/demo/stills/

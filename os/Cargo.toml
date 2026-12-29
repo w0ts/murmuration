@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = ["plugin", "core", "sys", "plugins/airdrop", "plugins/network", "plugins/screencast", "plugins/firewall", "plugins/screen", "plugins/panel", "plugins/airplay", "plugins/pcdisplay", "plugins/air", "plugins/nearby", "plugins/smbshare", "plugins/receivers", "plugins/betaflight", "plugins/backpack", "plugins/pack", "mirror"]
+# all but the Mac's program
+default-members = ["plugin", "core", "sys", "plugins/airdrop", "plugins/network", "plugins/screencast", "plugins/firewall", "plugins/screen", "plugins/panel", "plugins/airplay", "plugins/pcdisplay", "plugins/air", "plugins/nearby", "plugins/smbshare", "plugins/receivers", "plugins/betaflight", "plugins/backpack", "plugins/pack"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rustix = { version = "1", default-features = false, features = ["std"] }
+tg-plugin = { path = "plugin" }
+tg-core = { path = "core" }
+tg-sys = { path = "sys" }
+tg-screen = { path = "plugins/screen" }
+tg-panel = { path = "plugins/panel" }
+plugin-airdrop = { path = "plugins/airdrop" }
+plugin-airplay = { path = "plugins/airplay" }
+plugin-pcdisplay = { path = "plugins/pcdisplay" }
+plugin-network = { path = "plugins/network" }
+plugin-screencast = { path = "plugins/screencast" }
+tg-air = { path = "plugins/air" }
+tg-nearby = { path = "plugins/nearby" }
+tg-receivers = { path = "plugins/receivers" }
+plugin-backpack = { path = "plugins/backpack" }
+plugin-betaflight = { path = "plugins/betaflight" }
+plugin-firewall = { path = "plugins/firewall" }
+plugin-smbshare = { path = "plugins/smbshare" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+# it works on millions of points for each picture
+[profile.release.package.tg-panel]
+opt-level = 3

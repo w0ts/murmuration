@@ -1,0 +1,16 @@
+tinkerglass-mod-realview-wide — wider Real View mod for tinkerglass
+Copyright (c) 2026 Zuim
+
+Based on version 0.7.0, https://github.com/tinkerglass-org/tinkerglass-mod-realview-wide
+Changed by w0ts on 2026-12-28: it waits while an aircraft is linked or may be flying, a receiver
+runs or the camera view is open (gate.h, main.c, rvw.c), says so in a status file, and the setting
+for the small picture is gone; the crop is only there while the view is open, and is taken off
+after a crash (display.c, plane.c, main.c). gate.h, plane.h, plane.c and radio_want.h: Copyright (c) 2026 w0ts, same licence.
+
+It runs on tinkerglass, which is based on toolya — https://toolya.dev; their notices are in
+tinkerglass's own NOTICE.
+
+Licensed under the GNU Affero General Public License v3.0 or later. See LICENSE.
+
+Not affiliated with, authorized, or endorsed by DJI. DJI, Goggles 3, and related
+product names are trademarks of SZ DJI Technology Co., Ltd.

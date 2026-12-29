@@ -1,0 +1,191 @@
+aircraft_list	show_152	bool
+aircraft_list	show_159	bool
+aircraft_list	show_182	bool
+aircraft_list	show_158	bool
+aircraft_list	show_289	bool
+aircraft_list	show_124	bool
+aircraft_list	show_140	bool
+aircraft_list	show_141	bool
+aircraft_list	show_120	bool
+aircraft_list	show_126	bool
+home	dji_receiver	bool
+home	dji_strip	bool
+home	dji_settings	bool
+home	dji_camera	bool
+home	dji_link	bool
+home	up_down	enum	Normal
+home	up_down	enum	Swapped in menus
+home	up_down	enum	Swapped over the picture
+home	up_down	enum	Swapped everywhere
+home	sound	enum	Original
+home	sound	enum	Soft click
+home	sound	enum	Chime
+home	sound	enum	Bubble
+home	sound	enum	Wood
+home	sound	enum	Tick
+home	sound	enum	Off
+home	volume	int
+home	all	bool
+home	start_sound	enum	Off
+home	start_sound	enum	Two notes
+home	start_sound	enum	Rise
+home	start_sound	enum	Knock
+home	record_beep	bool
+home	see_through	bool
+home	background	enum	Aurora
+home	background	enum	Stars
+home	background	enum	My picture
+home	bf_font	enum	dji
+home	bf_font	enum	betaflight
+home	bf_font	enum	clarity
+home	bf_font	enum	default
+home	bf_font	enum	bold
+home	bf_font	enum	digital
+home	bf_font	enum	large
+home	bf_font	enum	vision
+home	bf_font	enum	inav
+home	bf_font	enum	atkinson
+home	bf_font	enum	uploaded
+home	inav_font	enum	dji
+home	inav_font	enum	inav
+home	inav_font	enum	uploaded
+home	goggles_font	enum	dji
+home	goggles_font	enum	inav
+home	goggles_font	enum	atkinson
+home	goggles_font	enum	uploaded
+realview_wide	mode	enum	stock
+realview_wide	mode	enum	wide
+analog	bandwidth	enum	10 MHz
+analog	bandwidth	enum	20 MHz
+analog	antennas	enum	Best one
+analog	antennas	enum	Two combined
+analog	antennas	enum	All four
+analog	picture_shape	enum	4:3
+analog	picture_shape	enum	16:9
+analog	picture_shape	enum	Native 2x
+analog	picture_shape	enum	Small
+analog	hud_side	enum	Center
+analog	hud_side	enum	Right
+analog	hud_side	enum	Left
+analog	hud_side	enum	Off
+analog	hud_vpos	enum	Top
+analog	hud_vpos	enum	Middle
+analog	hud_vpos	enum	Bottom
+analog	hud_size	enum	Small
+analog	hud_size	enum	Medium
+analog	hud_size	enum	Large
+analog	hud_size	enum	Extra large
+analog	click_filter	enum	Off
+analog	click_filter	enum	Single samples
+analog	click_filter	enum	Phase impulses
+analog	channel_filter	bool
+analog	weak_recovery	bool
+analog	steady_black	bool
+analog	weak_picture	bool
+analog	sync_flywheel	bool
+analog	hold_lost_lines	bool
+analog	temporal_filter	bool
+analog	search_on_open	bool
+analog	cp_offload	bool
+fpvos	max_bandwidth	enum	5 MHz
+fpvos	max_bandwidth	enum	10 MHz
+fpvos	max_bandwidth	enum	20 MHz
+fpvos	max_bandwidth	enum	40 MHz
+fpvos	air_power	enum	25 mW
+fpvos	air_power	enum	Up to 100 mW
+fpvos	air_power	enum	Up to 200 mW
+fpvos	air_power	enum	Up to 500 mW
+fpvos	low_power	bool
+open_ofdm	ui_mode	enum	Simple
+open_ofdm	ui_mode	enum	Advanced
+open_ofdm	ui_mode	enum	Full list
+open_ofdm	engine	enum	DSP (recommended)
+open_ofdm	engine	enum	DSP 16-bit (test)
+open_ofdm	engine	enum	DSP race
+open_ofdm	engine	enum	DSP ultra
+open_ofdm	engine	enum	E3T
+open_ofdm	rx	enum	Flown
+open_ofdm	rx	enum	v3
+open_ofdm	rx	enum	v4
+open_ofdm	dc_frame	bool
+open_ofdm	diversity	enum	Quad (4 antennas)
+open_ofdm	diversity	enum	Single (strongest)
+open_ofdm	side_ant	enum	Fold-out
+open_ofdm	side_ant	enum	Forehead
+open_ofdm	side_ant	enum	Left forehead
+open_ofdm	side_ant	enum	Right forehead
+open_ofdm	broken	enum	Show
+open_ofdm	broken	enum	Soften
+open_ofdm	broken	enum	Hide
+open_ofdm	broken	enum	Hide rows
+open_ofdm	broken	enum	Hide (cells)
+open_ofdm	broken	enum	Sparkles only
+open_ofdm	recording	enum	DJI (30 fps)
+open_ofdm	recording	enum	Lossless (60 fps)
+open_ofdm	recording	enum	Off
+open_ofdm	rec_start	enum	Switch or button
+open_ofdm	rec_start	enum	Automatic
+open_ofdm	at_start	bool
+open_ofdm	osd	bool
+open_ofdm	hud_side	enum	Center
+open_ofdm	hud_side	enum	Right
+open_ofdm	hud_side	enum	Left
+open_ofdm	hud_side	enum	Off
+open_ofdm	hold	enum	Search page at once
+open_ofdm	hold	enum	Last picture 5 s
+open_ofdm	hold	enum	Last picture 8 s
+open_ofdm	hold	enum	Last picture 15 s
+open_ofdm	hold	enum	Last picture 30 s
+open_ofdm	hold	enum	Last picture always
+open_ofdm	band	enum	Auto
+open_ofdm	band	enum	Wide (27 MS/s / 720p60)
+open_ofdm	band	enum	Narrow (20.48 MS/s / 540p60)
+open_ofdm	video_mode	enum	Auto
+open_ofdm	video_mode	enum	720p60
+open_ofdm	video_mode	enum	1080p30
+open_ofdm	video_mode	enum	540p90
+open_ofdm	aspect	enum	16:9 Fullscreen
+open_ofdm	aspect	enum	Native (1:1)
+open_ofdm	aspect	enum	Camera aspect ratio
+open_ofdm	look	enum	Natural
+open_ofdm	look	enum	Vivid
+open_ofdm	look	enum	Night
+open_ofdm	look	enum	Sun
+open_ofdm	look	enum	Custom
+open_ofdm	early	bool
+open_ofdm	match	bool
+open_ofdm	panel_follow	bool
+open_ofdm	manual_sync	bool
+open_ofdm	sync_offset	bool
+open_ofdm	match_first	bool
+open_ofdm	rec_all	bool
+open_ofdm	rec_times	bool
+open_ofdm	osd_font	enum	Letters only
+open_ofdm	osd_font	enum	With symbols
+open_ofdm	osd_font	enum	Betaflight font
+open_ofdm	osd_font	enum	Bold
+open_ofdm	osd_font	enum	Extra large
+open_ofdm	osd_font	enum	Clarity
+open_ofdm	osd_font	enum	Digital
+open_ofdm	osd_font	enum	Impact
+open_ofdm	osd_font	enum	Italic
+open_ofdm	osd_font	enum	Font from SD card
+open_ofdm	warnings	enum	Off
+open_ofdm	warnings	enum	Signal and battery
+open_ofdm	warnings	enum	Recording too
+open_ofdm	iq_live	bool
+open_ofdm	race_log	bool
+open_ofdm	scan_open	bool
+open_ofdm	hud_vpos	enum	Top
+open_ofdm	hud_vpos	enum	Middle
+open_ofdm	hud_vpos	enum	Bottom
+open_ofdm	hud_size	enum	Small
+open_ofdm	hud_size	enum	Medium
+open_ofdm	hud_size	enum	Large
+open_ofdm	hud_size	enum	Extra large
+core.display	status_icons	enum	all
+core.display	status_icons	enum	active
+core.display	status_icons	enum	off
+core.display	double_tap	bool
+core.display	console_key	bool
+core.display	dji_panels	bool

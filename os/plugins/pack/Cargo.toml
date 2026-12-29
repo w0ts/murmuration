@@ -1,0 +1,91 @@
+[package]
+name = "tg-plugins"
+description = "Our plugins in one file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "tinkerglass_plugins"
+path = "src/main.rs"
+test = false
+
+# The same plugins with other places, for the tests
+[[bin]]
+name = "test-pack"
+path = "testpack/main.rs"
+test = false
+
+[[test]]
+name = "airplay"
+required-features = ["airplay"]
+
+[[test]]
+name = "airplaytv"
+required-features = ["airplaytv"]
+
+[[test]]
+name = "backpack"
+required-features = ["backpack"]
+
+[[test]]
+name = "betaflight"
+required-features = ["betaflight"]
+
+[[test]]
+name = "pcdisplay"
+required-features = ["pcdisplay"]
+
+[[test]]
+name = "smbshare"
+required-features = ["smbshare"]
+
+[[test]]
+name = "kept"
+required-features = ["airplay", "airplaytv", "backpack", "betaflight", "firewall", "pcdisplay", "smbshare"]
+
+# Everything that is off leaves nothing: tests/off.sh runs it as root in containers
+[[test]]
+name = "off"
+path = "tests/off.rs"
+test = false
+harness = false
+required-features = ["airplay", "airplaytv", "betaflight", "firewall", "pcdisplay", "smbshare"]
+
+[features]
+# not in the package until it was tried with an iPhone
+airplay = ["dep:plugin-airplay"]
+# not in the package until it was tried with a TV
+airplaytv = ["dep:plugin-airplay", "plugin-airplay/tv"]
+# with the part mods/backpack; not in the package until it was tried on the goggles
+backpack = ["dep:plugin-backpack"]
+# not in the package until it was tried with a flight controller
+betaflight = ["dep:plugin-betaflight"]
+# not in the package until it was tried with a Mac, a PC and an iPhone
+smbshare = ["dep:plugin-smbshare"]
+# not in the package until it was tried on the goggles
+firewall = ["dep:plugin-firewall"]
+# not in the package until it was tried on the goggles
+pcdisplay = ["dep:plugin-pcdisplay"]
+
+[dependencies]
+tg-plugin.workspace = true
+# the shapes of the test's made-up video
+tg-sys.workspace = true
+plugin-airdrop.workspace = true
+plugin-airplay = { workspace = true, optional = true }
+plugin-backpack = { workspace = true, optional = true }
+plugin-betaflight = { workspace = true, optional = true }
+plugin-network.workspace = true
+plugin-pcdisplay = { workspace = true, optional = true }
+plugin-screencast.workspace = true
+plugin-smbshare = { workspace = true, optional = true }
+plugin-firewall = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+tg-screen = { workspace = true, features = ["testing"] }
+tg-core.workspace = true
+
+[lints]
+workspace = true

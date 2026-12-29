@@ -1,0 +1,17 @@
+AirPlay for tinkerglass's goggles system: a plugin in Rust.
+Copyright (c) 2026 w0ts. AGPL-3.0-or-later.
+
+Written new. What the protocol looks like was learned from these projects; no code of them is in here:
+
+AirBridge, airmirror, java-airplay, pyatv        MIT
+tvpipe                                           Apache-2.0
+doubletake, Kite, shairplay (Rust)               LGPL-3.0
+UxPlay                                           GPL-3.0
+
+One test (src/video.rs) has fixed values from doubletake's receiver_video_crypto_test.go
+(https://github.com/omarroth/doubletake, LGPL-3.0). They are not in the program.
+
+There is no FairPlay in here, and no key or certificate of Apple.
+
+Not affiliated with, authorized, or endorsed by Apple or DJI. AirPlay, iPhone, iPad and Mac are trademarks of Apple Inc.
+DJI, Goggles 3, and related product names are trademarks of SZ DJI Technology Co., Ltd.

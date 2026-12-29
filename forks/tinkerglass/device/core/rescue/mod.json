@@ -1,0 +1,9 @@
+{
+  "schema": 2,
+  "id": "core.rescue",
+  "name": "Rescue",
+  "version": "1.0.0",
+  "summary": "The menu of rescue mode: shown after starts that failed, or with BACK at power-on.",
+  "license": "AGPL-3.0-or-later",
+  "build": { "bins": { "tinkerglass_rescue": { "src": ["rescue.c"], "use": ["ui"] } } }
+}

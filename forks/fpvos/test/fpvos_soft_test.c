@@ -1,0 +1,319 @@
+/*
+ * fpvos_soft_test.c: the picture softened behind a panel of the home screen (video_out.c with panel_blur.h), while pictures go on
+ * coming. The display, the decoder and the 2D engine are the test's own. No picture may be lost, given twice or shown out of order,
+ * and nothing of ours may happen without a request, with a weak signal, or once the engine fails, lies or hangs.
+ *
+ * cc -O1 -g -std=gnu11 -Iinclude -Iservice -I<tinkerglass>/device/sdk -o t test/fpvos_soft_test.c -lm -ldl -lpthread
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+/* The rules are tested, not this computer's speed */
+static unsigned e_most = 1000000;
+#define PB_DRAW_US e_most
+static int e_late;              /* each picture is late by a little */
+#define SOFT_MOST(us, gap) ((void)(gap), __atomic_load_n(&e_late, __ATOMIC_RELAXED) ? (us) - 1u : (us))
+static int e_rounds;            /* a round may be too long */
+#define SOFT_ROUND(gap) (e_rounds ? (gap) : UINT32_MAX)
+#include "../service/video_out.c"
+#undef NDEBUG
+#include <assert.h>
+
+int panel_out_open(panel_out *p, void *hal, void *disp) { (void)hal; (void)disp; p->guard = -1; return 0; }
+int panel_out_align(panel_out *p, int h, int v, double at, double *refresh) { (void)p; (void)h; (void)v; (void)at; *refresh = 0; return -1; }
+int panel_out_is_ours(const panel_out *p) { (void)p; return 1; }
+void panel_out_again(panel_out *p) { (void)p; }
+int panel_out_restore(panel_out *p) { (void)p; return 0; }
+int panel_out_reset(void *hal, void *disp) { (void)hal; (void)disp; return 0; }
+
+/* ---- memory: its address is the picture's first plane ---- */
+static uint8_t *mem_of(void *fb) { return PTR(fb, FRM_MEM); }
+static int f_alloc(void *ion, void **mem, uint32_t size, uint32_t a, uint32_t b, uint32_t c) { (void)ion; (void)a; (void)b; (void)c; return (*mem = calloc(1, size)) ? 0 : -1; }
+static void frames_free(void *const *f, int n) { for (int i = 0; i < n; i++) if (f[i]) { free(mem_of(f[i])); free(f[i]); } }
+static int f_map(void *mem, void **va) { *va = mem; return 0; }
+
+/* ---- the engine: the nearest pixel ---- */
+static atomic_int e_fail_n;     /* so many draws fail, then no more */
+static atomic_int e_fails, e_lies, e_hangs, e_one_step, e_draws, e_small_us;
+static int scale(void *to, int w, int h, void *from) {
+    const int fw = (int)U32(from, FRM_W), fh = (int)U32(from, FRM_H), fs = (int)U32(from, FRM_STRIDE), ts = (int)U32(to, FRM_STRIDE);
+    atomic_fetch_add(&e_draws, 1);
+    while (atomic_load(&e_hangs)) usleep(1000);
+    if (atomic_load(&e_fail_n) > 0 && atomic_fetch_sub(&e_fail_n, 1) > 0) return -6;
+    if (atomic_load(&e_fails) || (atomic_load(&e_one_step) && w * 4 < fw)) return -5;
+    if (atomic_load(&e_lies) && w == SMALL_W) return 0;
+    if (w == SMALL_W) usleep((useconds_t)atomic_load(&e_small_us));
+    for (int p = 0; p < 2; p++) {
+        const uint8_t *a = mem_of(from) + (p ? fs * fh : 0);
+        uint8_t *b = mem_of(to) + (p ? ts * (int)U32(to, FRM_H) : 0);
+        for (int r = 0; r < h >> p; r++) for (int c = 0; c < w; c++) b[r * ts + c] = a[(r * fh / h) * fs + (p ? c * fw / w / 2 * 2 + (c & 1) : c * fw / w)];
+    }
+    return 0;
+}
+int fpvos_enlarge_open(fpvos_enlarge *e, void *hal, int width) { (void)hal; (void)width; memset(e, 0, sizeof *e); return 0; }
+int fpvos_enlarge_draw(fpvos_enlarge *e, void *to, uint32_t w, uint32_t h, void *from) { (void)e; return scale(to, (int)w, (int)h, from); }
+int fpvos_enlarge_picture(fpvos_enlarge *e, void *to, void *from) { const int r = scale(to, 1920, 1080, from); if (!r) e->n++; return r; }
+
+/* pictures in strips only, and there are none here */
+int fpvos_enlarge_rows(fpvos_enlarge *e, void *to, void *from, int w, int from_y, int rows, int to_y) {
+    (void)e; (void)to; (void)from; (void)w; (void)from_y; (void)rows; (void)to_y;
+    return -1;
+}
+
+/* ---- the display: it holds two (more: as if they waited for their refresh) and gives back the oldest; what it is given is looked at ---- */
+static pthread_mutex_t d_mu = PTHREAD_MUTEX_INITIALIZER;
+#define MOST 5
+static void *d_has[MOST];
+static int d_holds = 2;
+static atomic_uint d_large;
+static uint64_t d_last;
+static atomic_uint d_shown, d_soft, d_order, d_bad;
+static atomic_int d_blends, d_slow;
+static fpvos_video_out v;
+#define DARK  40                /* left half of every picture, and the other */
+#define LIGHT 200
+static int f_push(void *d, int8_t p, void *fb) {
+    const uint8_t *y = mem_of(fb);
+    const int s = (int)U32(fb, FRM_STRIDE), w = (int)U32(fb, FRM_W), h = (int)U32(fb, FRM_H);
+    if (atomic_exchange(&d_slow, 0)) usleep(700000);
+    unsigned is_soft = 0;
+    if (w == 1920) atomic_fetch_add(&d_large, 1);
+    if (w == 1920) {
+        const uint8_t *row = y + h / 2 * s;
+        const int soft = row[950] > DARK + 20 && row[970] < LIGHT - 20;
+        is_soft = (unsigned)soft;
+        /* outside of the panel nothing ever changes: above it, beside it, and at its round corner */
+        if (y[10 * s + 950] != DARK || y[10 * s + 970] != LIGHT || row[20] != DARK || row[1900] != LIGHT || y[36 * s + 36] != DARK) atomic_fetch_add(&d_bad, 1);
+        if (!soft && (row[950] != DARK || row[970] != LIGHT)) atomic_fetch_add(&d_bad, 1);
+    }
+    pthread_mutex_lock(&d_mu);
+    const uint64_t pts = U64(fb, FRM_PTS);
+    if (fb == v.frame[0] || w == 1920) { if (pts && pts < d_last) atomic_fetch_add(&d_order, 1); if (pts) d_last = pts; }
+    void *const old = d_has[0];
+    for (int i = 0; i + 1 < d_holds; i++) d_has[i] = d_has[i + 1];
+    d_has[d_holds - 1] = fb;
+    pthread_mutex_unlock(&d_mu);
+    pthread_mutex_lock(&d_mu);                                  /* both at once, or neither */
+    atomic_fetch_add(&d_soft, is_soft);
+    atomic_fetch_add(&d_shown, 1);
+    pthread_mutex_unlock(&d_mu);
+    if (old) on_disp_pop(d, p, old, &v);
+    return 0;
+}
+static int f_blend(void *d, int8_t p, void *c) { (void)d; (void)p; (void)c; atomic_fetch_add(&d_blends, 1); return 0; }
+
+/* ---- the decoder ---- */
+#define N N_FRAME_BUFS
+static atomic_int g_free[N], g_quit, g_every = 8000;
+static atomic_uint g_twice;
+static int f_decstrm(void *dec, void *req) {
+    (void)dec;
+    void *fb = ((void **)req)[0];
+    for (int i = 0; i < N; i++) if (fb == v.frame[i] && atomic_exchange(&g_free[i], 1)) atomic_fetch_add(&g_twice, 1);
+    return 0;
+}
+static void *decoder(void *arg) {
+    (void)arg;
+    for (int i = 0; !atomic_load(&g_quit); i = (i + 1) % N) {
+        usleep((useconds_t)atomic_load(&g_every));
+        if (!atomic_exchange(&g_free[i], 0)) continue;
+        U32(v.frame[i], FRM_VALID_A) = U32(v.frame[i], FRM_VALID_B) = 1;
+        U64(v.frame[i], FRM_PTS) = mono_us();
+        cb_frame_full(&v, v.frame[i]);
+    }
+    return NULL;
+}
+
+/* ---- the home screen ---- */
+static char g_root[] = "/tmp/fpvos_soft_XXXXXX";
+static atomic_int h_asks, h_weak;
+static void *home(void *arg) {
+    (void)arg;
+    char path[200], tmp[220];
+    snprintf(path, sizeof path, "%s/radio/behind", g_root);
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    while (!atomic_load(&g_quit)) {
+        if (atomic_load(&h_asks)) {
+            FILE *f = fopen(tmp, "w");
+            assert(f);
+            fprintf(f, "level=2\nx=34\ny=34\nw=1800\nh=1012\nr=28\nat=%lld\n", (long long)(mono_us() / 1000u));
+            fclose(f);
+            assert(rename(tmp, path) == 0);
+        } else (void)unlink(path);
+        fpvos_video_panel(&v, g_root, atomic_load(&h_weak));
+        usleep(50000);
+    }
+    return NULL;
+}
+
+static void counted(unsigned *shown, unsigned *soft) {
+    pthread_mutex_lock(&d_mu);
+    *shown = atomic_load(&d_shown); *soft = atomic_load(&d_soft);
+    pthread_mutex_unlock(&d_mu);
+}
+static unsigned plain;          /* so many of them were not */
+/* Of the next pictures, after a while to settle */
+static unsigned softened(unsigned n) {
+    usleep(400000);
+    unsigned was, soft, shown, now;
+    counted(&was, &soft);
+    for (int i = 0; i < 1000 && atomic_load(&d_shown) < was + n; i++) usleep(10000);
+    assert(atomic_load(&d_shown) >= was + n);
+    counted(&shown, &now);
+    plain = shown - was - (now - soft);
+    return now - soft;
+}
+
+static int run(const char *what, int w, int h) {
+    v = (fpvos_video_out){ .plane = PLANE_VIDEO0, .w = w, .h = h, .stride = align_up(w, 256), .big = w == 1280, .big_w = fpvos_enlarge_width(w, h), .big_limit = UINT32_MAX, .hide_fd = -1 };
+    v.disp = &v; v.ion = &v; v.panel.guard = -1;
+    PB.tired = 0; PB.live = 0; PB.file[0] = 0;
+    pthread_mutex_init(&v.mu, NULL); pthread_mutex_init(&v.lease_mu, NULL); pthread_mutex_init(&v.plane_mu, NULL);
+    pthread_cond_init(&v.strm_cv, NULL); pthread_cond_init(&v.ret_cv, NULL); pthread_cond_init(&v.big_cv, NULL);
+    for (int i = 0; i < N; i++) {
+        assert((v.frame[i] = make_frame(&v, w, h, v.stride, (uint32_t)(v.stride * h * 3 / 2), &v.frame_va[i])));
+        memset(v.frame_va[i], 128, (size_t)(v.stride * h * 3 / 2));
+        for (int r = 0; r < h; r++) { memset((uint8_t *)v.frame_va[i] + r * v.stride, DARK, (size_t)w / 2); memset((uint8_t *)v.frame_va[i] + r * v.stride + w / 2, LIGHT, (size_t)w / 2); }
+        atomic_store(&g_free[i], 1);
+    }
+    for (int i = 0; v.big && i < N_BIG_BUFS; i++) assert((v.big_frame[i] = big_frame(&v, &v.big_va[i])));
+    memset(d_has, 0, sizeof d_has); d_last = 0;
+    d_holds = !strcmp(what, "locked") ? MOST : 2;
+    v.follow = d_holds > 2;
+    atomic_store(&g_quit, 0); atomic_store(&h_asks, 0); atomic_store(&h_weak, 0);
+    atomic_store(&e_draws, 0); atomic_store(&e_fails, 0); atomic_store(&e_lies, 0); atomic_store(&e_hangs, 0);
+    atomic_store(&e_one_step, !strcmp(what, "two steps"));
+    pthread_t dec, ret, hom;
+    assert(!v.big || start_helper(&v, big_worker) == 0);
+    assert(pthread_create(&ret, NULL, return_worker, &v) == 0 && pthread_create(&dec, NULL, decoder, NULL) == 0 && pthread_create(&hom, NULL, home, NULL) == 0);
+    const int runs_before = PB.runs;
+
+    assert(softened(20) == 0 && !v.small && (v.big || !atomic_load(&e_draws)) && !runs_before);        /* nobody asks */
+    atomic_store(&h_weak, 1); atomic_store(&h_asks, 1);
+    assert(softened(20) == 0 && !v.small);                      /* a weak signal, or not known */
+    if (!strcmp(what, "lies")) atomic_store(&e_lies, 1);
+    if (!strcmp(what, "hangs")) atomic_store(&e_hangs, 1);
+    if (!strcmp(what, "720p hangs") || !strcmp(what, "720p fails once")) {      /* the picture is large again, and only the panel plain */
+        atomic_store(&h_weak, 0);
+        assert(softened(40) > 30);
+        const int blends = atomic_load(&d_blends), once = !strcmp(what, "720p fails once");
+        if (once) atomic_store(&e_fail_n, 3);
+        else {
+            atomic_store(&e_hangs, 1);
+            usleep(700000);
+            const unsigned large = atomic_load(&d_large);
+            assert(softened(40) == 0 && v.stuck && v.as_is && atomic_load(&d_large) == large && atomic_load(&d_blends) == blends + 1);
+            atomic_store(&e_hangs, 0);
+        }
+        assert(softened(10) == 0);
+        const unsigned large = atomic_load(&d_large), shown = atomic_load(&d_shown);
+        assert(softened(40) == 0 && v.soft == -1 && !v.stuck && !v.as_is && atomic_load(&d_blends) == blends + (once ? 0 : 2));
+        assert(atomic_load(&d_large) - large + 2 >= atomic_load(&d_shown) - shown);
+        goto ends;
+    }
+    const int slow = !strcmp(what, "slow small copy");
+    if (slow || !strcmp(what, "too slow small copy")) {         /* made when its picture has gone: only the next one can be late by it */
+        e_most = 20000;
+        e_rounds = 1;
+        atomic_store(&g_every, 60000);
+        usleep(3000000);                                        /* v.gap, an average, has seen it */
+        atomic_store(&e_small_us, slow ? 30000 : 90000);
+        atomic_store(&h_weak, 0);
+        const unsigned n = softened(20);
+        assert(slow ? n > 15 && softened(20) > 15 && !PB.tired : softened(20) == 0 && PB.tired);
+        atomic_store(&e_small_us, 0);
+        atomic_store(&g_every, 8000);
+        e_rounds = 0;
+        e_most = 1000000;
+        goto ends;
+    }
+    if (!strcmp(what, "locked")) {
+        atomic_store(&h_weak, 0);
+        (void)softened(10);
+        assert(softened(60) >= 60 && !plain && v.big_frame[N_BIG_BUFS - 1]);              /* never soft and plain in turn */
+        goto ends;
+    }
+    atomic_store(&h_weak, 0);
+    const unsigned soft = softened(40);
+    if (!strcmp(what, "lies")) assert(soft == 0 && v.soft == -1);
+    else if (!strcmp(what, "hangs")) { assert(soft == 0 && v.soft == -1 && v.stuck); atomic_store(&e_hangs, 0); assert(softened(40) == 0); }
+    else {
+        assert(soft > 30);
+        atomic_store(&h_weak, 1);
+        assert(softened(40) == 0);                              /* weak: plain, though the panel is open */
+        atomic_store(&h_weak, 0);
+        assert(softened(10) == 0);                              /* not at once again */
+        usleep(PB_CALM_US);
+        assert(softened(40) > 30);
+        atomic_store(&h_asks, 0);
+        const int draws = atomic_load(&e_draws);
+        assert(softened(40) == 0 && (v.big || atomic_load(&e_draws) < draws + 60));
+        const int still = atomic_load(&e_draws);
+        assert(softened(40) == 0 && (v.big || atomic_load(&e_draws) == still));                        /* closed: the engine rests */
+        atomic_store(&h_asks, 1);
+        assert(softened(40) > 30);
+        __atomic_store_n(&e_late, 1, __ATOMIC_RELAXED);         /* it makes pictures late: plain until the panel is closed */
+        assert(softened(40) == 0 && softened(40) == 0);
+        __atomic_store_n(&e_late, 0, __ATOMIC_RELAXED);
+        assert(softened(40) == 0 && v.soft == 1);
+        atomic_store(&h_asks, 0);
+        assert(softened(40) == 0);
+        atomic_store(&h_asks, 1);
+        assert(softened(40) >= 40 && !plain);                             /* with every picture, though only a third of them is copied small */
+        const int blends = atomic_load(&d_blends);
+        atomic_store(&d_slow, 1);                               /* the display is: the engine is not blamed for it */
+        assert(softened(40) > 30 && !v.stuck && v.soft == 1 && !atomic_load(&d_slow) && atomic_load(&d_blends) == blends);
+        atomic_store(&e_fails, 1);                              /* pictures go on as they come from the decoder */
+        assert(softened(40) == 0 && v.soft == -1 && atomic_load(&d_blends) == blends + v.big);
+    }
+ends:
+    atomic_store(&g_quit, 1);
+    pthread_join(dec, NULL); pthread_join(hom, NULL);
+    char path[200];
+    snprintf(path, sizeof path, "%s/radio/behind", g_root);
+    (void)unlink(path);
+    for (int busy = 1; busy;) {                                 /* the last picture is through */
+        usleep(50000);
+        pthread_mutex_lock(&v.mu);
+        busy = !v.stuck && (v.todo || v.work_since);
+        pthread_mutex_unlock(&v.mu);
+    }
+    int with = 0;
+    for (int i = 0; i < N; i++) with += atomic_load(&g_free[i]);
+    assert(with >= N - d_holds && !atomic_load(&g_twice) && !atomic_load(&d_order) && !atomic_load(&d_bad));  /* but for what the display holds */
+    v.ret_started = 1; v.ret_thread = ret; v.vdec = &v;
+    pthread_mutex_lock(&v.plane_mu);
+    v.disp = NULL;
+    pthread_mutex_unlock(&v.plane_mu);
+    fpvos_video_close(&v);
+    assert(!v.helpers && !PB.runs);
+    /* the receiver leaves them to the end of its program */
+    frames_free(v.frame, N);
+    frames_free(v.big_frame, N_BIG_BUFS);
+    frames_free((void *const[]){ v.small, v.half }, 2);
+    printf("fpvos_soft: %s: ok\n", what);
+    return 0;
+}
+
+int main(void) {
+    assert(mkdtemp(g_root));
+    char dir[200];
+    snprintf(dir, sizeof dir, "%s/radio", g_root);
+    assert(mkdir(dir, 0755) == 0);
+    H.loaded = 1;
+    H.push_frame = f_push; H.blending_set = f_blend; H.decstrm = f_decstrm; H.mem_alloc = f_alloc; H.mem_map = f_map;
+    run("1080p", 1920, 1080);
+    run("720p", 1280, 720);
+    run("two steps", 1920, 1080);
+    run("lies", 1920, 1080);
+    run("hangs", 1920, 1080);
+    run("720p hangs", 1280, 720);
+    run("720p fails once", 1280, 720);
+    run("locked", 1920, 1080);
+    run("slow small copy", 1280, 720);
+    run("too slow small copy", 1280, 720);
+    assert(rmdir(dir) == 0 && rmdir(g_root) == 0);
+    puts("fpvos_soft: ok");
+    return 0;
+}

@@ -1,0 +1,310 @@
+{
+  "schema": 3,
+  "id": "home",
+  "name": "Home",
+  "version": "0.1.0",
+  "summary": "The home screen: your aircraft, the receivers and the settings. It alone decides which receiver runs.",
+  "license": "AGPL-3.0-or-later",
+  "sdk": "^1.0.0",
+  "platforms": {
+    "zv902": "1.0.1600"
+  },
+  "maturity": "alpha",
+  "capabilities": [
+    "takes the whole screen and the buttons while it is open",
+    "tells the receivers which one may use the radio",
+    "plays recordings from the SD card with the goggles' own decoder, never while a DJI aircraft is on",
+    "reads in DJI's UI whether an aircraft is linked and armed",
+    "holds back a press in DJI's aircraft list or pairing page while a receiver has the radio, stops that receiver first, and then does the press",
+    "starts and stops the goggles' own recorder for a receiver that leaves it to Home, and puts the frame times in those files right afterwards",
+    "while such a receiver's panel is locked to its camera, has the recorder take every picture: that changes a word in the memory of DJI's media service, and is taken back after the recording",
+    "plays its own notes through DJI's buzzer player instead of DJI's clicks, and can make it quieter or silent",
+    "shows a DJI aircraft's signal, bit rate and battery in Home's strip and hides DJI's own signs meanwhile, never a warning (off by default)",
+    "sets the goggles' brightness and defogging fan as DJI's shortcut menu does (off by default)",
+    "sets a DJI aircraft's exposure, white balance, stabilisation and sharpness as DJI's camera menu does (off by default)",
+    "shows what DJI's radio link is set to: channel, band, bandwidth, power. It changes nothing of it (off by default)",
+    "opens DJI's camera view behind its own pages and lies over it on a display layer that is free then, while no DJI aircraft is on (off by default)",
+    "gives DJI's screen another background picture and other OSD fonts when it reads its own"
+  ],
+  "build": {
+    "preload": {
+      "src": [
+        "preload/dji.c",
+        "preload/ask.c",
+        "preload/dji_ours.c",
+        "preload/dji_camera.c",
+        "preload/dji_link.c",
+        "preload/clean.c",
+        "radio/radio.c",
+        "preload/kept.c",
+        "preload/give.c",
+        "preload/sound.c",
+        "preload/background.c",
+        "preload/trial.c",
+        "preload/osd_fonts.c",
+        "preload/goggles_font.c",
+        "preload/recorder.c",
+        "preload/rec_dji.c",
+        "preload/rec_files.c",
+        "preload/movtime.c",
+        "preload/capture.c"
+      ],
+      "cflags": [
+        "-U_FORTIFY_SOURCE"
+      ],
+      "libs": [
+        "m"
+      ],
+      "include": [
+        "preload",
+        "radio"
+      ]
+    },
+    "bins": {
+      "home": { "prebuilt": "out/home" },
+      "home_player": {
+        "src": [
+          "player/*.c",
+          "ui/movie.c",
+          "ui/boxes.c",
+          "ui/status.c"
+        ],
+        "include": [
+          "player",
+          "ui"
+        ]
+      },
+      "home_over": {
+        "src": [
+          "over/over.c"
+        ],
+        "use": [
+          "ui"
+        ]
+      }
+    }
+  },
+  "assets": [
+    "assets/*"
+  ],
+  "data": {
+    "background": {
+      "label": "Background",
+      "accept": "image/jpeg",
+      "file": "background_disconnect.jpg",
+      "max_kb": 4096,
+      "help": "DJI menus, no drone connected. Custom image: own file."
+    },
+    "bf_font": {
+      "label": "OSD font, Betaflight",
+      "accept": ".dpf,application/octet-stream",
+      "file": "osd_fonts-bf.dpf",
+      "max_kb": 1024
+    },
+    "inav_font": {
+      "label": "OSD font, INAV",
+      "accept": ".dpf,application/octet-stream",
+      "file": "osd_fonts-inav.dpf",
+      "max_kb": 2560
+    },
+    "goggles_font": {
+      "label": "DJI OSD font",
+      "accept": ".ofa,application/octet-stream",
+      "file": "osd_fonts.ofa",
+      "max_kb": 512
+    }
+  },
+  "config": {
+    "dji_at_start": {
+      "type": "bool",
+      "label": "DJI screen at power-on",
+      "default": false,
+      "help": "Development only, tg config"
+    },
+    "dji_receiver": {
+      "type": "bool",
+      "label": "Extended DJI mode",
+      "default": true,
+      "live": true,
+      "help": "Off: original DJI screen only"
+    },
+    "dji_strip": {
+      "type": "bool",
+      "label": "OSD on DJI video",
+      "default": true,
+      "live": true,
+      "help": "DJI warnings stay. Not flight-tested"
+    },
+    "dji_settings": {
+      "type": "bool",
+      "label": "Image settings in Down panel",
+      "default": false,
+      "live": true,
+      "help": "Brightness, defog. Not flight-tested"
+    },
+    "dji_camera": {
+      "type": "bool",
+      "label": "Camera settings in Down panel",
+      "default": false,
+      "live": true,
+      "help": "Exposure, white balance, stabilisation. Not flight-tested"
+    },
+    "dji_link": {
+      "type": "bool",
+      "label": "Channel and band in Right panel",
+      "default": false,
+      "live": true,
+      "help": "Read-only. Not flight-tested"
+    },
+    "up_down": {
+      "type": "enum",
+      "label": "Swap joystick Up/Down",
+      "default": "Normal",
+      "options": ["Normal", "Swapped in menus", "Swapped over the picture", "Swapped everywhere"],
+      "live": true,
+      "help": "DJI menus unchanged"
+    },
+    "sound": {
+      "type": "enum",
+      "label": "Button sounds",
+      "default": "Wood",
+      "options": ["Original", "Soft click", "Chime", "Bubble", "Wood", "Tick", "Off"],
+      "live": true,
+      "help": "DJI menus and Home"
+    },
+    "volume": {
+      "type": "int",
+      "label": "Button volume",
+      "default": 50,
+      "min": 10,
+      "max": 200,
+      "step": 10,
+      "unit": "%",
+      "live": true
+    },
+    "all": {
+      "type": "bool",
+      "label": "Warning and DVR sounds",
+      "default": false,
+      "live": true,
+      "help": "Off: DJI default. Low battery always audible"
+    },
+    "start_sound": {
+      "type": "enum",
+      "label": "Power-on sound",
+      "default": "Off",
+      "options": ["Off", "Two notes", "Rise", "Knock"],
+      "live": true,
+      "help": "Button volume, limited to DJI level"
+    },
+    "recording_gps": {
+      "type": "bool",
+      "label": "GPS in recordings",
+      "default": true,
+      "live": true,
+      "help": "Goggles position in SRT, included in copies"
+    },
+    "record_beep": {
+      "type": "bool",
+      "label": "DVR beep",
+      "default": false,
+      "live": true,
+      "help": "DJI recording start and stop"
+    },
+    "blur_amount": {
+      "type": "int",
+      "label": "Blur",
+      "default": 100,
+      "min": 0,
+      "max": 100,
+      "step": 10,
+      "unit": "%",
+      "live": true,
+      "help": "Behind buttons and panels"
+    },
+    "panel_shade": {
+      "type": "int",
+      "label": "Panel darkness",
+      "default": 80,
+      "min": 0,
+      "max": 100,
+      "step": 10,
+      "unit": "%",
+      "live": true
+    },
+    "panel_through": {
+      "type": "int",
+      "label": "Panel transparency",
+      "default": 50,
+      "min": 0,
+      "max": 100,
+      "step": 10,
+      "unit": "%",
+      "live": true
+    },
+    "radio_call": {
+      "type": "bool",
+      "label": "Linked drone on Home",
+      "default": false,
+      "live": true,
+      "help": "Replaced by ELRS Backpack"
+    },
+    "see_through": {
+      "type": "bool",
+      "label": "Front camera",
+      "default": false,
+      "live": true,
+      "help": "Goggles worn, no DJI drone, receiver off"
+    },
+    "background": {
+      "type": "enum",
+      "label": "Background",
+      "default": "Last light",
+      "options": ["Plain", "Last light", "Dusk", "Long exposure", "Aurora", "Stars", "My picture"],
+      "live": true,
+      "help": "Home and DJI menus"
+    },
+    "flock_rate": {
+      "type": "enum",
+      "label": "Flock frame rate",
+      "default": "30 fps",
+      "options": ["60 fps", "30 fps", "20 fps", "15 fps"],
+      "live": true,
+      "help": "Upper limit, lower under load",
+      "when": { "background": ["Last light", "Dusk", "Long exposure"] }
+    },
+    "bf_font": {
+      "type": "enum",
+      "label": "OSD font, Betaflight",
+      "default": "dji",
+      "options": ["dji", "betaflight", "clarity", "default", "bold", "digital", "large", "vision", "inav", "atkinson", "uploaded"],
+      "live": true,
+      "help": "DJI video only"
+    },
+    "inav_font": {
+      "type": "enum",
+      "label": "OSD font, INAV",
+      "default": "dji",
+      "options": ["dji", "inav", "uploaded"],
+      "live": true,
+      "help": "DJI video only"
+    },
+    "goggles_font": {
+      "type": "enum",
+      "label": "Font of DJI's readouts",
+      "default": "dji",
+      "options": ["dji", "inav", "atkinson", "uploaded"],
+      "help": "Voltage, battery, timer, bit rate"
+    }
+  },
+  "menu": [
+    {
+      "label": "Home",
+      "subtitle": "Drones, receivers and settings",
+      "run": "home",
+      "priority": 90,
+      "kind": "app"
+    }
+  ],
+  "default": false
+}

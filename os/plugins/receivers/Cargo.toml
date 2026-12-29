@@ -1,0 +1,13 @@
+[package]
+name = "tg-receivers"
+description = "Every receiver that is installed or has the goggles' radio, for services that must not disturb one"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# locks that others hold, without unsafe code
+rustix = { workspace = true, features = ["fs"] }
+
+[lints]
+workspace = true

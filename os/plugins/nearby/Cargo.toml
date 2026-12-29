@@ -1,0 +1,16 @@
+[package]
+name = "tg-nearby"
+description = "How phones and computers in the network find a service of the goggles (mDNS)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tg-air.workspace = true
+tg-plugin.workspace = true
+tg-sys.workspace = true
+# sockets that share a port, waiting on many of them, without unsafe code
+rustix = { workspace = true, features = ["event", "net"] }
+
+[lints]
+workspace = true

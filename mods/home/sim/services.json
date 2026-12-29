@@ -1,0 +1,974 @@
+{
+  "airdrop": {
+    "name": "Web page",
+    "help": "Recordings, screen, settings, logs",
+    "interface": 0,
+    "needs": [
+      "Network"
+    ],
+    "gives": [],
+    "settings": [
+      {
+        "key": "remote",
+        "label": "Remote control",
+        "kind": "Switch",
+        "default": "off",
+        "help": "",
+        "only_with": []
+      },
+      {
+        "key": "video",
+        "label": "Video without login",
+        "kind": "Switch",
+        "default": "off",
+        "help": "Receiver video only",
+        "only_with": []
+      }
+    ],
+    "tick": {
+      "secs": 0,
+      "nanos": 200000000
+    },
+    "clears": false,
+    "login": true,
+    "reads_card": true
+  },
+  "airplay": {
+    "name": "Screen mirroring from Mac",
+    "help": "Goggles Mirror app required",
+    "interface": 0,
+    "needs": [
+      "Network"
+    ],
+    "gives": [],
+    "settings": [
+      {
+        "key": "code",
+        "label": "Pairing code",
+        "kind": "Switch",
+        "default": "on",
+        "help": "Off: any device on network",
+        "only_with": []
+      }
+    ],
+    "tick": {
+      "secs": 0,
+      "nanos": 200000000
+    },
+    "clears": false
+  },
+  "airplaytv": {
+    "name": "Screen mirroring to Mac or TV",
+    "help": "AirPlay",
+    "interface": 0,
+    "needs": [
+      "Network"
+    ],
+    "gives": [],
+    "settings": [
+      {
+        "key": "code",
+        "label": "Code",
+        "kind": {
+          "Text": {
+            "secret": false
+          }
+        },
+        "default": "",
+        "help": "4 digits, shown on Mac or TV",
+        "only_with": []
+      }
+    ],
+    "tick": {
+      "secs": 0,
+      "nanos": 200000000
+    },
+    "clears": false,
+    "sends_screen": true
+  },
+  "backpack": {
+    "name": "ELRS Backpack",
+    "help": "ExpressLRS radio link, alongside Wi-Fi",
+    "interface": 0,
+    "needs": [],
+    "gives": [],
+    "settings": [
+      {
+        "key": "bind_phrase",
+        "label": "Bind phrase",
+        "kind": {
+          "Text": {
+            "secret": true
+          }
+        },
+        "default": "",
+        "help": "Same as ELRS radio",
+        "only_with": []
+      },
+      {
+        "key": "head_tracking",
+        "label": "Head tracking",
+        "kind": "Switch",
+        "default": "on",
+        "help": "Controlled by radio switch",
+        "only_with": []
+      },
+      {
+        "key": "channel",
+        "label": "Analog channel from radio",
+        "kind": {
+          "Choice": [
+            "Ask on screen",
+            "Change at once",
+            "Do nothing"
+          ]
+        },
+        "default": "Ask on screen",
+        "help": "At once: accidental change cuts flight video",
+        "only_with": []
+      },
+      {
+        "key": "record",
+        "label": "Recording from radio",
+        "kind": "Switch",
+        "default": "on",
+        "help": "",
+        "only_with": []
+      }
+    ],
+    "tick": {
+      "secs": 0,
+      "nanos": 200000000
+    },
+    "clears": true,
+    "before_network": true
+  },
+  "betaflight": {
+    "name": "Betaflight setup",
+    "help": "Flight controller on USB-C. Propellers off",
+    "interface": 0,
+    "needs": [],
+    "gives": [],
+    "settings": [
+      {
+        "key": "craft_name",
+        "label": "New craft name",
+        "kind": {
+          "Text": {
+            "secret": false
+          }
+        },
+        "default": "",
+        "help": "Up to 16 characters. Applied by Craft name",
+        "only_with": []
+      }
+    ],
+    "tick": {
+      "secs": 0,
+      "nanos": 300000000
+    },
+    "clears": false
+  },
+  "firewall": {
+    "name": "Network filter",
+    "help": "Internet connections per program",
+    "interface": 0,
+    "needs": [],
+    "gives": [],
+    "settings": [
+      {
+        "key": "block_dji",
+        "label": "Block DJI internet access",
+        "kind": "Switch",
+        "default": "off",
+        "help": "Video, remote, phone unaffected. Rules have priority",
+        "only_with": []
+      },
+      {
+        "key": "other",
+        "label": "Default action",
+        "kind": {
+          "Choice": [
+            "allow",
+            "block",
+            "ask"
+          ]
+        },
+        "default": "allow",
+        "help": "Ask: blocked until answered",
+        "only_with": []
+      },
+      {
+        "key": "ports",
+        "label": "Block DJI ports",
+        "kind": "Switch",
+        "default": "off",
+        "help": "Wi-Fi only, USB unaffected",
+        "only_with": []
+      },
+      {
+        "key": "add",
+        "label": "Add a rule",
+        "kind": {
+          "Text": {
+            "secret": false
+          }
+        },
+        "default": "",
+        "help": "Example: block dji example.com:443",
+        "only_with": []
+      }
+    ],
+    "tick": {
+      "secs": 1,
+      "nanos": 0
+    },
+    "clears": true
+  },
+  "network": {
+    "name": "Wi-Fi",
+    "help": "Hotspot or Wi-Fi client",
+    "interface": 0,
+    "needs": [],
+    "gives": [
+      "Network"
+    ],
+    "settings": [
+      {
+        "key": "name",
+        "label": "Goggles' name",
+        "kind": {
+          "Text": {
+            "secret": false
+          }
+        },
+        "default": "Goggles",
+        "help": "AirPlay, share, hotspot and .local name",
+        "only_with": []
+      },
+      {
+        "key": "mode",
+        "label": "Mode",
+        "kind": {
+          "Choice": [
+            "hotspot",
+            "join"
+          ]
+        },
+        "default": "hotspot",
+        "help": "",
+        "only_with": []
+      },
+      {
+        "key": "ap_open",
+        "label": "Open hotspot",
+        "kind": "Switch",
+        "default": "off",
+        "help": "On: no password, open access. Off: device password",
+        "only_with": [
+          [
+            "mode",
+            "hotspot"
+          ]
+        ]
+      },
+      {
+        "key": "ap_login",
+        "label": "Web page login",
+        "kind": "Switch",
+        "default": "on",
+        "help": "Off: no login for hotspot clients",
+        "only_with": [
+          [
+            "mode",
+            "hotspot"
+          ],
+          [
+            "ap_open",
+            "off"
+          ]
+        ]
+      },
+      {
+        "key": "hotspot_5g",
+        "label": "5 GHz hotspot",
+        "kind": "Switch",
+        "default": "off",
+        "help": "Possible interference with video. Local regulations apply",
+        "only_with": [
+          [
+            "mode",
+            "hotspot"
+          ]
+        ]
+      },
+      {
+        "key": "channel",
+        "label": "2.4 GHz channel",
+        "kind": {
+          "Number": {
+            "min": 1,
+            "max": 13,
+            "step": 1
+          }
+        },
+        "default": "6",
+        "help": "",
+        "only_with": [
+          [
+            "mode",
+            "hotspot"
+          ],
+          [
+            "hotspot_5g",
+            "off"
+          ]
+        ]
+      },
+      {
+        "key": "channel_5g",
+        "label": "5 GHz channel",
+        "kind": {
+          "Choice": [
+            "36",
+            "40",
+            "44",
+            "48"
+          ]
+        },
+        "default": "36",
+        "help": "",
+        "only_with": [
+          [
+            "mode",
+            "hotspot"
+          ],
+          [
+            "hotspot_5g",
+            "on"
+          ]
+        ]
+      },
+      {
+        "key": "country",
+        "label": "Country",
+        "kind": {
+          "Text": {
+            "secret": false
+          }
+        },
+        "default": "US",
+        "help": "Two-letter code",
+        "only_with": [
+          [
+            "mode",
+            "hotspot"
+          ],
+          [
+            "hotspot_5g",
+            "on"
+          ]
+        ]
+      },
+      {
+        "key": "band",
+        "label": "Band",
+        "kind": {
+          "Choice": [
+            "2.4 GHz",
+            "5 GHz, channels 36 to 48",
+            "5 GHz",
+            "2.4 and 5 GHz"
+          ]
+        },
+        "default": "2.4 GHz",
+        "help": "All known networks. 5 GHz: possible video interference",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ]
+        ]
+      },
+      {
+        "key": "video_24",
+        "label": "2.4 GHz during video",
+        "kind": "Switch",
+        "default": "on",
+        "help": "5 GHz resumes after 5 min",
+        "only_with": []
+      },
+      {
+        "key": "known",
+        "label": "Known network",
+        "kind": {
+          "Choice": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8"
+          ]
+        },
+        "default": "1",
+        "help": "Up to 8. Lowest number: highest priority",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ]
+        ]
+      },
+      {
+        "key": "ssid",
+        "label": "SSID",
+        "kind": {
+          "Text": {
+            "secret": false
+          }
+        },
+        "default": "",
+        "help": "1 to 32 characters. Empty: network removed",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "1"
+          ]
+        ]
+      },
+      {
+        "key": "psk",
+        "label": "Wi-Fi password",
+        "kind": {
+          "Text": {
+            "secret": true
+          }
+        },
+        "default": "",
+        "help": "Empty: open network",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "1"
+          ]
+        ],
+        "goes_with": "ssid"
+      },
+      {
+        "key": "login",
+        "label": "Web page login",
+        "kind": "Switch",
+        "default": "on",
+        "help": "Off: no login. Password-protected networks only",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "1"
+          ]
+        ],
+        "goes_with": "ssid"
+      },
+      {
+        "key": "ssid_2",
+        "label": "SSID",
+        "kind": {
+          "Text": {
+            "secret": false
+          }
+        },
+        "default": "",
+        "help": "1 to 32 characters. Empty: network removed",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "2"
+          ]
+        ]
+      },
+      {
+        "key": "psk_2",
+        "label": "Wi-Fi password",
+        "kind": {
+          "Text": {
+            "secret": true
+          }
+        },
+        "default": "",
+        "help": "Empty: open network",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "2"
+          ]
+        ],
+        "goes_with": "ssid_2"
+      },
+      {
+        "key": "login_2",
+        "label": "Web page login",
+        "kind": "Switch",
+        "default": "on",
+        "help": "Off: no login. Password-protected networks only",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "2"
+          ]
+        ],
+        "goes_with": "ssid_2"
+      },
+      {
+        "key": "ssid_3",
+        "label": "SSID",
+        "kind": {
+          "Text": {
+            "secret": false
+          }
+        },
+        "default": "",
+        "help": "1 to 32 characters. Empty: network removed",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "3"
+          ]
+        ]
+      },
+      {
+        "key": "psk_3",
+        "label": "Wi-Fi password",
+        "kind": {
+          "Text": {
+            "secret": true
+          }
+        },
+        "default": "",
+        "help": "Empty: open network",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "3"
+          ]
+        ],
+        "goes_with": "ssid_3"
+      },
+      {
+        "key": "login_3",
+        "label": "Web page login",
+        "kind": "Switch",
+        "default": "on",
+        "help": "Off: no login. Password-protected networks only",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "3"
+          ]
+        ],
+        "goes_with": "ssid_3"
+      },
+      {
+        "key": "ssid_4",
+        "label": "SSID",
+        "kind": {
+          "Text": {
+            "secret": false
+          }
+        },
+        "default": "",
+        "help": "1 to 32 characters. Empty: network removed",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "4"
+          ]
+        ]
+      },
+      {
+        "key": "psk_4",
+        "label": "Wi-Fi password",
+        "kind": {
+          "Text": {
+            "secret": true
+          }
+        },
+        "default": "",
+        "help": "Empty: open network",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "4"
+          ]
+        ],
+        "goes_with": "ssid_4"
+      },
+      {
+        "key": "login_4",
+        "label": "Web page login",
+        "kind": "Switch",
+        "default": "on",
+        "help": "Off: no login. Password-protected networks only",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "4"
+          ]
+        ],
+        "goes_with": "ssid_4"
+      },
+      {
+        "key": "ssid_5",
+        "label": "SSID",
+        "kind": {
+          "Text": {
+            "secret": false
+          }
+        },
+        "default": "",
+        "help": "1 to 32 characters. Empty: network removed",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "5"
+          ]
+        ]
+      },
+      {
+        "key": "psk_5",
+        "label": "Wi-Fi password",
+        "kind": {
+          "Text": {
+            "secret": true
+          }
+        },
+        "default": "",
+        "help": "Empty: open network",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "5"
+          ]
+        ],
+        "goes_with": "ssid_5"
+      },
+      {
+        "key": "login_5",
+        "label": "Web page login",
+        "kind": "Switch",
+        "default": "on",
+        "help": "Off: no login. Password-protected networks only",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "5"
+          ]
+        ],
+        "goes_with": "ssid_5"
+      },
+      {
+        "key": "ssid_6",
+        "label": "SSID",
+        "kind": {
+          "Text": {
+            "secret": false
+          }
+        },
+        "default": "",
+        "help": "1 to 32 characters. Empty: network removed",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "6"
+          ]
+        ]
+      },
+      {
+        "key": "psk_6",
+        "label": "Wi-Fi password",
+        "kind": {
+          "Text": {
+            "secret": true
+          }
+        },
+        "default": "",
+        "help": "Empty: open network",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "6"
+          ]
+        ],
+        "goes_with": "ssid_6"
+      },
+      {
+        "key": "login_6",
+        "label": "Web page login",
+        "kind": "Switch",
+        "default": "on",
+        "help": "Off: no login. Password-protected networks only",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "6"
+          ]
+        ],
+        "goes_with": "ssid_6"
+      },
+      {
+        "key": "ssid_7",
+        "label": "SSID",
+        "kind": {
+          "Text": {
+            "secret": false
+          }
+        },
+        "default": "",
+        "help": "1 to 32 characters. Empty: network removed",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "7"
+          ]
+        ]
+      },
+      {
+        "key": "psk_7",
+        "label": "Wi-Fi password",
+        "kind": {
+          "Text": {
+            "secret": true
+          }
+        },
+        "default": "",
+        "help": "Empty: open network",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "7"
+          ]
+        ],
+        "goes_with": "ssid_7"
+      },
+      {
+        "key": "login_7",
+        "label": "Web page login",
+        "kind": "Switch",
+        "default": "on",
+        "help": "Off: no login. Password-protected networks only",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "7"
+          ]
+        ],
+        "goes_with": "ssid_7"
+      },
+      {
+        "key": "ssid_8",
+        "label": "SSID",
+        "kind": {
+          "Text": {
+            "secret": false
+          }
+        },
+        "default": "",
+        "help": "1 to 32 characters. Empty: network removed",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "8"
+          ]
+        ]
+      },
+      {
+        "key": "psk_8",
+        "label": "Wi-Fi password",
+        "kind": {
+          "Text": {
+            "secret": true
+          }
+        },
+        "default": "",
+        "help": "Empty: open network",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "8"
+          ]
+        ],
+        "goes_with": "ssid_8"
+      },
+      {
+        "key": "login_8",
+        "label": "Web page login",
+        "kind": "Switch",
+        "default": "on",
+        "help": "Off: no login. Password-protected networks only",
+        "only_with": [
+          [
+            "mode",
+            "join"
+          ],
+          [
+            "known",
+            "8"
+          ]
+        ],
+        "goes_with": "ssid_8"
+      }
+    ],
+    "tick": {
+      "secs": 0,
+      "nanos": 200000000
+    },
+    "clears": true,
+    "login": true
+  },
+  "pcdisplay": {
+    "name": "PC display",
+    "help": "External display over USB",
+    "interface": 0,
+    "needs": [],
+    "gives": [],
+    "settings": [],
+    "tick": {
+      "secs": 0,
+      "nanos": 200000000
+    },
+    "clears": false
+  },
+  "screencast": {
+    "name": "Screen mirroring to PC",
+    "help": "Drone video on PC",
+    "interface": 0,
+    "needs": [],
+    "gives": [],
+    "settings": [],
+    "tick": {
+      "secs": 0,
+      "nanos": 200000000
+    },
+    "clears": true,
+    "sends_screen": true
+  },
+  "smbshare": {
+    "name": "SMB share",
+    "help": "Recordings on Mac, PC, iPhone",
+    "interface": 0,
+    "needs": [
+      "Network",
+      "Card"
+    ],
+    "gives": [],
+    "settings": [
+      {
+        "key": "changes",
+        "label": "Write access",
+        "kind": "Switch",
+        "default": "off",
+        "help": "Copy, rename, delete from computers",
+        "only_with": []
+      }
+    ],
+    "tick": {
+      "secs": 0,
+      "nanos": 200000000
+    },
+    "clears": false,
+    "login": true
+  }
+}

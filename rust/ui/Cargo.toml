@@ -1,0 +1,16 @@
+[package]
+name = "home-ui"
+description = "What tinkerglass offers in C: its drawing toolkit (tg_ui) and its files and reports (tgc), behind safe functions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libc.workspace = true
+
+# Unsafe code is allowed here, each block with its reason
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

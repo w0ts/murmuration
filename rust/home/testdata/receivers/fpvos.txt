@@ -1,0 +1,12 @@
+receiver=1
+source=fpvos
+name=fpvOS
+help=Digital link, one-time pairing
+dir=run/fpvos
+lock=view.lock
+scan=analog
+usual=CH 15
+channel=CH 23 5740
+channel=CH 24 5770
+channel=CH 25 5805
+channel=CH 15 5839

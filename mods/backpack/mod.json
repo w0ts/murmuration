@@ -1,0 +1,34 @@
+{
+  "schema": 3,
+  "sdk": "^1.9.0",
+  "id": "backpack",
+  "name": "ELRS Backpack",
+  "version": "0.3.3",
+  "summary": "ExpressLRS radio link, beside Wi-Fi.",
+  "description": "Listens to an ExpressLRS radio's Backpack and to the module bay of an EdgeTX radio on Wi-Fi channel 1: head tracking, analog channel, recording, drone on. Works at the same time as Network, best on channel 1. The service ELRS Backpack switches it on and off; off by default. Based on ELRS Backpack 0.3.3 by FLORIANSV35 and LeoArs06, changed by w0ts.",
+  "authors": [
+    { "name": "FLORIANSV35", "github": "https://github.com/FLORIANSV35" },
+    { "name": "LeoArs06", "github": "https://github.com/LeoArs06" }
+  ],
+  "license": "AGPL-3.0-or-later",
+  "links": {
+    "source": "https://github.com/FLORIANSV35/tinkerglass-mod-backpack",
+    "issues": "https://github.com/FLORIANSV35/tinkerglass-mod-backpack/issues"
+  },
+  "platforms": { "zv902": "1.0.1600" },
+  "default": true,
+  "maturity": "alpha",
+  "capabilities": [
+    "only while its service is on: loads a copy of DJI's Wi-Fi driver, in memory, with its logging off, and only when the file is the known one",
+    "a second, hidden access point on channel 1 that nobody can join, beside Network; wlan0 keeps its own address",
+    "reads the received frames from the Wi-Fi chip's memory with the driver's factory command",
+    "creates /data/misc/wifi/wifi_board_config.ini from DJI's board file when it is missing, as Network does",
+    "sends the head's movement to the radio's Backpack 50 times a second, only while the radio's head tracking switch is on",
+    "nothing is loaded, unloaded or sent with a DJI drone connected, armed, lost or not known"
+  ],
+  "build": {
+    "bins": {
+      "backpack": { "src": ["src/*.c"], "libs": ["m"] }
+    }
+  }
+}

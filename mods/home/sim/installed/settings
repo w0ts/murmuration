@@ -1,0 +1,371 @@
+tinkerglass-settings	1
+mod	core.display	Display
+enum	core.display	status_icons	all	Status icons	all|active|off
+live	core.display	status_icons
+help	core.display	status_icons	Next to DJI OSD
+bool	core.display	double_tap	1	Double tap opens Real View
+live	core.display	double_tap
+help	core.display	double_tap	Off: close only, no opening
+bool	core.display	console_key	1	Joystick left opens tinkerglass
+live	core.display	console_key
+help	core.display	console_key	Opens Settings from DJI home screen
+mod	analog	Analog FPV
+home	analog	25	picture	status	Analog FPV	Off	In Select Aircraft, pick ANALOG
+card	analog
+footer	analog	Analog
+pills	analog	picture
+log	analog	Analog	service.log
+open	analog	analog.0	Band and channel
+enum	analog	bandwidth	20 MHz	Bandwidth	10 MHz|20 MHz
+live	analog	bandwidth
+help	analog	bandwidth	20 MHz: less noise. Dropout on change
+enum	analog	antennas	All four	Antennas	Best one|Two combined|All four
+live	analog	antennas
+help	analog	antennas	Short video dropout on change
+enum	analog	picture_shape	4:3	Picture shape	4:3|16:9|Native 2x|Small
+live	analog	picture_shape
+help	analog	picture_shape	Native 2x: sharp OSD. Dropout on change
+enum	analog	hud_side	Center	Reception HUD	Center|Right|Left|Off
+live	analog	hud_side
+help	analog	hud_side	Antennas, channel, signal, goggles battery
+enum	analog	hud_vpos	Top	HUD position	Top|Middle|Bottom
+live	analog	hud_vpos
+enum	analog	hud_size	Medium	HUD size	Small|Medium|Large|Extra large
+live	analog	hud_size
+enum	analog	click_filter	Phase impulses	Click filter	Off|Single samples|Phase impulses
+live	analog	click_filter
+help	analog	click_filter	Fewer white and black dots
+bool	analog	channel_filter	1	Channel filter
+live	analog	channel_filter
+help	analog	channel_filter	Less noise, slightly softer. Four antennas only
+bool	analog	steady_black	1	Steady black level
+live	analog	steady_black
+help	analog	steady_black	Less line streaking on weak signal
+bool	analog	weak_picture	1	Calm weak picture
+live	analog	weak_picture
+help	analog	weak_picture	Less noise, softer detail
+bool	analog	sync_flywheel	1	Sync flywheel
+live	analog	sync_flywheel
+help	analog	sync_flywheel	Less tearing and rolling on weak signal
+bool	analog	hold_lost_lines	1	Hold lost lines
+live	analog	hold_lost_lines
+help	analog	hold_lost_lines	Fills lost lines from previous frame
+bool	analog	temporal_filter	1	Temporal filter
+live	analog	temporal_filter
+help	analog	temporal_filter	Averages static areas between frames
+bool	analog	search_on_open	0	Search on open
+live	analog	search_on_open
+help	analog	search_on_open	Channel list: automatic scan after 10 min
+bool	analog	cp_offload	1	CP offload
+live	analog	cp_offload
+help	analog	cp_offload	Antenna combining on radio processor. Short dropout
+mod	twotoz_analog	Raven Analog
+open	twotoz_analog	twotoz_analog.0	Band Search & Channels
+enum	twotoz_analog	aspect	Auto	Picture	Auto|4:3|16:9
+live	twotoz_analog	aspect
+enum	twotoz_analog	osd	Auto	Reception	Off|Auto|Classic|Rapid
+live	twotoz_analog	osd
+enum	twotoz_analog	picture	Auto	Weak signal	Auto|Sharp|Rescue
+live	twotoz_analog	picture
+enum	twotoz_analog	standard	Auto	Video standard	Auto|NTSC|PAL
+live	twotoz_analog	standard
+enum	twotoz_analog	bandwidth	20 MHz	Bandwidth	10 MHz|20 MHz
+live	twotoz_analog	bandwidth
+enum	twotoz_analog	display	Low latency	Display	Low latency|Standard
+live	twotoz_analog	display
+enum	twotoz_analog	sampling	Standard	Sampling	Standard|High|Full
+live	twotoz_analog	sampling
+enum	twotoz_analog	width	960	Resolution	640|704|720|768|800|960|1024|1152|1280|1440|1600
+live	twotoz_analog	width
+enum	twotoz_analog	hires_saver	Off	High resolution saver	Off|1280 pixels|Less colour|Both
+live	twotoz_analog	hires_saver
+bool	twotoz_analog	deinterlace	0	Deinterlacing
+live	twotoz_analog	deinterlace
+bool	twotoz_analog	smooth	0	Smooth scaling
+live	twotoz_analog	smooth
+enum	twotoz_analog	sync_trim	250 ppm	Sync trim	100 ppm|125 ppm|150 ppm|175 ppm|200 ppm|225 ppm|250 ppm|275 ppm|300 ppm
+live	twotoz_analog	sync_trim
+enum	twotoz_analog	margin	0.8 ms	Scanout margin	0.4 ms|0.6 ms|0.8 ms|1.0 ms|1.2 ms
+live	twotoz_analog	margin
+enum	twotoz_analog	usb_blocks	16 KiB	USB blocks	16 KiB|8 KiB|4 KiB
+live	twotoz_analog	usb_blocks
+mod	fpvos	fpvOS
+home	fpvos	26	picture	status	fpvOS	Off	In Select Aircraft, pick FPVOS
+card	fpvos
+footer	fpvos	fpvOS
+pills	fpvos	picture
+log	fpvos	fpvOS	fpvos.log
+open	fpvos	fpvos.0	Channels
+open	fpvos	fpvos.1	Pair
+enum	fpvos	max_bandwidth	20 MHz	Max bandwidth	5 MHz|10 MHz|20 MHz|40 MHz
+live	fpvos	max_bandwidth
+help	fpvos	max_bandwidth	Wider: less range. Short dropout at 40 MHz
+enum	fpvos	air_power	Up to 200 mW	Air unit power	25 mW|Up to 100 mW|Up to 200 mW|Up to 500 mW
+live	fpvos	air_power
+help	fpvos	air_power	Upper limit. Local regulations apply
+bool	fpvos	low_power	1	Low power while disarmed
+live	fpvos	low_power
+help	fpvos	low_power	25 mW until armed
+mod	open_ofdm	OpenOFDM
+home	open_ofdm	26	signal	status	OpenOFDM	Off	Open OpenOFDM in Apps to pick a channel
+card	open_ofdm
+footer	open_ofdm	OpenOFDM
+pills	open_ofdm	signal
+log	open_ofdm	OpenOFDM	open_ofdm.log
+open	open_ofdm	open_ofdm.0	OpenOFDM
+open	open_ofdm	open_ofdm.1	Settings
+open	open_ofdm	open_ofdm.2	Recordings
+enum	open_ofdm	ui_mode	Simple	Detail	Simple|Advanced|Full list
+live	open_ofdm	ui_mode
+help	open_ofdm	ui_mode	Number of settings listed
+enum	open_ofdm	engine	DSP (recommended)	Engine	DSP (recommended)|DSP 16-bit (test)|DSP race|DSP ultra|E3T
+live	open_ofdm	engine
+when	open_ofdm	engine	ui_mode	Full list
+help	open_ofdm	engine	16-bit, race, ultra: experimental. E3T: +10 ms, 540p60
+enum	open_ofdm	rx	Flown	E3T receiver	Flown|v3|v4
+live	open_ofdm	rx
+when	open_ofdm	rx	ui_mode	Full list
+when	open_ofdm	rx	engine	E3T
+help	open_ofdm	rx	Flown: tested. v3, v4: experimental.
+bool	open_ofdm	dc_frame	1	DC per radio frame
+live	open_ofdm	dc_frame
+when	open_ofdm	dc_frame	ui_mode	Full list
+when	open_ofdm	dc_frame	engine	E3T
+when	open_ofdm	dc_frame	rx	v3|v4
+help	open_ofdm	dc_frame	v3, v4: for weak signals.
+enum	open_ofdm	diversity	Quad (4 antennas)	Antennas	Quad (4 antennas)|Single (strongest)
+live	open_ofdm	diversity
+when	open_ofdm	diversity	ui_mode	Full list
+when	open_ofdm	diversity	engine	E3T
+help	open_ofdm	diversity	Quad: strongest of 4. Single: strongest at channel change.
+enum	open_ofdm	side_ant	Fold-out	Side antennas	Fold-out|Forehead|Left forehead|Right forehead
+live	open_ofdm	side_ant
+when	open_ofdm	side_ant	ui_mode	Full list
+help	open_ofdm	side_ant	Left and right receivers. Goggles 3, DSP only
+enum	open_ofdm	broken	Hide	Glitch cleanup	Show|Soften|Hide|Hide rows|Hide (cells)
+live	open_ofdm	broken
+when	open_ofdm	broken	ui_mode	Full list
+help	open_ofdm	broken	Soften: blurred blocks. Hide: previous frames
+enum	open_ofdm	recording	DJI (30 fps)	DVR format	DJI (30 fps)|Lossless (60 fps)|Off
+live	open_ofdm	recording
+help	open_ofdm	recording	Lossless: 60 fps, about 620 MB/min
+enum	open_ofdm	rec_start	Switch or button	Start recording	Switch or button|Automatic
+live	open_ofdm	rec_start
+when	open_ofdm	rec_start	ui_mode	Full list
+help	open_ofdm	rec_start	Switch: Betaflight AUX. Automatic: first video
+bool	open_ofdm	at_start	1	Resume last channel
+live	open_ofdm	at_start
+when	open_ofdm	at_start	ui_mode	Full list
+help	open_ofdm	at_start	Last channel at power-on
+bool	open_ofdm	osd	1	OSD
+live	open_ofdm	osd
+when	open_ofdm	osd	ui_mode	Full list
+help	open_ofdm	osd	MSP DisplayPort
+enum	open_ofdm	hud_side	Center	HUD	Center|Right|Left|Off
+live	open_ofdm	hud_side
+when	open_ofdm	hud_side	ui_mode	Full list
+help	open_ofdm	hud_side	Antenna, channel, signal, mode, battery
+enum	open_ofdm	hold	Last picture 8 s	On signal loss	Search page at once|Last picture 5 s|Last picture 8 s|Last picture 15 s|Last picture 30 s|Last picture always
+live	open_ofdm	hold
+when	open_ofdm	hold	ui_mode	Full list
+help	open_ofdm	hold	Last frame, then channel search
+enum	open_ofdm	band	Auto	RF Band	Auto|Wide (27 MS/s / 720p60)|Narrow (20.48 MS/s / 540p60)
+live	open_ofdm	band
+when	open_ofdm	band	ui_mode	Full list
+help	open_ofdm	band	Wide: 720p60, 540p90, 1080p30. Narrow: 540p60
+enum	open_ofdm	video_mode	Auto	Video mode	Auto|720p60|1080p30|540p90
+live	open_ofdm	video_mode
+when	open_ofdm	video_mode	ui_mode	Full list
+help	open_ofdm	video_mode	Auto: from VTX. Fixed: faster start
+enum	open_ofdm	aspect	16:9 Fullscreen	Picture	16:9 Fullscreen|Native (1:1)|Camera aspect ratio
+live	open_ofdm	aspect
+when	open_ofdm	aspect	ui_mode	Full list
+help	open_ofdm	aspect	Native: up to 3 ms more latency
+enum	open_ofdm	look	Natural	Picture look	Natural|Vivid|Night|Sun|Custom
+live	open_ofdm	look
+when	open_ofdm	look	ui_mode	Full list
+bool	open_ofdm	early	1	Early display
+live	open_ofdm	early
+when	open_ofdm	early	ui_mode	Full list
+help	open_ofdm	early	Up to 10 ms less latency, possible tearing
+bool	open_ofdm	match	1	Panel at camera rate
+live	open_ofdm	match
+when	open_ofdm	match	ui_mode	Full list
+help	open_ofdm	match	About 6 ms less latency, short black screen
+bool	open_ofdm	panel_follow	1	Panel follows the camera
+live	open_ofdm	panel_follow
+when	open_ofdm	panel_follow	ui_mode	Full list
+when	open_ofdm	panel_follow	match	1
+help	open_ofdm	panel_follow	Prevents latency drift. Not flight-tested.
+bool	open_ofdm	manual_sync	0	Manual display resync
+live	open_ofdm	manual_sync
+when	open_ofdm	manual_sync	ui_mode	Full list
+when	open_ofdm	manual_sync	match	1
+help	open_ofdm	manual_sync	On the ground: hold Right for 2 s. Short black screen.
+bool	open_ofdm	sync_offset	0	Show sync offset
+live	open_ofdm	sync_offset
+when	open_ofdm	sync_offset	ui_mode	Full list
+when	open_ofdm	sync_offset	match	1
+help	open_ofdm	sync_offset	Display timing error in ms.
+bool	open_ofdm	match_first	0	Set the panel first
+live	open_ofdm	match_first
+when	open_ofdm	match_first	ui_mode	Full list
+when	open_ofdm	match_first	match	1
+help	open_ofdm	match_first	Up to 6 s delay. Not flight-tested.
+bool	open_ofdm	rec_all	0	Record all 60 pictures
+live	open_ofdm	rec_all
+when	open_ofdm	rec_all	ui_mode	Full list
+when	open_ofdm	rec_all	match	1
+help	open_ofdm	rec_all	Not tested.
+bool	open_ofdm	rec_times	0	Recordings at true speed
+live	open_ofdm	rec_times
+when	open_ofdm	rec_times	ui_mode	Full list
+help	open_ofdm	rec_times	For finished recordings. Experimental.
+enum	open_ofdm	osd_font	Betaflight font	OSD characters	Letters only|With symbols|Betaflight font|Bold|Extra large|Clarity|Digital|Impact|Italic|Font from SD card
+live	open_ofdm	osd_font
+when	open_ofdm	osd_font	ui_mode	Full list
+when	open_ofdm	osd_font	osd	1
+help	open_ofdm	osd_font	SD card fonts: BMP files in OpenOFDM/fonts
+enum	open_ofdm	warnings	Signal and battery	Warnings	Off|Signal and battery|Recording too
+live	open_ofdm	warnings
+when	open_ofdm	warnings	ui_mode	Full list
+help	open_ofdm	warnings	Recording: NO REC, SD card missing or full.
+bool	open_ofdm	iq_live	0	Stream IQ while watching
+when	open_ofdm	iq_live	ui_mode	Full list
+help	open_ofdm	iq_live	Samples and logs. Uses E3T.
+bool	open_ofdm	race_log	0	Logs in race modes
+when	open_ofdm	race_log	ui_mode	Full list
+help	open_ofdm	race_log	Off: no logs in race modes.
+bool	open_ofdm	scan_open	0	Open what the scan finds
+live	open_ofdm	scan_open
+when	open_ofdm	scan_open	ui_mode	Full list
+help	open_ofdm	scan_open	If a scan finds one transmitter.
+enum	open_ofdm	hud_vpos	Top	HUD position	Top|Middle|Bottom
+live	open_ofdm	hud_vpos
+when	open_ofdm	hud_vpos	ui_mode	Full list
+when	open_ofdm	hud_vpos	hud_side	Center|Right|Left
+enum	open_ofdm	hud_size	Medium	HUD size	Small|Medium|Large|Extra large
+live	open_ofdm	hud_size
+when	open_ofdm	hud_size	ui_mode	Full list
+when	open_ofdm	hud_size	hud_side	Center|Right|Left
+mod	home	Home
+enum	home	up_down	Normal	Up and Down	Normal|Swapped in menus|Swapped over the picture|Swapped everywhere
+live	home	up_down
+help	home	up_down	DJI menus unchanged
+enum	home	sound	Wood	Button sound	Original|Soft click|Chime|Bubble|Wood|Tick|Off
+live	home	sound
+help	home	sound	DJI menus and Home
+int	home	volume	50	Volume	10|200|10|%
+live	home	volume
+bool	home	all	0	Warnings follow the volume
+live	home	all
+help	home	all	Off: DJI default. Low battery always audible
+enum	home	start_sound	Off	Start sound	Off|Two notes|Rise|Knock
+live	home	start_sound
+help	home	start_sound	Button volume, limited to DJI level
+bool	home	record_beep	0	Recording beep
+live	home	record_beep
+help	home	record_beep	DJI recording start and stop
+enum	home	background	Last light	Background	Plain|Last light|Dusk|Long exposure|Aurora|Stars|My picture
+live	home	background
+help	home	background	Home and DJI menus
+enum	home	flock_rate	30 fps	Flock frame rate	60 fps|30 fps|20 fps|15 fps
+live	home	flock_rate
+when	home	flock_rate	background	Last light|Dusk|Long exposure
+help	home	flock_rate	Upper limit, lower under load
+enum	home	bf_font	dji	OSD font, Betaflight	dji|betaflight|clarity|default|bold|digital|large|vision|inav|atkinson|uploaded
+live	home	bf_font
+help	home	bf_font	DJI video only
+enum	home	inav_font	dji	OSD font, INAV	dji|inav|uploaded
+live	home	inav_font
+help	home	inav_font	DJI video only
+enum	home	goggles_font	dji	Font of DJI's readouts	dji|inav|atkinson|uploaded
+help	home	goggles_font	Voltage, battery, timer, bit rate
+bool	home	radio_call	0	Linked drone on Home
+live	home	radio_call
+help	home	radio_call	Replaced by ELRS Backpack
+open	home	home.0	Home
+mod	pcdisplay	PC Display
+home	pcdisplay	30	display	status	PC Display	Idle	connect over USB
+open	pcdisplay	pcdisplay.0	PC Display
+mod	qol	Quality of Life
+bool	qol	hide_cal_error	0	Hide camera calibration errors
+live	qol	hide_cal_error
+bool	qol	hide_geo_warnings	0	Hide advisory airspace warnings
+live	qol	hide_geo_warnings
+bool	qol	hide_sd_warnings	0	Hide SD card nags
+live	qol	hide_sd_warnings
+bool	qol	hide_low_power	0	Hide low-power banners
+live	qol	hide_low_power
+bool	qol	hide_diopter_popup	0	Hide diopter popup
+live	qol	hide_diopter_popup
+bool	qol	block_tap_armed	1	Block Real View tap while armed
+live	qol	block_tap_armed
+bool	qol	stay_awake	0	Keep goggles awake
+live	qol	stay_awake
+bool	qol	hide_osd_goggles_bat	0	OSD: hide goggles battery
+live	qol	hide_osd_goggles_bat
+bool	qol	hide_osd_sd	0	OSD: hide SD card icons
+live	qol	hide_osd_sd
+bool	qol	hide_osd_rec	0	OSD: hide REC / capture icons
+live	qol	hide_osd_rec
+bool	qol	hide_osd_link	0	OSD: hide link / bitrate
+live	qol	hide_osd_link
+bool	qol	hide_osd_aircraft	0	OSD: hide aircraft telemetry
+live	qol	hide_osd_aircraft
+bool	qol	hide_osd_guides	0	OSD: hide grid / safety frame
+live	qol	hide_osd_guides
+bool	qol	log_debug	0	Log DJI notifications & OSD
+live	qol	log_debug
+mod	realview_wide	Real View Wide
+enum	realview_wide	mode	stock	Real View	stock|wide
+live	realview_wide	mode
+mod	backpack	ELRS Backpack
+home	backpack	26	signal	status	ELRS Backpack	Off	Switch it on
+card	backpack
+footer	backpack	Backpack
+log	backpack	Backpack	backpack.log
+page	backpack		First time: set the bind phrase in the web app
+open	backpack	backpack.0	ELRS Backpack
+open	backpack	backpack.1	Recenter
+bool	backpack	head_tracking	1	Head tracking
+live	backpack	head_tracking
+enum	backpack	analog	All	Analog FPV from radio	All|Off|Custom
+live	backpack	analog
+bool	backpack	channel	1	VTx channel
+live	backpack	channel
+when	backpack	channel	analog	Custom
+bool	backpack	record	1	REC
+live	backpack	record
+when	backpack	record	analog	Custom
+bool	backpack	osd	1	OSD messages
+live	backpack	osd
+when	backpack	osd	analog	Custom
+string	backpack	bind_phrase		Bind phrase
+live	backpack	bind_phrase
+secret	backpack	bind_phrase
+mod	bfconfig	BF Configurator
+home	bfconfig	40	settings	status	BF Configurator	Idle	Connect FC over USB and open from menu
+open	bfconfig	bfconfig.0	BF Configurator
+mod	aircraft_list	Aircraft in DJI's list
+bool	aircraft_list	show_152	1	DJI Avata 2
+live	aircraft_list	show_152
+bool	aircraft_list	show_159	1	DJI Avata 360
+live	aircraft_list	show_159
+bool	aircraft_list	show_182	1	DJI Neo
+live	aircraft_list	show_182
+bool	aircraft_list	show_158	1	DJI Neo 2
+live	aircraft_list	show_158
+bool	aircraft_list	show_289	1	DJI Avata
+live	aircraft_list	show_289
+help	aircraft_list	show_289	Firmware name: DJI Neo 3
+bool	aircraft_list	show_124	1	DJI O3 Air Unit
+live	aircraft_list	show_124
+bool	aircraft_list	show_140	1	DJI O4 Air Unit
+live	aircraft_list	show_140
+bool	aircraft_list	show_141	1	DJI O4 Air Unit Pro
+live	aircraft_list	show_141
+bool	aircraft_list	show_120	1	DJI AIR 3
+live	aircraft_list	show_120
+bool	aircraft_list	show_126	1	DJI Mini 4 Pro
+live	aircraft_list	show_126

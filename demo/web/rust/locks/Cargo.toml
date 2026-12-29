@@ -1,0 +1,11 @@
+[workspace]
+
+[package]
+name = "web-locks"
+description = "File::try_lock_shared for emscripten, where Rust's own library has none"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+
+[dependencies]
+libc = "0.2"

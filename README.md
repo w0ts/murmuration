@@ -1,0 +1,80 @@
+# Murmuration
+
+A home screen and services for the DJI Goggles 3 (`zv902`, firmware `01.00.1600`), built on [tinkerglass](https://github.com/tinkerglass-org/tinkerglass).
+One screen starts DJI's own link, Analog, and fpvOS; network, web page, recordings and settings are in the same place.
+
+**Experimental, not for flying.** Most of it was tested on a computer only. It takes the radio from DJI's software; fpvOS transmits on
+5.8 GHz. Use it on the bench, propellers off, at your own risk. No warranty (LICENSE, sections 15 and 16).
+Known fault: with the front camera behind Home, the goggles can crash and restart (seen twice on 2026-12-29, each time after more than an hour). A mend is being tested.
+
+**Page:** https://w0ts.github.io/murmuration/
+**Demo in the browser:** https://w0ts.github.io/murmuration/demo/ (everything in it is made up).
+This is its source: the version of both is in `os/package/VERSION`. The demo also shows HDZero, which is not in this source.
+
+Not affiliated with, authorized or endorsed by DJI or any other maker named here.
+
+## Motivation
+
+The DJI Goggles 3 can receive more than DJI's own link: the tinkerglass community has written mods for Analog and fpvOS.
+Murmuration began in December 2026 with one pair of goggles that was to be used with all three. With many mods installed,
+receivers started one after the other at power-on, and the interface seemed to restart between modes.
+
+The aim is one clean system instead of a collection of mods: a home screen that decides what starts and when, one receiver at a
+time, and a shorter start. Safety is a condition: test from memory first, a rescue mode, a way back. Once it works well, parts of
+it may be offered to tinkerglass.
+
+## What is where
+
+| Folder | What |
+|---|---|
+| `rust/` | Home, the screen on the goggles |
+| `mods/home/` | Home's C parts: inside DJI's UI, player, switch between receivers, simulator, OSD letters |
+| `os/` | core and services: network, web page, network folder, screen sharing, AirPlay, network filter |
+| `mods/` (others) | ELRS Backpack, Aircraft List, Real View Wide, changed |
+| `forks/` | tinkerglass, Analog, fpvOS, changed. `CHANGED.txt` in each: from which commit, and which files |
+| `demo/` | what makes the browser demo out of the same source |
+| `site/`, `site.json` | the page and the finished demo on GitHub Pages, put together by the [w0ts site builder](https://github.com/w0ts/w0ts.github.io) |
+
+`home` and `tg` are links that the build uses. Pictures that the authors' READMEs show are not here; they are in the authors' repositories.
+
+## Build
+
+macOS on Apple silicon; that is where it was tried. Versions are those that were used, others may do.
+
+| Needed | For |
+|---|---|
+| Rust 1.101 by [rustup](https://rustup.rs), toolchain `stable` | all |
+| `rustup component add rust-src --toolchain stable`, `rustup target add aarch64-linux-android --toolchain stable` | the goggles |
+| Android NDK r30 (`ANDROID_NDK_HOME`, or Homebrew's `android-ndk`) | the goggles |
+| Node.js 26, pnpm 12, Python 3 | package, demo |
+| Emscripten 7.0.5 (Homebrew's `emscripten`), Google Chrome for the checks | demo |
+
+```sh
+sh tools/home.sh mac          # Home for this computer: out/home/mac/home
+sh tools/home.sh goggles      # Home for the goggles:   out/home/goggles/home
+sh tools/package.sh           # the whole package:      forks/tinkerglass/out/whole/*.zip
+bash demo/build.sh            # the demo:               demo/out/index.html      (--check: and test it in Chrome)
+```
+
+`JOBS=4` sets how many compilers run at a time. The first run loads the crates, npm packages and Rust's library for Emscripten from the internet.
+
+Simulator: `RUST=$PWD/out/home/mac/home sh mods/home/sim/run.sh` (needs SDL2). Home's tests: `sh tools/test.sh`.
+
+No file of DJI is in here, and none is needed to build. The programs for the radio chip (`forks/fpvos/assets/*.bin`)
+are the authors' own and are built from `forks/fpvos/dsp`.
+
+## Authors
+
+- tinkerglass: [Zuim](https://github.com/zuim), [grom-labs](https://toolya.dev) (toolya, natartos) and [contributors](https://github.com/tinkerglass-org/tinkerglass/graphs/contributors)
+- [Analog](https://github.com/tinkerglass-org/tinkerglass-mod-analog): MacieGx, yi5 (0x796935), LAP87 ([OpenDJI](https://github.com/LAP87/OpenDJI)), dmitrii-galantsev, IIIEBA, FLORIANSV35, Zuim, stv0g, TamairNV, wrexik and [others](forks/analog/README.md#credits); [OpenN3Display](https://github.com/nitinbngowda/OpenN3Display) by nitinbngowda
+- [fpvOS](https://github.com/bkleiner/tinkerglass-mod-fpvos): Benedikt Kleiner; from [fpvDROID](https://github.com/apoorv1in/fpvDROID), [Open8030](https://github.com/gehee/Open8030), [fpvOS](https://github.com/gehee/fpvOS), [CEVA-X tools](https://github.com/E420Z/Dji-N3-G3-ceva-x-dsp-sdk-asm-dsm)
+- [Network](https://github.com/tinkerglass-org/tinkerglass-mod-network): dmitrii-galantsev. [AirDrop](https://github.com/Quintin-Online/tinkerglass-mod-airdrop): Quintin. [Screencast](https://github.com/tinkerglass-org/tinkerglass-mod-screencast): rodrigoniebla-cyber
+- [ELRS Backpack](https://github.com/FLORIANSV35/tinkerglass-mod-backpack): FLORIANSV35, LeoArs06. [Aircraft List](https://github.com/tinkerglass-org/tinkerglass-mod-aircraft-list), [Real View Wide](https://github.com/tinkerglass-org/tinkerglass-mod-realview-wide), [OSD fonts](https://github.com/tinkerglass-org/tinkerglass-mod-osd-fonts): Zuim
+- OSD letters: [INAV](https://github.com/iNavFlight/inav-configurator), [Betaflight](https://github.com/betaflight/betaflight-configurator). Font: [Atkinson Hyperlegible](https://www.brailleinstitute.org/freefont/), Braille Institute of America
+- Home, core, services, the changes and the demo: w0ts
+
+This list may lack somebody: tell us, it will be mended. The authors named here did not make, check or approve this version.
+
+## Licence
+
+AGPL-3.0-or-later (`LICENSE`), with the additional term of toolya in `NOTICE`. Some files have other licences: `THIRD-PARTY.md`.

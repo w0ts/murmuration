@@ -1,0 +1,28 @@
+[package]
+name = "plugin-smbshare"
+description = "The card's recordings as a network folder for Finder, Explorer and Files, read only"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tg-plugin.workspace = true
+# whether an aircraft may be in the air
+tg-air.workspace = true
+# how it is found in the network
+tg-nearby.workspace = true
+# the code, the rules for paths, and who writes to the card
+plugin-airdrop.workspace = true
+# waits on many connections, reads folders and steps back for other programs, without unsafe code
+rustix = { workspace = true, features = ["event", "fs", "process"] }
+# the login that every SMB client knows (NTLMv2), and the signature of every message
+aes = { version = "0.9", default-features = false }
+cmac = "0.8"
+hmac = "0.13"
+md-5 = { version = "0.11", default-features = false }
+md4 = { version = "0.11", default-features = false }
+rc4 = "0.2"
+sha2 = { version = "0.11", default-features = false }
+
+[lints]
+workspace = true

@@ -1,0 +1,56 @@
+network	name	Text
+network	mode	Choice	hotspot
+network	mode	Choice	join
+network	ap_open	Switch
+network	hotspot_5g	Switch
+network	channel	Number	1
+network	channel	Number	13
+network	channel_5g	Choice	36
+network	channel_5g	Choice	40
+network	channel_5g	Choice	44
+network	channel_5g	Choice	48
+network	country	Text
+network	band	Choice	2.4 GHz
+network	band	Choice	5 GHz, channels 36 to 48
+network	band	Choice	5 GHz
+network	band	Choice	2.4 and 5 GHz
+network	known	Choice	1
+network	known	Choice	2
+network	known	Choice	3
+network	known	Choice	4
+network	known	Choice	5
+network	known	Choice	6
+network	known	Choice	7
+network	known	Choice	8
+network	ssid	Text
+network	psk	Text
+network	ssid_2	Text
+network	psk_2	Text
+network	ssid_3	Text
+network	psk_3	Text
+network	ssid_4	Text
+network	psk_4	Text
+network	ssid_5	Text
+network	psk_5	Text
+network	ssid_6	Text
+network	psk_6	Text
+network	ssid_7	Text
+network	psk_7	Text
+network	ssid_8	Text
+network	psk_8	Text
+smbshare	changes	Switch
+airplay	code	Switch
+airplaytv	code	Text
+backpack	bind_phrase	Text
+backpack	head_tracking	Switch
+backpack	channel	Choice	Ask on screen
+backpack	channel	Choice	Change at once
+backpack	channel	Choice	Do nothing
+backpack	record	Switch
+betaflight	craft_name	Text
+firewall	block_dji	Switch
+firewall	other	Choice	allow
+firewall	other	Choice	block
+firewall	other	Choice	ask
+firewall	ports	Switch
+firewall	add	Text

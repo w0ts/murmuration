@@ -1,0 +1,23 @@
+[package]
+name = "plugin-betaflight"
+description = "Sets up a flight controller with Betaflight, on the goggles' USB-C port"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tg-plugin.workspace = true
+tg-air.workspace = true
+# room for its file on a full storage
+tg-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# the serial line, without unsafe code
+rustix = { workspace = true, features = ["event", "fs", "termios"] }
+
+[dev-dependencies]
+# the made-up flight controller's end of the line
+rustix = { workspace = true, features = ["pty"] }
+
+[lints]
+workspace = true

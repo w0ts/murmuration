@@ -1,0 +1,114 @@
+This is a modified version of https://github.com/tinkerglass-org/tinkerglass-mod-analog
+based on commit dbc0350b37caee41b86cf798416254bb7f9ebe20 of 2026-12-29.
+Changed by w0ts in December 2026. New files and changes: Copyright (c) 2026 w0ts, under the licence of this folder,
+or that of the file where it names another one.
+
+  changed  README.md
+  changed  aircraft_switch.c
+  changed  assets/tile.rgba
+  changed  channels.c
+  changed  contract.json
+  changed  entry.c
+  changed  files_lock.h
+  changed  gen/tg_analog_contract.h
+  changed  hook/cp_hook.c
+  changed  hook/cp_mrc4.h
+  changed  hook/hook.c
+  new      hook/side_chip.h
+  changed  mod.json
+  new      now_dir.h
+  changed  playback.c
+  changed  quickbar.c
+  new      radio_between.h
+  new      radio_obey.h
+  new      radio_rec.h
+  new      radio_say.h
+  new      radio_signs.h
+  new      radio_status.h
+  new      radio_want.h
+  changed  record.c
+  changed  record.h
+  new      recorder.h
+  new      recorder_move.h
+  changed  see_through.c
+  changed  see_through.h
+  new      signal_bars.h
+  changed  stock_ui.c
+  changed  stock_ui.h
+  changed  test/channels.test.ts
+  new      test/console.test.ts
+  new      test/console_test.c
+  new      test/cp_side_test.c
+  changed  test/entry.test.ts
+  changed  test/entry_test.c
+  new      test/frame_gone_test.c
+  new      test/frame_ring.test.ts
+  new      test/frame_ring_test.c
+  changed  test/hud_test.c
+  new      test/leftover.test.ts
+  new      test/leftover_test.c
+  new      test/load.test.ts
+  new      test/load_test.c
+  new      test/obey.test.ts
+  new      test/obey_service.c
+  new      test/obey_test.c
+  new      test/panel_blur.test.ts
+  new      test/panel_blur_test.c
+  new      test/radio_signs.test.ts
+  new      test/radio_signs_test.c
+  changed  test/screen_fake.c
+  changed  test/screen_test.c
+  changed  test/service_test.c
+  changed  test/settings_test.c
+  new      test/side.test.ts
+  new      test/side_chip_test.c
+  new      test/side_direct_test.c
+  new      test/side_scan_test.c
+  changed  test/sync_test.c
+  new      view/alive.h
+  new      view/camera.c
+  new      view/camera.h
+  new      view/camera_view.h
+  new      view/chip_tune.h
+  new      view/console.h
+  changed  view/fm_cvbs_demod.c
+  changed  view/fm_cvbs_demod.h
+  new      view/frame_ring.h
+  changed  view/hud.c
+  changed  view/hud.h
+  changed  view/iq_pack.h
+  changed  view/later.h
+  new      view/leftover.h
+  changed  view/load.c
+  changed  view/load.h
+  changed  view/logstamp.c
+  new      view/panel_blur.h
+  changed  view/quickkey.c
+  changed  view/quickkey.h
+  changed  view/radio.c
+  changed  view/radio.h
+  new      view/radio_hung.h
+  new      view/radio_unhang.h
+  new      view/ready.h
+  changed  view/scan.c
+  changed  view/screen.c
+  changed  view/screen.h
+  changed  view/service.c
+  changed  view/service.h
+  changed  view/settings.c
+  changed  view/settings.h
+  new      view/side.h
+  new      view/side_direct.h
+  new      view/side_scan.h
+  new      view/step.h
+  changed  view/view.c
+  left out docs/screenshots/aircraft-list.png
+  left out docs/screenshots/bottom-menu.png
+  left out docs/screenshots/channel-list.png
+  left out docs/screenshots/channel-matrix.png
+  left out docs/screenshots/noise.png
+  left out docs/screenshots/settings-search.png
+  left out docs/screenshots/settings1.png
+  left out docs/screenshots/settings2.png
+  left out docs/screenshots/settings3.png
+  left out docs/screenshots/spectrum.png

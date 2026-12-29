@@ -1,0 +1,130 @@
+//! Visitors: who has no login gets one page with a receiver's picture, when the user has switched that on. Nothing else is answered to
+//! them, and what they get never comes from the whole screen: see [`crate::feed`].
+
+use super::*;
+use crate::feed::Feed;
+use crate::page::VIDEO;
+
+/// Each more is one more copy over the Wi-Fi beside the receiver's radio: the pictures are made only once. And one of the
+/// [`WATCHERS`] is always left for who is in.
+pub const VISITORS: usize = 2;
+const NONE: &str = "No video";
+/// Ending it and beginning anew takes us a moment each time: not as often as somebody comes and goes.
+const GUESTS_AGAIN: Duration = Duration::from_secs(1);
+
+impl Serving {
+    /// `None`: it is not for visitors.
+    pub(super) fn visit(&mut self, request: &Request, client: &Client) -> Option<Does> {
+        if request.path != VIDEO.as_bytes() {
+            return answer::visitor(request).map(Does::Take);
+        }
+        // it costs work, so another site's page cannot begin it
+        if !request.is_ours {
+            return None;
+        }
+        let is_full = self.visitors() >= VISITORS || self.visitors() + self.watchers() >= WATCHERS;
+        // why there is none is not for visitors
+        let none = || Some(Does::Take(answer::busy(request.head, NONE)));
+        if is_full || !self.has_feed() {
+            return none();
+        }
+        if request.head {
+            return Some(Does::Take(answer::live_head()));
+        }
+        if !self.has_guests() {
+            return none();
+        }
+        self.is_live(client);
+        let head = answer::live_head().bytes;
+        Some(Does::Visit(Viewer::new(head, false)))
+    }
+
+    /// A receiver runs, and nothing forbids it to anybody.
+    fn has_feed(&self) -> bool {
+        May::around(&self.config.card) == May::Slowly && Feed::find(&self.config.root()).is_some()
+    }
+
+    fn has_guests(&mut self) -> bool {
+        self.mind_visitors();
+        if self.guests.is_none() && Instant::now() >= self.next_guests {
+            let root = self.config.root();
+            // without it there is no video, and its page asks again
+            self.guests = Feed::find(&root)
+                .zip(self.bell.try_clone().ok())
+                .and_then(|(feed, bell)| Show::feed(feed, root, bell).ok());
+        }
+        self.guests.is_some()
+    }
+
+    pub(super) fn feed_to(&mut self, client: &mut Client) -> io::Result<()> {
+        // what still waits for it goes with it
+        if self.guests.as_ref().is_none_or(Show::is_cut) {
+            return Err(ErrorKind::NotConnected.into());
+        }
+        client.show(self.guests.as_ref(), None, None)
+    }
+
+    pub(super) fn visitors(&self) -> usize {
+        let visits = |c: &&Client| matches!(c.does, Does::Visit(_));
+        self.clients.iter().flatten().filter(visits).count()
+    }
+
+    /// Who is in goes before visitors.
+    pub(super) fn make_room(&mut self) {
+        if self.watchers() + self.visitors() >= WATCHERS {
+            let visits =
+                |c: &Option<Client>| c.as_ref().is_some_and(|c| matches!(c.does, Does::Visit(_)));
+            if let Some(last) = self.clients.iter_mut().rfind(|c| visits(c)) {
+                *last = None;
+            }
+        }
+    }
+
+    /// The receiver's picture has ended, or the last visitor is gone.
+    pub(super) fn mind_visitors(&mut self) {
+        if self.guests.as_ref().is_some_and(Show::is_cut) {
+            self.send_away();
+        } else if self.visitors() == 0 {
+            self.no_guests();
+        }
+    }
+
+    fn no_guests(&mut self) {
+        if self.guests.take().is_some() {
+            self.next_guests = Instant::now() + GUESTS_AGAIN;
+        }
+    }
+
+    fn send_away(&mut self) {
+        self.no_guests();
+        for client in &mut self.clients {
+            client.take_if(|c| matches!(c.does, Does::Visit(_)));
+        }
+    }
+
+    pub(super) fn look_at_visitors(&mut self) {
+        if self.visitors() == 0 {
+            return;
+        }
+        if May::around(&self.config.card) != May::Slowly {
+            return self.send_away();
+        }
+        if let Some(show) = &self.guests {
+            show.slowly(self.watchers() > 0);
+        }
+        for client in self.clients.iter_mut().flatten() {
+            if let Does::Visit(viewer) = &mut client.does {
+                viewer.beat();
+            }
+        }
+    }
+
+    /// Where the login page asks again: the first page would only show the video.
+    pub(super) fn way_in(&self) -> &'static str {
+        if self.config.video {
+            LOGIN
+        } else {
+            RECORDINGS
+        }
+    }
+}

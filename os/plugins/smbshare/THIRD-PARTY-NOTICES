@@ -1,0 +1,10 @@
+This plugin contains no third-party fonts or assets. It is built with these Rust crates:
+
+rustix, linux-raw-sys                               Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+aes, bitflags, block-buffer, cfg-if, cipher, cmac,
+cmov, cpubits, cpufeatures, crypto-common, ctutils,
+dbl, digest, errno, hmac, hybrid-array, inout, itoa,
+libc, md-5, md4, rc4, serde, serde_core, serde_json,
+sha2, typenum                                       MIT OR Apache-2.0
+memchr                                              Unlicense OR MIT
+zmij                                                MIT

@@ -1,0 +1,35 @@
+[package]
+name = "plugin-airplay"
+description = "Shows the screen of a Mac, sent by our own program there"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# the other direction, a plugin of its own: the goggles' picture on a TV
+tv = []
+
+[dependencies]
+tg-plugin.workspace = true
+# how the goggles are found in the network
+tg-nearby.workspace = true
+tg-screen.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# sockets that share a port, waiting on many of them, without unsafe code
+rustix = { workspace = true, features = ["event", "net"] }
+# DJI's video, for the TV, and room for the paired phones on a full storage
+tg-sys.workspace = true
+# Apple's pairing is made of these public standards
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+crypto-bigint = { version = "0.5", default-features = false }
+ed25519-dalek = { version = "2", default-features = false, features = ["fast"] }
+hkdf = "0.12"
+sha2 = { version = "0.10", default-features = false }
+x25519-dalek = { version = "2", default-features = false, features = ["static_secrets"] }
+
+[dev-dependencies]
+tg-screen = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

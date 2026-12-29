@@ -1,0 +1,24 @@
+[package]
+name = "home-pages"
+description = "Home's pages, without unsafe code"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+home-ui.workspace = true
+# who has the radio
+home-radio.workspace = true
+home-disk.workspace = true
+# the live background
+home-flock.workspace = true
+# the date of a recording in the goggles' time zone
+tg-sys.workspace = true
+# one number of the system: "do not follow a link"
+libc.workspace = true
+# the signature of a drone's call
+hmac.workspace = true
+sha2.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

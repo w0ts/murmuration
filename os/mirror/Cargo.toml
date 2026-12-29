@@ -1,0 +1,13 @@
+[package]
+name = "tg-mirror"
+description = "For the Mac: its screen in the goggles, over the cable or the Wi-Fi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+plugin-airplay = { workspace = true, features = ["tv"] }
+tg-sys.workspace = true
+
+[lints]
+workspace = true

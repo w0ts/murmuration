@@ -1,0 +1,28 @@
+[workspace]
+
+[package]
+name = "home-web"
+description = "Home for the browser"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+
+[lib]
+crate-type = ["staticlib"]
+
+[features]
+# the version has this page (build.sh looks)
+mac-app = []
+
+[dependencies]
+home-app = { path = "../../tree/rust/app" }
+
+# the small pictures of the web page
+tg-panel = { path = "../../tree/os/plugins/panel" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

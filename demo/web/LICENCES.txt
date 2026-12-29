@@ -1,0 +1,10 @@
+Goggles demo. Copyright (c) 2026 w0ts and the authors below. AGPL-3.0-or-later.
+Source: https://github.com/w0ts/murmuration
+Not made, approved or supported by DJI. Names of products belong to their owners.
+Drones, recordings, logs and networks: made up. Recordings and front camera show a computed landscape, by w0ts: no camera, no flight pictures.
+
+Home, its toolkit (tinkerglass, Copyright (c) 2026 Zuim) and the web page: AGPL-3.0-or-later.
+Button sounds: Soft click, Chime, Bubble, Wood, Tick, from tinkerglass, Copyright (c) 2026 Zuim, AGPL-3.0-or-later. Power-on and recording sounds: w0ts, AGPL-3.0-or-later. DJI's own sounds are not in the demo.
+Letters: Atkinson Hyperlegible, Copyright 2020 Braille Institute of America, Inc., SIL OFL 1.1.
+Rust crates: libc, hmac, sha2, digest, crypto-common, block-buffer, hybrid-array, typenum, cfg-if, ctutils, cmov, cpufeatures: MIT OR Apache-2.0.
+Rust's standard library: MIT OR Apache-2.0. Emscripten: MIT. musl: MIT. Their texts follow below.

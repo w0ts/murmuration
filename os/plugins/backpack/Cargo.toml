@@ -1,0 +1,16 @@
+[package]
+name = "plugin-backpack"
+description = "Starts the part mods/backpack, which talks to an ExpressLRS radio beside the Wi-Fi, and does what the radio wants"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tg-plugin.workspace = true
+tg-air.workspace = true
+# room for its file on a full storage
+tg-sys.workspace = true
+rustix = { workspace = true, features = ["process"] }
+
+[lints]
+workspace = true

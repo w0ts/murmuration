@@ -1,0 +1,12 @@
+[package]
+name = "tg-air"
+description = "Whether an aircraft may be in the air, for services that must not disturb one"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tg-receivers.workspace = true
+
+[lints]
+workspace = true

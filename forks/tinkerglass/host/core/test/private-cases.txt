@@ -1,0 +1,109 @@
+# What a report leaves out. All made up. Read by the tests of tinkerglass's filter, of the web page's copy of it, and of Home (`name`, `named`).
+# Fields are parted by a tab; \t in a text is a tab.
+# drop: the whole line goes. keep: nothing changes. hide: what is left of it. name: known on these goggles. named: what is left of it when those names are known.
+
+drop	[ZV902] GNSS: index 3 svid 12 elevation 41 zimuth 203
+drop	[ZV902] GNSS: timestamp 1798500000
+drop	[ZV902] GNSS: altitude 412.5
+drop	index 3 svid 12 elevation 41 zimuth 203
+drop	gpsLat=12.3
+drop	gpsLat=123456780
+drop	homeLatitude: 12.3
+drop	latitudeE7: 123456780
+drop	Latitude_deg: 12.3
+drop	the latitude is 12.3
+drop	drone_lon=7
+drop	home point set
+drop	at 12.3456, 76.5432
+drop	at 12.3456 N 76.5432 E
+drop	at (-12.3456/-176.5432)
+drop	fix 123456780,765432100
+drop	fix 123456780 -765432100
+drop	gps fix 412.125
+drop	pass: made-up
+drop	pass=made-up
+drop	passwd=x
+drop	pwd made=1 pwd: made-up
+drop	key=made-up-1
+drop	key="made up"
+drop	token=0a1b2c3d4e
+drop	secret: x
+drop	hotspot: Ann's phone joined
+drop	DHCPACK(wlan0) Anns-phone
+drop	dnsmasq: Anns-phone
+drop	client hostname Anns-phone
+drop	Ann's iPhone is there
+drop	android-0a1b2c3d4e is there
+drop	the card is nearly full: 2026-06-20 09-00 Made Up Whoop is deleted, the oldest
+drop	no subtitles for Made Up Whoop: no space
+drop	x=12.345678 y=76.543210
+drop	x=-12.345678, y=-76.543210
+drop	at 12.3456\t76.5432
+drop	fix 123456780\t765432100
+drop	12°20'44.4"N 76°32'35.6"E
+drop	12 deg 20.74 min
+drop	lat_deg=12.3
+drop	lon_deg: 76.5
+drop	"lat_e7":123456780
+drop	"lon_e7": 765432100
+drop	GNGGA,101112.00,1220.7407,N,07632.5926,E,1,12,0.5,400.0,M
+drop	$GNGGA,101112.00,,,,,0
+drop	peer 02 0a 0b 0c 0d 0e
+drop	00000010  02 0A 0B 0C 0D 0E 0F 10  ........
+
+keep	latency 21.500000 ms, plate 1.5, long 12, lon=3
+keep	0xDEADBEEF0123 at 0xffffffc008b76000
+keep	20261229T101112 started
+keep	10.00.67.17 and 01.00.1600
+keep	[   12.345678] usb 1-1: new
+keep	12:34:56.789 pid 1234
+keep	serial console on ttyS0
+keep	serial number success
+keep	key=114 pressed
+keep	key: BACK
+keep	0x7fdb8c3a10f2 in libc.so
+keep	at=202612291011
+keep	boot=0f1e2d3c-4b5a-4678-9abc-def012345678
+keep	pts 1234567 1267890
+keep	lat=21.5 ms
+keep	0.123 0.456 0.789
+keep	2026-12-29 10:11:12 started
+keep	sha256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+keep	255.255.255.0 127.0.0.1 0.0.0.0
+keep	sn len: 14
+keep	CONFIG_ARM64_VA_BITS
+keep	cpu 10 20 30 40 50 60 70
+keep	took 0.123456 s, 12 frames, max 0.234567 s
+keep	temp 45°, 10 min
+keep	GGA is a word
+keep	load 1.25 1.50 2.75
+keep	version 1234.5678.9abc.1
+keep	late_e7
+keep	1.9.0.1234
+
+hide	addr=fe80::1a2b:3cff:fe4d:5e6f%wlan0 up	addr=x::x%wlan0 up
+hide	addr=fe80::1	addr=x::x
+hide	from 2001:db8:1:2:3:4:5:6.	from x::x.
+hide	peer 020a0b0c0d0e lost	peer xx:xx:xx:xx:xx:xx lost
+hide	peer 020A0B0C0D0E lost	peer xx:xx:xx:xx:xx:xx lost
+hide	log_02_0a_0b_0c_0d_0e.txt	log_xx:xx:xx:xx:xx:xx.txt
+hide	found 1581fmadeup00x7k2 there	found (left out) there
+hide	drone_1581fmadeup00x7k2.log	drone_(left out).log
+hide	drone_1581FMADEUP00X7K2.log	drone_(left out).log
+hide	of 9xyzt1a0042qrs	of (left out)
+hide	2026-06-20 09-00 Made Up Whoop.mov is there	2026-06-20 09-00 (left out)
+hide	peer 020a.0b0c.0d0e lost	peer xx:xx:xx:xx:xx:xx lost
+hide	S/N: 0123456789	S/N: (left out)
+hide	"s/n":"0123456789"	"s/n":"(left out)"
+
+name	Blue Whoop
+name	crux|3
+name	m7
+name	a
+name	200
+name	DJI
+name	Attic (5 GHz)
+name	abc
+named	on 'Attic (5 GHz)', abc, ABC, abcs, a, 200, dji, barns	on '(left out)', (left out), ABC, abcs, a, 200, dji, barns
+named	BLUE WHOOP, Blue Whoops, (crux|3) m7. M7 am7	(left out), Blue Whoops, ((left out)) (left out). M7 am7
+named	Analog on R5, DJI off	Analog on R5, DJI off

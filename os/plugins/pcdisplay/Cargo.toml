@@ -1,0 +1,16 @@
+[package]
+name = "plugin-pcdisplay"
+description = "The goggles as a computer's screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tg-plugin.workspace = true
+tg-screen.workspace = true
+
+[dev-dependencies]
+tg-screen = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

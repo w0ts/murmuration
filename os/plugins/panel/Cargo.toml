@@ -1,0 +1,9 @@
+[package]
+name = "tg-panel"
+description = "What the goggles' panel shows, as small pictures. It only reads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

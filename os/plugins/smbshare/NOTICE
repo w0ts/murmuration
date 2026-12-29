@@ -1,0 +1,11 @@
+Network folder for tinkerglass's goggles system: a plugin in Rust.
+Copyright (c) 2026 w0ts. AGPL-3.0-or-later.
+
+Written new, from Microsoft's open specifications (MS-SMB2, MS-NLMP, MS-SRVS, MS-FSCC). What today's clients ask in practice was
+checked against this project; no code of it is in here:
+
+smb-server (https://github.com/paltaio/rust-smb-server), Copyright Palta.io        MIT
+
+Not affiliated with, authorized, or endorsed by Apple, Microsoft or DJI. Finder, iPhone, iPad and Mac are trademarks of Apple Inc.
+Windows is a trademark of Microsoft Corporation. DJI, Goggles 3, and related product names are trademarks of SZ DJI Technology
+Co., Ltd.

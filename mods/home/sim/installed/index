@@ -1,0 +1,20 @@
+tinkerglass-index 1
+version 0.5.0-home
+id 0123abcd
+sdk 1.9.0
+mod core.display 1.2.0 core
+mod core.menu 1.1.2 core
+mod core.settings 1.9.0 core
+mod core.hub 1.0.0 core
+mod core.link 1.2.0 core
+mod analog 0.9.0 mod
+mod twotoz_analog 0.1.99 mod
+mod fpvos 0.1.0 mod
+mod open_ofdm 0.2.4 mod
+mod home 0.1.0 mod
+mod pcdisplay 0.6.0 mod
+mod qol 0.1.0 mod
+mod realview_wide 0.7.0 mod
+mod backpack 0.3.3 mod
+mod bfconfig 0.2.1 mod
+mod aircraft_list 1.2.0 mod

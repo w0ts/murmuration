@@ -1,0 +1,14 @@
+This plugin contains no third-party fonts or assets. It is built with these Rust crates:
+
+rustix, linux-raw-sys                               Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+bitflags, libc, errno, cfg-if, cpufeatures          MIT OR Apache-2.0
+serde, serde_core, serde_json, itoa                 MIT OR Apache-2.0
+memchr                                              Unlicense OR MIT
+zmij, generic-array                                 MIT
+curve25519-dalek, ed25519-dalek, x25519-dalek       BSD-3-Clause
+subtle                                              BSD-3-Clause
+aead, block-buffer, chacha20, chacha20poly1305,
+cipher, crypto-bigint, crypto-common, digest,
+ed25519, hkdf, hmac, inout, opaque-debug,
+poly1305, rand_core, sha2, signature, typenum,
+universal-hash, zeroize                             MIT OR Apache-2.0

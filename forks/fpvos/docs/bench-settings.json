@@ -1,0 +1,153 @@
+{
+  "config": {
+    "air_control": {
+      "type": "bool",
+      "label": "VTX control",
+      "default": false,
+      "live": true,
+      "help": "Camera and encoder settings to VTX."
+    },
+    "max_bitrate": {
+      "type": "enum",
+      "label": "Max bit rate",
+      "default": "No limit",
+      "options": ["No limit", "6 Mbps", "8 Mbps", "10 Mbps", "12 Mbps", "15 Mbps", "18 Mbps", "20 Mbps", "22 Mbps", "25 Mbps", "30 Mbps", "35 Mbps", "40 Mbps"],
+      "live": true,
+      "help": "Upper limit of the video bit rate.",
+      "when": {"air_control": true}
+    },
+    "strips": {
+      "type": "enum",
+      "label": "Strips",
+      "default": "Off",
+      "options": ["Off", "2", "3", "4"],
+      "live": true,
+      "help": "Lower latency, 1080p. Bench tested only.",
+      "when": {"air_control": true}
+    },
+    "refresh_sync": {
+      "type": "bool",
+      "label": "Refresh sync",
+      "default": false,
+      "live": true,
+      "help": "Camera locked to the screen refresh.",
+      "when": {"air_control": true}
+    },
+    "video_strategy": {
+      "type": "enum",
+      "label": "Video strategy",
+      "default": "Race",
+      "options": ["Race", "Wing"],
+      "live": true,
+      "help": "Wing: more range, lowest rate MCS -1.",
+      "when": {"air_control": true}
+    },
+    "max_exposure": {
+      "type": "enum",
+      "label": "Max exposure",
+      "default": "No limit",
+      "options": ["No limit", "1 ms", "2 ms", "3 ms", "4 ms", "5 ms", "6 ms", "8 ms", "10 ms"],
+      "live": true,
+      "help": "Shorter: less motion blur, darker.",
+      "when": {"air_control": true}
+    },
+    "anti_flicker": {
+      "type": "enum",
+      "label": "Anti-flicker",
+      "default": "Off",
+      "options": ["Off", "50 Hz", "60 Hz"],
+      "live": true,
+      "help": "Mains frequency.",
+      "when": {"air_control": true}
+    },
+    "ev": {
+      "type": "enum",
+      "label": "Exposure (EV)",
+      "default": "0",
+      "options": ["-1.0", "-0.7", "-0.3", "0", "+0.3", "+0.7", "+1.0"],
+      "live": true,
+      "help": "Exposure compensation.",
+      "when": {"air_control": true}
+    },
+    "white_balance": {
+      "type": "enum",
+      "label": "White balance",
+      "default": "Auto",
+      "options": ["Auto", "Temperature", "Lock current"],
+      "live": true,
+      "help": "Lock current: colours frozen.",
+      "when": {"air_control": true}
+    },
+    "wb_kelvin": {
+      "type": "int",
+      "label": "White balance temperature",
+      "default": 5500,
+      "min": 4000,
+      "max": 7000,
+      "step": 100,
+      "unit": " K",
+      "live": true,
+      "when": {"white_balance": "Temperature", "air_control": true}
+    },
+    "saturation": {
+      "type": "enum",
+      "label": "Saturation",
+      "default": "Auto",
+      "options": ["Auto", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
+      "live": true,
+      "when": {"air_control": true}
+    },
+    "contrast": {
+      "type": "enum",
+      "label": "Contrast",
+      "default": "Auto",
+      "options": ["Auto", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
+      "live": true,
+      "when": {"air_control": true}
+    },
+    "sharpness": {
+      "type": "enum",
+      "label": "Sharpness",
+      "default": "Auto",
+      "options": ["Auto", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
+      "live": true,
+      "when": {"air_control": true}
+    },
+    "noise_reduction": {
+      "type": "enum",
+      "label": "Noise reduction (3D)",
+      "default": "Auto",
+      "options": ["Off", "Low", "Medium", "High", "Auto"],
+      "live": true,
+      "help": "High: motion smear.",
+      "when": {"air_control": true}
+    },
+    "rotate": {
+      "type": "enum",
+      "label": "Rotate",
+      "default": "Off",
+      "options": ["Off", "180 degrees"],
+      "live": true,
+      "help": "Upside-down camera. Short video dropout.",
+      "when": {"air_control": true}
+    },
+    "scene": {
+      "type": "enum",
+      "label": "Scene",
+      "default": "Race",
+      "options": ["Race", "Standard"],
+      "live": true,
+      "help": "Not on the BETAFPV P1.",
+      "when": {"air_control": true}
+    },
+    "focus": {
+      "type": "enum",
+      "label": "Focus mode",
+      "default": "Auto",
+      "options": ["Auto", "On", "Off"],
+      "live": true,
+      "help": "More bit rate for the centre.",
+      "when": {"air_control": true}
+    }
+  }
+}

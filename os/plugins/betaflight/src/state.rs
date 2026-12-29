@@ -1,0 +1,133 @@
+//! Where a change that stopped in the middle left the flight controller, in words.
+
+use crate::keep::Kept;
+use crate::values::{shown, Part, Values};
+
+/// Home shows no longer note.
+const NOTE: usize = 160;
+const NAMED: usize = 2;
+
+/// The profile that is active is neither the pilot's nor the one that was asked for: with rates or PIDs that they do not expect.
+fn astray(now: &Values, pilots: &Values, asked: &Values) -> Option<String> {
+    let one = |what: &str, of: fn(&Values) -> Option<u8>| {
+        let (now, pilots) = (of(now)?, of(pilots)?);
+        (now != pilots && of(asked) != Some(now)).then(|| {
+            (
+                format!("{what} profile {}", shown(now)),
+                shown(pilots).to_string(),
+            )
+        })
+    };
+    let all = [
+        one("rate", |v| v.rate_profile),
+        one("PID", |v| v.pid_profile),
+    ];
+    let (is, shall): (Vec<_>, Vec<_>) = all.into_iter().flatten().unzip();
+    (!is.is_empty()).then(|| format!("Active: {}, edited: {}", is.join(", "), shall.join(", ")))
+}
+
+fn changed(from: &Values, to: &Values, now: &Values) -> Vec<Part> {
+    let mut parts = from.parts(to);
+    // a profile that is not active cannot be seen
+    parts.retain(|p| p.is_in(now) && !matches!(p, Part::RateProfile(_) | Part::PidProfile(_)));
+    parts
+}
+
+/// After at least one command. `from`: before it, `now`: read afterwards.
+pub fn stopped(why: &str, from: &Values, to: &Values, now: &Values) -> String {
+    let parts = changed(from, to, now);
+    let names: Vec<String> = parts.iter().take(NAMED).map(Part::label).collect();
+    let more = parts.len().saturating_sub(NAMED);
+    let named = match (names.is_empty(), more) {
+        (true, _) => "Changed. Check the values".into(),
+        (_, 0) => format!("Changed: {}", names.join(", ")),
+        _ => format!("Changed: {} +{more}", names.join(", ")),
+    };
+    let text = |changed: String| {
+        let all = [Some(why.to_string()), astray(now, from, to), Some(changed)];
+        let all: Vec<String> = all.into_iter().flatten().collect();
+        format!("{}. Not saved", all.join(". "))
+    };
+    Some(text(named))
+        .filter(|t| t.len() < NOTE)
+        .unwrap_or_else(|| text("Partly changed".into()))
+}
+
+/// For the page, as long as a change is not finished.
+pub fn unfinished(kept: Option<&Kept>, now: &Values) -> Option<String> {
+    let kept = kept?;
+    let begun = kept.begun.as_ref()?;
+    let pilots = if begun.back { &begun.to } else { &kept.at };
+    let astray = astray(now, pilots, &begun.to).map_or(String::new(), |a| format!(". {a}"));
+    Some(if begun.back {
+        format!("Restore interrupted{astray}. Select Finish restore")
+    } else {
+        format!("Last change interrupted{astray}. Finish or restore")
+    })
+}
+
+/// Before everything is kept for good. `all`: also what was changed and not saved has to be settled.
+pub fn is_left(kept: Option<&Kept>, all: bool) -> Result<(), String> {
+    match kept {
+        Some(k) if k.begun.as_ref().is_some_and(|b| b.back) => Err("Finish restore first".into()),
+        Some(k) if k.begun.is_some() => Err("Finish or restore the last change first".into()),
+        Some(k) if all && !k.saved && k.is_changed() => Err("Save or restore changes first".into()),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_longest_text_fits() {
+        let from = Values {
+            name: Some("a".into()),
+            rate_profile: Some(0),
+            pid_profile: Some(0),
+            ..Values::default()
+        };
+        let to = Values {
+            name: Some("b".into()),
+            ..Values::default()
+        };
+        let now = Values {
+            name: Some("b".into()),
+            rate_profile: Some(3),
+            pid_profile: Some(3),
+            ..Values::default()
+        };
+        let longest = "Invalid response from flight controller";
+        for why in [longest, "Drone armed"] {
+            let said = stopped(why, &from, &to, &now);
+            assert!(said.contains("Active: rate profile 4, PID profile 4, edited: 1, 1"));
+            assert!(said.len() < NOTE && said.contains("hanged"), "{said}");
+        }
+        let kept = Kept::before(None, &from, crate::keep::Begun { to, back: false });
+        assert!(unfinished(Some(&kept), &now).unwrap().len() < NOTE);
+        assert!(is_left(Some(&kept), false).is_err());
+    }
+
+    #[test]
+    fn the_pilots_profile_is_the_one_from_before() {
+        let profile = |p| Values {
+            rate_profile: Some(p),
+            ..Values::default()
+        };
+        let begun = |back| crate::keep::Begun {
+            to: profile(1),
+            back,
+        };
+        let said = |back, now| {
+            let kept = Kept::before(None, &profile(0), begun(back));
+            unfinished(Some(&kept), &profile(now)).unwrap()
+        };
+        // from 1 to 2, and it did not begin: 1 is the pilot's
+        assert!(!said(false, 0).contains("edited:"));
+        assert!(!stopped("x", &profile(0), &profile(1), &profile(0)).contains("edited:"));
+        assert!(said(false, 2).contains("Active: rate profile 3, edited: 1"));
+        // on the way back it is the one from before all changes
+        assert!(said(true, 0).contains("Active: rate profile 1, edited: 2"));
+    }
+}

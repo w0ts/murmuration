@@ -1,0 +1,16 @@
+home.0	90	Home	Aircraft, receivers and settings		mods/home/bin/home		app	
+core.settings.0	100	tinkerglass	The installed mods: their switches, settings, status and logs	core/assets/settings-icon.rgba	core/bin/tinkerglass_settings	
+analog.0	200	Analog FPV	Tune the analog radio, search the band	mods/analog/assets/icon.rgba	mods/analog/bin/channels	
+pcdisplay.0	200	PC Display	Use the goggles as a PC monitor	mods/pcdisplay/assets/icon.rgba	mods/pcdisplay/bin/pcdisplay_bridge	-b
+fpvos.0	210	fpvOS	Channel of the air unit		mods/fpvos/bin/channels	
+open_ofdm.0	210	OpenOFDM	Watch OpenOFDM 5.8 GHz channels	mods/open_ofdm/assets/icon.rgba	mods/open_ofdm/bin/channels	
+backpack.0	210	ELRS Backpack	ExpressLRS radio link		mods/backpack/bin/backpack	toggle	toggle	backpack/backpack.state
+fpvos.1	211	Pair fpvOS	CH 15, then pairing button on air unit		mods/fpvos/bin/channels	--pair
+open_ofdm.1	211	Settings	All settings, in tabs		mods/open_ofdm/bin/channels	--settings	app	
+backpack.1	211	Recenter head tracking	Current view as center		mods/backpack/bin/backpack	recenter	action	
+open_ofdm.2	212	Recordings	Playback, MP4 export, delete		mods/open_ofdm/bin/recordings		app	
+backpack.2	212	Start ELRS Backpack at power-on			mods/backpack/bin/backpack	autostart	hidden	
+open_ofdm.3	213	What do these do?	Main settings reference		mods/open_ofdm/bin/explain		hidden	
+bfconfig.0	240	BF Configurator	Betaflight VTX, Rates, PID over USB MSP		mods/bfconfig/bin/bfconfig		app	
+twotoz_analog.0	299	Band Search & Channels	One analog mod at a time is recommended; another one installed does no harm.	mods/twotoz_analog/assets/icon.rgba	mods/twotoz_analog/bin/analog_channels		app	
+analog.1	500	Analog quick bar	Band and channel at the foot of the picture		mods/analog/bin/quickbar		hidden	

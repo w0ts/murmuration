@@ -1,0 +1,10 @@
+The core for tinkerglass's goggles system: it decides which of our plugins runs. In Rust.
+Copyright (c) 2026 w0ts
+
+Licensed under the GNU Affero General Public License v3.0 or later. See ../LICENSE.
+
+It runs beside tinkerglass and uses its folders and the form of its log.
+The crates it is built with keep their own licences.
+
+Not affiliated with, authorized, or endorsed by DJI. DJI, Goggles 3, and related
+product names are trademarks of SZ DJI Technology Co., Ltd.

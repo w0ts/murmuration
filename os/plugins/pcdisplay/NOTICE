@@ -1,0 +1,3 @@
+PC display for tinkerglass's goggles system: a plugin in Rust. Copyright (c) 2026 w0ts. AGPL-3.0-or-later.
+
+Written new. It starts PC Display's program of tinkerglass (mods/pcdisplay, AGPL-3.0-or-later, by Zuim); no code of it is in here.

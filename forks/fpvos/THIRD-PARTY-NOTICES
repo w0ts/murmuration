@@ -1,0 +1,12 @@
+tinkerglass-mod-fpvos does not bundle proprietary binaries.
+
+Open-source references and derived components:
+- tinkerglass SDK & mod template (AGPL-3.0-or-later) — https://github.com/tinkerglass-org/tinkerglass
+- apoorv1in/fpvDROID AR8030 PHY, LDPC, video stream & OSD (GPL-2.0-or-later) — https://github.com/apoorv1in/fpvDROID
+- gehee/Open8030 wireless protocol documentation (MIT) — https://github.com/gehee/Open8030
+- gehee/fpvOS ground/air architecture (GPL-3.0) — https://github.com/gehee/fpvOS
+- gehee/kestrel-gnd Refresh Sync (LEAD), video modes & air unit power limits (GPL-3.0) — https://github.com/gehee/kestrel-gnd
+- gehee/kestrel-air air unit power levels, names and messages (GPL-3.0) — https://github.com/gehee/kestrel-air
+- E420Z/Dji-N3-G3-ceva-x-dsp-sdk-asm-dsm CEVA-X ISA/VPU/DMA reference & tooling (AGPL-3.0) — https://github.com/E420Z/Dji-N3-G3-ceva-x-dsp-sdk-asm-dsm
+- tinkerglass-org/tinkerglass-mod-analog session, Select Aircraft row & recording (AGPL-3.0-or-later) — https://github.com/tinkerglass-org/tinkerglass-mod-analog
+- earlynerd/tinkerglass-mod-open-ofdm Select Aircraft row, recording & clip polling (AGPL-3.0-or-later) — https://github.com/earlynerd/tinkerglass-mod-open-ofdm

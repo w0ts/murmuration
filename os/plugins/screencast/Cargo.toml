@@ -1,0 +1,16 @@
+[package]
+name = "plugin-screencast"
+description = "The drone's video on a PC, over USB or the goggles' network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tg-plugin.workspace = true
+# DJI's video library, and UDP that knows its network
+tg-sys.workspace = true
+# waits on connections, sets their options and reads the clock without unsafe code
+rustix = { workspace = true, features = ["event", "net", "time"] }
+
+[lints]
+workspace = true

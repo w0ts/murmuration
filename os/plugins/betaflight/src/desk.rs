@@ -1,0 +1,695 @@
+//! The service's page: what is on it, and what a pressed row does. Nothing here talks to the flight controller: a press
+//! changes a draft, and only a "Yes" on a page that lists everything makes a [`Task`].
+
+use tg_air::{Air, Question};
+use tg_plugin::{Page, Row};
+
+use crate::list::{changes, on_off, place, power, Item};
+use crate::state::{is_left, unfinished};
+use crate::values::{is_name, shown, Rates, Spot, Values, Vtx, AXES};
+use crate::work::{Edit, Seen, Task};
+
+/// Home shows 12 rows, the note among them.
+const ITEMS: usize = 7;
+/// Before MSP 1.45 small flight controllers had 3 rate profiles; since then all have 4.
+const RATE_PROFILES: [u8; 2] = [3, 4];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    Vtx,
+    Rates,
+    RatesOf(usize),
+    Pids,
+    PidsOf(usize),
+    Battery,
+    Actions,
+    Number(Spot),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Asking {
+    task: Task,
+    items: Vec<Item>,
+    /// Which of them are shown.
+    from: usize,
+    note: &'static str,
+    yes: &'static str,
+    air: Option<Question>,
+}
+
+/// What the user has done so far.
+#[derive(Clone, Debug, Default)]
+pub struct Desk {
+    path: Vec<Place>,
+    draft: Values,
+    asking: Option<Asking>,
+    /// For the note, until the next press.
+    said: String,
+    pub busy: bool,
+}
+
+/// A yes.
+#[derive(Debug, PartialEq)]
+pub struct Yes {
+    pub task: Task,
+    pub answered: Option<Question>,
+}
+
+/// With how it is now, or a warning, in the row itself.
+fn says(row: Row, state: &str) -> Row {
+    Row {
+        state: state.into(),
+        ..row
+    }
+}
+
+fn row(id: &str, label: &str, value: &str, help: &str) -> Row {
+    Row {
+        id: id.into(),
+        label: label.into(),
+        help: help.into(),
+        state: String::new(),
+        value: value.into(),
+    }
+}
+
+impl Desk {
+    /// Another flight controller, or none.
+    pub fn clear(&mut self) {
+        *self = Desk::default();
+    }
+
+    /// How an order ended.
+    pub fn done(&mut self, said: &Result<String, String>) {
+        self.busy = false;
+        self.draft = if said.is_ok() {
+            Values::default()
+        } else {
+            self.draft.clone()
+        };
+        self.said = said.clone().unwrap_or_else(|why| why);
+    }
+
+    fn wanted(&self, seen: &Seen) -> Values {
+        let now = seen.craft.as_ref().map(|c| c.values.clone());
+        now.unwrap_or_default().with(&self.draft)
+    }
+
+    fn open_changes(&self, seen: &Seen) -> Vec<Item> {
+        let craft = seen.craft.as_ref();
+        craft.map_or(vec![], |c| changes(c, &c.values, &self.draft))
+    }
+
+    // ---- presses
+
+    pub fn pressed(&mut self, seen: &Seen, air: Air, name: &str, id: &str) -> Option<Yes> {
+        if self.busy || seen.craft.is_none() {
+            return None;
+        }
+        self.said.clear();
+        if let Some(asking) = self.asking.clone() {
+            return self.answer(asking, air, id);
+        }
+        match id {
+            "back" => {
+                self.path.pop();
+            }
+            "vtx" => self.path.push(Place::Vtx),
+            "rates" => self.path.push(Place::Rates),
+            "pids" => self.path.push(Place::Pids),
+            "battery" => self.path.push(Place::Battery),
+            "actions" => self.path.push(Place::Actions),
+            "name" => self.name(name),
+            "write" | "save" | "put_back" | "finish" | "calibrate" | "restart" | "update_mode" => {
+                self.ask(seen, air, id)
+            }
+            "rate_profile" | "pid_profile" => self.profile(seen, air, id == "rate_profile"),
+            "band" | "channel" | "power" | "pit" => self.vtx(seen, id),
+            _ => self.numbers(seen, id),
+        }
+        None
+    }
+
+    fn name(&mut self, name: &str) {
+        match name {
+            "" => self.said = "Enter \"New craft name\" above, then press".into(),
+            name if is_name(name) => self.draft.name = Some(name.into()),
+            _ => self.said = "Up to 16 characters, no accents".into(),
+        }
+    }
+
+    fn vtx(&mut self, seen: &Seen, what: &str) {
+        let Some((craft, vtx)) = seen.craft.as_ref().zip(self.wanted(seen).vtx) else {
+            return;
+        };
+        let bands = craft.bands.len() as u8;
+        let has = |v: &Vtx| craft.mhz(v.band, v.channel) != 0;
+        // the next one that the table has
+        let next_band = |v: &Vtx| Vtx {
+            band: v.band % bands.max(1) + 1,
+            channel: v.channel.max(1),
+            ..v.clone()
+        };
+        let next_channel = |v: &Vtx| Vtx {
+            channel: v.channel % 8 + 1,
+            ..v.clone()
+        };
+        let find = |step: &dyn Fn(&Vtx) -> Vtx| {
+            std::iter::successors(Some(step(&vtx)), |v| Some(step(v)))
+                .take(8)
+                .find(|v| has(v))
+        };
+        let new = match what {
+            "band" => find(&next_band),
+            "channel" if vtx.band == 0 => None,
+            "channel" => find(&next_channel),
+            "power" if craft.powers.is_empty() => None,
+            "power" => Some(Vtx {
+                power: vtx.power % craft.powers.len() as u8 + 1,
+                ..vtx.clone()
+            }),
+            _ => Some(Vtx {
+                pit: !vtx.pit,
+                ..vtx.clone()
+            }),
+        };
+        match new {
+            Some(new) => self.draft.vtx = Some(new),
+            None => self.said = "No other values in the VTX table".into(),
+        }
+    }
+
+    /// Its values are another profile's: so it is written alone, and at once.
+    fn profile(&mut self, seen: &Seen, air: Air, is_rates: bool) {
+        let Some(craft) = &seen.craft else {
+            return;
+        };
+        if !self.open_changes(seen).is_empty() {
+            self.said = "Write or discard changes first".into();
+            return;
+        }
+        let next =
+            |now: Option<u8>, count: u8| Some(now.unwrap_or(0).wrapping_add(1) % count.max(1));
+        let new = craft.identity.api.1 >= 45;
+        self.draft = if is_rates {
+            Values {
+                rate_profile: next(craft.values.rate_profile, RATE_PROFILES[usize::from(new)]),
+                ..Values::default()
+            }
+        } else {
+            Values {
+                pid_profile: next(craft.values.pid_profile, craft.status.pid_profiles),
+                ..Values::default()
+            }
+        };
+        self.ask(seen, air, "write");
+        if self.asking.is_none() {
+            // it was refused: nothing is left of it
+            self.draft = Values::default();
+        }
+    }
+
+    fn numbers(&mut self, seen: &Seen, id: &str) {
+        let axis = |prefix: &str| {
+            id.strip_prefix(prefix)
+                .and_then(|a| AXES.iter().position(|x| *x == a))
+        };
+        if let Some(a) = axis("rates.") {
+            return self.path.push(Place::RatesOf(a));
+        }
+        if let Some(a) = axis("pids.") {
+            return self.path.push(Place::PidsOf(a));
+        }
+        if let Some(spot) = Spot::all().find(|s| id == spot_id(*s)) {
+            match spot {
+                Spot::ThrottleKind => self.step(seen, spot, "next"),
+                _ => self.path.push(Place::Number(spot)),
+            }
+            return;
+        }
+        if let Some(Place::Number(spot)) = self.path.last().copied() {
+            self.step(seen, spot, id);
+        }
+    }
+
+    fn step(&mut self, seen: &Seen, spot: Spot, how: &str) {
+        let now = self.wanted(seen);
+        let (Some(value), Some(craft)) = (now.get(spot), &seen.craft) else {
+            return;
+        };
+        let (low, high) = now.limits(spot, craft.identity.api.1);
+        let (small, big) = spot.steps();
+        let new = match how {
+            "more" => value.saturating_add(small),
+            "much_more" => value.saturating_add(big),
+            "less" => value.saturating_sub(small),
+            "much_less" => value.saturating_sub(big),
+            "next" if value >= high => low,
+            "next" => value + 1,
+            _ => return,
+        };
+        // low above high: its neighbours leave no room
+        let new = new.max(low).min(high);
+        if low > high || new == value {
+            self.said = "Limit reached".into();
+            return;
+        }
+        let new = now.set(spot, new);
+        match spot.profile_kind() {
+            None => self.draft.battery = new.battery,
+            Some(true) => self.draft.rates = active(new.rate_profile, new.rates),
+            Some(false) => self.draft.pids = active(new.pid_profile, new.pids),
+        }
+    }
+
+    // ---- questions
+
+    fn ask(&mut self, seen: &Seen, air: Air, id: &str) {
+        let Some(craft) = &seen.craft else {
+            return;
+        };
+        if let Some(why) = refuses(craft.status.armed, air) {
+            self.said = why.into();
+            return;
+        }
+        let unsaved = seen.kept.as_ref().filter(|k| !k.saved && k.is_changed());
+        let open = !self.open_changes(seen).is_empty();
+        if open && id != "write" {
+            self.said = "Write or discard changes first".into();
+            return;
+        }
+        let settles = matches!(id, "finish" | "put_back" | "restart" | "update_mode");
+        if let (Err(why), false) = (is_left(seen.kept.as_ref(), false), settles) {
+            self.said = why;
+            return;
+        }
+        if id == "calibrate" && unsaved.is_some() {
+            self.said = "Calibration saves all values. Save or restore changes first".into();
+            return;
+        }
+        let Some((task, items, note, yes)) = question(seen, &self.draft, id) else {
+            return;
+        };
+        self.asking = Some(Asking {
+            task,
+            items,
+            from: 0,
+            note,
+            yes,
+            air: air.question(),
+        });
+    }
+
+    fn answer(&mut self, asking: Asking, air: Air, id: &str) -> Option<Yes> {
+        let more = asking.from + ITEMS;
+        match id {
+            "more" if more < asking.items.len() => {
+                self.asking = Some(Asking {
+                    from: more,
+                    ..asking
+                })
+            }
+            "no" => {
+                self.asking = None;
+                // chosen with one press, so it goes with one
+                if self.draft.rate_profile.or(self.draft.pid_profile).is_some() {
+                    self.draft = Values::default();
+                }
+            }
+            "forget" => (self.asking, self.draft) = (None, Values::default()),
+            "yes" if more >= asking.items.len() => {
+                self.asking = None;
+                if !air.allows(asking.air) {
+                    self.said = "Another drone may be flying. Check again".into();
+                    return None;
+                }
+                self.busy = true;
+                return Some(Yes {
+                    task: asking.task,
+                    answered: asking.air,
+                });
+            }
+            _ => {}
+        }
+        None
+    }
+
+    // ---- the page
+
+    pub fn page(&self, seen: &Seen, air: Air) -> Page {
+        let Some(craft) = &seen.craft else {
+            let note = if seen.missing.is_empty() {
+                "Connect flight controller to USB-C"
+            } else {
+                &seen.missing
+            };
+            return Page {
+                note: note.into(),
+                rows: vec![],
+            };
+        };
+        if let Some(asking) = &self.asking {
+            return asking.page(
+                matches!(asking.task, Task::Write(_)) && !self.open_changes(seen).is_empty(),
+            );
+        }
+        let mut rows = match self.path.last() {
+            None => self.top(seen),
+            Some(place) => self.inner(seen, *place),
+        };
+        if !self.path.is_empty() {
+            rows.push(row("back", "Back", "", ""));
+        }
+        let still = refuses(craft.status.armed, air).or(craft.only_shown());
+        let note = match (self.said.as_str(), self.busy) {
+            (_, true) => "Working. Do not unplug".into(),
+            ("", _) => unfinished(seen.kept.as_ref(), &craft.values)
+                .unwrap_or_else(|| still.unwrap_or(self.hint(seen)).into()),
+            (said, _) => said.into(),
+        };
+        Page { note, rows }
+    }
+
+    fn hint(&self, seen: &Seen) -> &'static str {
+        let craft = seen.craft.as_ref();
+        match self.path.last() {
+            Some(Place::Vtx) if craft.is_some_and(|c| !c.has_vtx) => {
+                "No VTX response. Connect the drone battery"
+            }
+            Some(Place::Pids | Place::PidsOf(_)) if craft.is_some_and(|c| c.has_sliders) => {
+                "PID sliders active: Betaflight Configurator may overwrite the PIDs"
+            }
+            Some(_) => "Changes are written after confirmation",
+            None => "Remove propellers. Changes are written after confirmation",
+        }
+    }
+
+    fn top(&self, seen: &Seen) -> Vec<Row> {
+        let Some(craft) = &seen.craft else {
+            return vec![];
+        };
+        let why = craft.status.why_not_armed().join(", ");
+        let arming = if why.is_empty() {
+            String::new()
+        } else {
+            format!("Arming disabled: {why}")
+        };
+        let volts = if craft.voltage == 0 {
+            String::new()
+        } else {
+            format!("{}.{:02} V", craft.voltage / 100, craft.voltage % 100)
+        };
+        let about = format!("{}, {}", craft.identity.name(), craft.identity.board);
+        let mut rows = vec![says(row("about", &about, &volts, ""), &arming)];
+        if craft.only_shown().is_some() {
+            return rows;
+        }
+        let open = self.open_changes(seen).len();
+        if open > 0 {
+            rows.push(row(
+                "write",
+                "Write the changes",
+                &open.to_string(),
+                "Review before writing",
+            ));
+        }
+        let kept = seen.kept.as_ref();
+        let begun = kept.and_then(|k| k.begun.as_ref()).map(|b| b.back);
+        if let Some(back) = begun {
+            let label = if back {
+                "Finish restore"
+            } else {
+                "Finish the last change"
+            };
+            rows.push(says(row("finish", label, "", ""), "Interrupted"));
+        }
+        if let Some(kept) = kept.filter(|k| k.is_changed()) {
+            if !kept.saved && begun.is_none() {
+                let save = row("save", "Save to flight controller", "", "");
+                rows.push(says(save, "Unsaved changes are lost at power-off"));
+            }
+            // one that stopped goes on: "finish" is the same then
+            if kept.differs_now() && begun != Some(true) {
+                rows.push(row(
+                    "put_back",
+                    "Restore previous values",
+                    "",
+                    "Undo of written changes",
+                ));
+            }
+        }
+        let v = self.wanted(seen);
+        let channel = v.vtx.as_ref().map_or("none".into(), |x| place(craft, x));
+        let profile = |p: Option<u8>| p.map_or(String::new(), |p| format!("profile {}", shown(p)));
+        rows.extend([
+            row("vtx", "VTX", &channel, ""),
+            row("rates", "Rates", &profile(v.rate_profile), ""),
+            row("pids", "PIDs", &profile(v.pid_profile), ""),
+            row("battery", "Battery limits", "", ""),
+            row(
+                "name",
+                "Craft name",
+                v.name.as_deref().unwrap_or(""),
+                "Source: New craft name",
+            ),
+            row("actions", "Calibrate and restart", "", ""),
+        ]);
+        rows
+    }
+
+    fn inner(&self, seen: &Seen, at: Place) -> Vec<Row> {
+        let v = &self.wanted(seen);
+        let spots = |all: &[Spot]| {
+            all.iter()
+                .filter_map(|s| spot_row(v, *s))
+                .collect::<Vec<_>>()
+        };
+        match at {
+            Place::Vtx => vtx_rows(seen, v),
+            Place::Rates => {
+                let kind = v
+                    .rate_profile
+                    .and_then(|p| v.rates.get(&p))
+                    .map_or("", Rates::kind_name);
+                let mut rows = vec![profile_row("rate_profile", v.rate_profile, kind)];
+                rows.extend(axis_rows(v, "rates", rates_of));
+                rows.extend(spots(&[Spot::ThrottleKind, Spot::ThrottleLimit]));
+                rows
+            }
+            Place::Pids => {
+                let mut rows = vec![profile_row("pid_profile", v.pid_profile, "")];
+                rows.extend(axis_rows(v, "pids", pids_of));
+                rows
+            }
+            Place::RatesOf(a) => spots(&rates_of(a)),
+            Place::PidsOf(a) => spots(&pids_of(a)),
+            Place::Battery => spots(&[
+                Spot::CellLowest,
+                Spot::CellWarning,
+                Spot::CellFull,
+                Spot::Capacity,
+            ]),
+            Place::Actions => vec![
+                row(
+                    "calibrate",
+                    "Calibrate accelerometer",
+                    "",
+                    "Drone level and motionless",
+                ),
+                row("restart", "Restart flight controller", "", ""),
+                row(
+                    "update_mode",
+                    "Update mode (DFU)",
+                    "",
+                    "Firmware flashing over USB",
+                ),
+            ],
+            Place::Number(spot) => number_rows(v, spot),
+        }
+    }
+}
+
+fn rates_of(axis: usize) -> [Spot; 3] {
+    [Spot::RcRate(axis), Spot::Super(axis), Spot::Expo(axis)]
+}
+
+fn pids_of(axis: usize) -> [Spot; 3] {
+    [Spot::P(axis), Spot::I(axis), Spot::D(axis)]
+}
+
+/// A row for each axis, with its three numbers.
+fn axis_rows(values: &Values, prefix: &str, of: fn(usize) -> [Spot; 3]) -> Vec<Row> {
+    let numbers = |axis| {
+        let all = of(axis)
+            .into_iter()
+            .filter_map(|s| values.get(s))
+            .map(|n| n.to_string());
+        all.collect::<Vec<_>>().join(" / ")
+    };
+    let make = |(a, axis): (usize, &&str)| row(&format!("{prefix}.{axis}"), axis, &numbers(a), "");
+    AXES.iter().enumerate().map(make).collect()
+}
+
+/// Only the profile that is in use.
+fn active<T: Clone>(
+    profile: Option<u8>,
+    all: std::collections::BTreeMap<u8, T>,
+) -> std::collections::BTreeMap<u8, T> {
+    all.into_iter()
+        .filter(|(p, _)| Some(*p) == profile)
+        .collect()
+}
+
+fn refuses(armed: bool, air: Air) -> Option<&'static str> {
+    if armed {
+        return Some("Drone armed. Read only");
+    }
+    (air == Air::Armed).then_some("Drone armed. Read only")
+}
+
+type Question4 = (Task, Vec<Item>, &'static str, &'static str);
+
+fn question(seen: &Seen, draft: &Values, id: &str) -> Option<Question4> {
+    let craft = seen.craft.as_ref()?;
+    let kept = seen.kept.as_ref();
+    Some(match id {
+        "write" => {
+            let items = changes(craft, &craft.values, draft);
+            let task = Task::Write(Box::new(Edit { from: craft.values.clone(), to: draft.clone(), back: false }));
+            (!items.is_empty()).then_some((task, items, "Write to flight controller:", "Write"))?
+        }
+        "put_back" => {
+            let kept = kept?;
+            let now = kept.now.with(&craft.values);
+            let items = changes(craft, &now, &kept.old);
+            let task = Task::Write(Box::new(Edit { from: now, to: kept.old.clone(), back: true }));
+            (task, items, "Restore on flight controller:", "Restore")
+        }
+        "finish" => {
+            let kept = kept?;
+            let begun = kept.begun.clone()?;
+            let now = kept.now.with(&craft.values);
+            let items = changes(craft, &now, &begun.to);
+            let task = Task::Write(Box::new(Edit { from: now, to: begun.to, back: begun.back }));
+            (task, items, "Remaining changes:", "Finish")
+        }
+        "save" => {
+            let kept = kept?;
+            let items = changes(craft, kept.stored.as_ref().unwrap_or(&kept.old), &kept.now);
+            (Task::Save, items, "Save permanently:", "Save")
+        }
+        "calibrate" => (Task::Calibrate, vec![], "Calibrate accelerometer? Drone must be level and still", "Calibrate"),
+        "restart" => (Task::Restart, vec![], "Restart flight controller? Unsaved changes are lost", "Restart"),
+        "update_mode" => (
+            Task::UpdateMode,
+            vec![],
+            "Start update mode (DFU)? For flashing from a computer. Drone not usable meanwhile. To exit: disconnect USB and battery",
+            "Start update mode",
+        ),
+        _ => return None,
+    })
+}
+
+impl Asking {
+    fn page(&self, can_forget: bool) -> Page {
+        let shown = self.items.iter().skip(self.from).take(ITEMS);
+        let mut rows: Vec<Row> = shown
+            .enumerate()
+            .map(|(i, (what, how))| row(&format!("item.{i}"), what, how, ""))
+            .collect();
+        let left = self.items.len().saturating_sub(self.from + ITEMS);
+        if left > 0 {
+            let more = row("more", "Show all", &left.to_string(), "");
+            rows.push(says(more, "Required before confirming"));
+        } else {
+            let air = self
+                .air
+                .map(|q| format!("{}. Confirm only if no drone is flying", q.text()));
+            rows.push(says(row("yes", self.yes, "", ""), &air.unwrap_or_default()));
+        }
+        rows.push(row("no", "Cancel", "", ""));
+        if can_forget {
+            rows.push(row("forget", "Discard changes", "", ""));
+        }
+        Page {
+            note: self.note.into(),
+            rows,
+        }
+    }
+}
+
+fn spot_id(spot: Spot) -> String {
+    format!("n.{}", spot.label())
+}
+
+fn spot_row(values: &Values, spot: Spot) -> Option<Row> {
+    let value = values.get(spot)?;
+    Some(row(&spot_id(spot), &spot.label(), &spot.show(value), ""))
+}
+
+fn profile_row(id: &str, profile: Option<u8>, kind: &str) -> Row {
+    let value = profile.map_or("?".into(), |p| shown(p).to_string());
+    let kind = if kind.is_empty() {
+        String::new()
+    } else {
+        format!("Rates type: {kind}")
+    };
+    says(row(id, "Profile", &value, ""), &kind)
+}
+
+fn number_rows(values: &Values, spot: Spot) -> Vec<Row> {
+    let Some(value) = values.get(spot) else {
+        return vec![];
+    };
+    let (small, big) = spot.steps();
+    let now = spot.show(value);
+    [
+        ("much_more", '+', big),
+        ("more", '+', small),
+        ("less", '-', small),
+        ("much_less", '-', big),
+    ]
+    .iter()
+    .map(|(id, sign, step)| {
+        let by = match spot {
+            Spot::CellLowest | Spot::CellWarning | Spot::CellFull => spot.show(*step),
+            _ => step.to_string(),
+        };
+        row(id, &format!("{} {sign}{by}", spot.label()), &now, "")
+    })
+    .collect()
+}
+
+fn vtx_rows(seen: &Seen, wanted: &Values) -> Vec<Row> {
+    let (Some(craft), Some(vtx)) = (&seen.craft, &wanted.vtx) else {
+        return vec![];
+    };
+    if craft.bands.is_empty() || craft.powers.is_empty() {
+        let why = "Load a VTX table in Betaflight Configurator";
+        return vec![
+            row("about", &place(craft, vtx), "", ""),
+            says(row("no_table", "No VTX table", "", ""), why),
+        ];
+    }
+    let band = usize::from(vtx.band)
+        .checked_sub(1)
+        .and_then(|b| craft.bands.get(b));
+    let letter = band.map_or("none".into(), |b| b.letter.to_string());
+    let mhz = place(craft, vtx);
+    vec![
+        says(row("band", "Band", &letter, ""), &mhz),
+        says(
+            row("channel", "Channel", &vtx.channel.to_string(), ""),
+            &mhz,
+        ),
+        says(
+            row("power", "Power", &power(craft, vtx), ""),
+            "High power on the ground: cooling required",
+        ),
+        row("pit", "Pit mode", on_off(vtx.pit), "Minimum power"),
+    ]
+}
+
+#[cfg(test)]
+#[path = "desk_tests.rs"]
+mod tests;

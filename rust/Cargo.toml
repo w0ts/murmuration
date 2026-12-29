@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = ["ui", "radio", "disk", "flock", "home", "app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+
+[workspace.dependencies]
+libc = "0.2"
+# as in os/
+hmac = "0.13"
+sha2 = { version = "0.11", default-features = false }
+tg-sys = { path = "../os/sys" }
+home-ui = { path = "ui" }
+home-radio = { path = "radio" }
+home-disk = { path = "disk" }
+home-flock = { path = "flock" }
+home-pages = { path = "home" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# It draws 30 or 60 pictures a second. The rest waits for the user, and is small
+[profile.release.package.home-flock]
+opt-level = 3
+
+# every order of events, in seconds
+[profile.test.package.home-radio]
+opt-level = 2

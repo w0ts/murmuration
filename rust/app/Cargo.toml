@@ -1,0 +1,23 @@
+[package]
+name = "home-app"
+description = "The home screen. It decides what starts; nothing else does"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "home"
+path = "src/main.rs"
+
+[dependencies]
+home-ui.workspace = true
+home-pages.workspace = true
+home-radio.workspace = true
+home-disk.workspace = true
+
+[dev-dependencies]
+hmac.workspace = true
+sha2.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

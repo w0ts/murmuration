@@ -1,0 +1,7 @@
+Betaflight setup, a service of tinkerglass. AGPL-3.0-or-later.
+
+What it can do, its order, and that a disarmed aircraft is checked before every change come from "Betaflight Configurator" for
+tinkerglass 0.2.1 by kalabayevaltair (AGPL-3.0-or-later). The code is new. The form of the messages and the limits of the values were
+read in Betaflight's own source (GPL-3.0), versions 4.1 to 2025.12.
+
+Betaflight and Betaflight Configurator are other projects; this one is not theirs.

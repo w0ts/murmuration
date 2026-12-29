@@ -1,0 +1,31 @@
+[package]
+name = "tg-core"
+description = "Decides what runs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# ends a plugin together with the programs it started, without unsafe code
+rustix = { workspace = true, features = ["fs", "net", "process", "stdio", "time"] }
+signal-hook = { version = "0.3", default-features = false }
+tg-plugin.workspace = true
+# room for the settings on a full storage
+tg-sys.workspace = true
+# whether the screen is free, and no aircraft needs it
+tg-screen.workspace = true
+
+[[bin]]
+name = "tinkerglass_core"
+path = "src/main.rs"
+
+# Plugins that misbehave, for the tests
+[[bin]]
+name = "test-plugins"
+path = "testpack/main.rs"
+test = false
+
+[lints]
+workspace = true
