@@ -19,10 +19,11 @@ def change(name, *pairs):
     file.write_text(text)
 
 
-change("ui/src/lib.rs", ("pub mod child;\n", f"pub mod child;\n{HERE}mod made_up;\n"))
+change("ui/src/lib.rs", ("pub mod child;\n", f"pub mod child;\n{HERE}mod made_up;\n"),
+       ("    pub(crate) fn tg_ui_popup_video()", f"    {ELSEWHERE}    pub(crate) fn tg_ui_popup_video()"))
 change("ui/src/child.rs",
        ("use std::process::{Child, Command, ExitStatus, Stdio};\n", f"{ELSEWHERE}pub use std::process::Child;\nuse std::process::ExitStatus;\n{ELSEWHERE}use std::process::{{Command, Stdio}};\n"),
-       ("use crate::tg;\n", f"{HERE}pub use crate::made_up::{{end, end_later, start, start_with_us, Child}};\nuse crate::tg;\n"),
+       ("use crate::tg;\n", f"{HERE}pub use crate::made_up::{{end, end_later, give_picture, start, start_with_us, Child}};\nuse crate::tg;\n"),
        *((f"\n{comment}\npub fn {name}(", f"\n{comment}\n{ELSEWHERE}pub fn {name}(") for comment, name in [
            ("/// Starts it with pipes to and from it, which never make us wait. It ends first when the goggles run out of memory", "start"),
            ("/// Starts one that is never on without us, with our own output. It, too, ends first when the memory runs out", "start_with_us"),
@@ -34,8 +35,10 @@ change("ui/src/child.rs", ("use std::os::unix::process::{CommandExt, ExitStatusE
        ("use std::os::fd::AsFd;\n", f"{ELSEWHERE}use std::os::fd::AsFd;\n"), ("use std::os::fd::AsRawFd;\n", f"{ELSEWHERE}use std::os::fd::AsRawFd;\n"),
        ("use std::path::{Path, PathBuf};\n", f"use std::path::Path;\n{ELSEWHERE}use std::path::PathBuf;\n"),
        ('#[cfg(not(target_os = "android"))]\nfn score()', '#[cfg(not(any(target_os = "android", target_os = "emscripten")))]\nfn score()'),
-       ("const FIRST_TEXT:", f"{ELSEWHERE}const FIRST_TEXT:"), ("fn first_to_go(", f"{ELSEWHERE}fn first_to_go("), ("fn without_waiting(", f"{ELSEWHERE}fn without_waiting("))
-for name in ["home/src/player.rs", "home/src/previews.rs", "home/src/making.rs", "app/src/room.rs"]:
+       ("const FIRST_TEXT:", f"{ELSEWHERE}const FIRST_TEXT:"), ("fn first_to_go(", f"{ELSEWHERE}fn first_to_go("), ("fn without_waiting(", f"{ELSEWHERE}fn without_waiting("),
+       # nor has it a screen's memory to give away
+       ("const PICTURE: &str", f"{ELSEWHERE}const PICTURE: &str"), ("pub fn give_picture(", f"{ELSEWHERE}pub fn give_picture("))
+for name in ["home/src/player.rs", "home/src/previews.rs", "home/src/making.rs", "app/src/room.rs", "app/src/all_drones.rs"]:
     change(name, ("use std::process::{Child, ", "use home_ui::child::Child;\nuse std::process::{"))
 
 # the goggles have to start first, and a page in a browser has nothing else to do

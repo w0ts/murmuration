@@ -36,7 +36,16 @@ impl App {
         let installed = |engine: &str| parts.installed(engine);
         let engine = |source: Source| engine_for(fleet, &installed, source);
         let refusal = |engine: &str, source: Source, label: &str| refusal(brought, engine, source, label);
-        let around = Around { now: self.now, place: self.place, fleet, engine: &engine, installed: &installed, refusal: &refusal, lives: &child::is_there };
+        let around = Around {
+            now: self.now,
+            place: self.place,
+            fleet,
+            engine: &engine,
+            installed: &installed,
+            refusal: &refusal,
+            lives: &child::is_there,
+            up: &|| Some(tg::since_power_on()),
+        };
         let mut t = Turn::new(around, radio);
         let said = then(receive, search, &mut t, busy);
         let wishes = t.wishes;

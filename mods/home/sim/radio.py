@@ -1,6 +1,6 @@
 """A made-up radio, and the listener that hears it: "this drone is on", signed, into Home's socket (rust/home/src/offers.rs).
 
-radio.py ROOT ready        radio 1 is paired, "robin 65" has the name "whoop" on it. Before Home starts
+radio.py ROOT ready        radio 1 is paired, "Swift 75" has the name "whoop" on it. Before Home starts
 radio.py ROOT call NAME    five times a second, until ROOT/radio.pid is another one's or gone. NAME: "armed" the drone "whoop" is armed;
                            "elrs" only the ELRS Backpack is heard; "false" the key is another one
 """
@@ -28,7 +28,7 @@ def ready(root: pathlib.Path) -> None:
     home.mkdir(parents=True, exist_ok=True)
     (home / "radios").write_text(f"radio=1|0|{KEY.hex()}\n")
     crafts = (pathlib.Path(__file__).parent / "aircraft").read_text()
-    (home / "aircraft").write_text(crafts.replace("robin 65\n", f"robin 65\nradio={WHOOP.ljust(10, bytes(1)).hex()}\n"))
+    (home / "aircraft").write_text(crafts.replace("Swift 75\n", f"Swift 75\nradio={WHOOP.ljust(10, bytes(1)).hex()}\n"))
 
 
 def heard(what: str, counter: int) -> bytes:

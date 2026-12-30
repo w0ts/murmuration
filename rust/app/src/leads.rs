@@ -66,7 +66,7 @@ mod tests {
     use super::*;
 
     const A: Name = *b"whoop\0\0\0\0\0";
-    const B: Name = *b"crux\0\0\0\0\0\0";
+    const B: Name = *b"Merlin\0\0\0\0";
 
     fn see(leads: &mut Leads, on: &[Name], now: i64) -> Option<Name> {
         leads.see(on, |_| true, now);

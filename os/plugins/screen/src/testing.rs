@@ -51,11 +51,12 @@ pub fn no_aircraft(folder: &Folder) {
     folder.put(MOD, "");
     folder.put("proc/sys/kernel/random/boot_id", "this-start\n");
     folder.put("proc/5/stat", "");
+    folder.put("proc/uptime", "100.00 1.00\n");
     dji(folder, "linked=0\narmed=0\nlost=0");
 }
 
 /// What Home says of DJI's link.
 pub fn dji(folder: &Folder, link: &str) -> PathBuf {
-    let text = format!("boot=this-start\npid=5\n{link}\n");
+    let text = format!("boot=this-start\npid=5\n{link}\nat=100000\n");
     folder.put("data/tinkerglass/run/radio/dji", &text)
 }

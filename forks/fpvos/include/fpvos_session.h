@@ -36,7 +36,9 @@ enum {
     FPVOS_END_SCREEN,       /* no picture possible, so nothing to transmit for */
     FPVOS_END_SETTING,      /* a setting has changed that it cannot change to */
     FPVOS_END_REFUSED,      /* another receiver of ours has the radio: it was not touched */
-    FPVOS_END_NO_MODE       /* the air unit does not send the size of video asked for */
+    FPVOS_END_NO_MODE,      /* the air unit does not send the size of video asked for */
+    FPVOS_END_HOT,          /* the goggles are too hot to transmit */
+    FPVOS_END_BLIND         /* they do not know how hot they are */
 };
 
 #define FPVOS_SESSION_FAILS     4       /* failures in a row before it gives up */
@@ -56,6 +58,7 @@ static inline int fpvos_session_again(fpvos_session_policy *p, int code, int64_t
     case FPVOS_END_LOST:
     case FPVOS_END_SETTING:
     case FPVOS_END_NO_MODE:
+    case FPVOS_END_HOT:
         p->fails = 0;   /* the radio works */
         return 1;
     default:
@@ -75,6 +78,11 @@ static inline int fpvos_lock_held(const char *path) {
 
 /* A file in run/fpvos. 0, or -1 when it does not fit. */
 int fpvos_run_file(char *out, size_t cap, const char *name);
+
+/* The radio core cut the transmitter off for heat, and none has been seen to send again since: run/fpvos/hot with this boot's id. The receiver
+ * notes it the moment it sees it, so that it holds however it ends. was_hot: that, or the session's word (FPVOS_WAS_HOT_ENV). -1: not noted */
+int fpvos_was_hot(void);
+int fpvos_hot_note(int hot);
 
 /* Take the radio for this process and its children, until they have all ended. -1: *why says who has it. */
 int fpvos_radio_claim(const char **why);

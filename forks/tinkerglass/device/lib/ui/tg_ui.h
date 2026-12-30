@@ -63,6 +63,9 @@ typedef struct tg_ui tg_ui;
 /* 1: screens and popups opened from now on have their canvas (7.9 MB) in the goggles' video memory, if enough of it is free. A
  * canvas of tg_ui_open_canvas stays in ordinary memory */
 void tg_ui_canvas_video(int on);
+/* The open popup's frames when they lie in video memory (tg_popvideo.h), else -1: for a program that is started now and shows them. It
+ * needs the descriptor under this number, and the number in TG_POPVIDEO_ENV. The descriptor stays the toolkit's */
+int tg_ui_popup_video(void);
 /* Take the screen and the buttons. `app` names the log component. NULL (and a
  * log line) if the display, the lease or the fonts are unavailable. */
 tg_ui *tg_ui_open(const char *app);

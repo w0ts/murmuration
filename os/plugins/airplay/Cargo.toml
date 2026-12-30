@@ -7,13 +7,15 @@ license.workspace = true
 
 [features]
 # the other direction, a plugin of its own: the goggles' picture on a TV
-tv = []
+tv = ["dep:plugin-share"]
 
 [dependencies]
 tg-plugin.workspace = true
 # how the goggles are found in the network
 tg-nearby.workspace = true
 tg-screen.workspace = true
+# the goggles' picture for the TV
+plugin-share = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 # sockets that share a port, waiting on many of them, without unsafe code

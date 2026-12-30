@@ -33,13 +33,31 @@ fn draw_tile(c: &mut impl Canvas, b: Area, t: &Tile) {
     kit::tile(c, b, 16, false);
     kit::text(c, Font::Small, b.x + PAD, b.y + 9, w - side - if side > 0 { 12 } else { 0 }, t.label, DIM);
     kit::right(c, Font::Small, area(b.x, b.y + 9, b.w, line), PAD, &t.side, DIM);
-    kit::text(c, Font::Strong, b.x + PAD, b.y + 43, w, &t.value, t.color.unwrap_or(TEXT));
+    draw_value(c, b, w, t);
     let Some(percent) = t.percent else { return };
     let on = w * percent.min(100) / 100;
     c.rect(b.x + PAD, b.y + b.h - 11, w, 5, 2, EDGE);
     if on > 4 {
         c.rect(b.x + PAD, b.y + b.h - 11, on, 5, 2, t.color.unwrap_or(ACCENT));
     }
+}
+
+/// In one line; one that is too long is smaller, or in two lines, rather than cut off
+fn draw_value(c: &mut impl Canvas, b: Area, w: i32, t: &Tile) {
+    let color = t.color.unwrap_or(TEXT);
+    if c.text_width(Font::Strong, &t.value) <= w {
+        return kit::text(c, Font::Strong, b.x + PAD, b.y + 43, w, &t.value, color);
+    }
+    let fits = c.text_width(Font::Small, &t.value) <= w;
+    if fits || t.percent.is_some() {
+        return kit::text(c, Font::Small, b.x + PAD, b.y + 48, w, &t.value, color);
+    }
+    let mut fitting = |at: &usize| c.text_width(Font::Small, &t.value[..*at]) <= w;
+    let word = t.value.match_indices([' ', '-']).map(|(at, _)| at + 1).filter(&mut fitting).last();
+    let split = word.or_else(|| t.value.char_indices().map(|(at, _)| at).filter(&mut fitting).last()).unwrap_or(0);
+    let (first, rest) = t.value.split_at(split);
+    kit::text(c, Font::Small, b.x + PAD, b.y + 36, w, first, color);
+    kit::text(c, Font::Small, b.x + PAD, b.y + 66, w, rest, color);
 }
 
 /// "1:05 left", "Full in 0:40"
@@ -85,6 +103,8 @@ pub(crate) fn tiles<'a>(h: &'a Home) -> [Tile<'a>; 12] {
     };
     let loaded = if s.expected != 0 { format!("{} of {}", s.loaded, s.expected) } else { String::new() };
     let version = if h.parts.known { &h.parts.version } else { "Unknown" };
+    // "0.6.0-load-nineteen": what tells one from the next is the name
+    let (number, name) = version.split_once('-').unwrap_or(("", version));
     [
         Tile { side: battery_side(h), color, ..battery },
         plain(What::Processor),
@@ -98,7 +118,7 @@ pub(crate) fn tiles<'a>(h: &'a Home) -> [Tile<'a>; 12] {
             None => plain(What::Card),
         },
         plain(What::Uptime),
-        Tile { label: crate::system::PRODUCT, value: version.into(), ..Tile::default() },
+        Tile { label: crate::system::PRODUCT, value: name.into(), side: number.into(), ..Tile::default() },
         Tile { label: "Install", value: installed.into(), color: how, ..Tile::default() },
         Tile { label: "System", value: word.into(), side: loaded.into(), color: Some(tone), ..Tile::default() },
     ]
@@ -115,5 +135,48 @@ pub fn draw(c: &mut impl Canvas, h: &Home, x: i32, width: i32) {
     let w = (width - (COLUMNS - 1) * GAP) / COLUMNS;
     for (i, t) in (0..).zip(&tiles(h)) {
         draw_tile(c, area(x + i % COLUMNS * (w + GAP), TOP + i / COLUMNS * STEP, w, TALL), t);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parts::Parts;
+    use home_ui::Edge;
+
+    /// Each letter is 14 wide
+    #[derive(Default)]
+    struct Words(Vec<String>);
+
+    impl Canvas for Words {
+        fn rect(&mut self, _: i32, _: i32, _: i32, _: i32, _: i32, _: u32) {}
+        fn outline(&mut self, _: i32, _: i32, _: i32, _: i32, _: Edge, _: u32) {}
+        fn text(&mut self, _: Font, _: i32, _: i32, text: &str, _: u32) {
+            self.0.push(text.into());
+        }
+        fn text_width(&mut self, _: Font, text: &str) -> i32 {
+            14 * text.chars().count() as i32
+        }
+        fn line_height(&mut self, _: Font) -> i32 {
+            30
+        }
+        fn paint(&mut self, _: i32, _: i32, _: i32, _: i32, _: &dyn Fn(i32, i32, u32) -> u32) {}
+    }
+
+    #[test]
+    fn a_version_is_never_cut_off() {
+        let shown = |version: &str| {
+            let h = Home { parts: Parts { known: true, version: version.into(), ..Parts::default() }, ..Home::default() };
+            let mut words = Words::default();
+            // as wide as Status is
+            draw(&mut words, &h, 510, 1260);
+            assert!(!words.0.iter().any(|w| w.contains('…')), "{:?}", words.0);
+            words.0
+        };
+        let has = |words: &[String], all: &[&str]| all.iter().all(|a| words.iter().any(|w| w == a));
+        assert!(has(&shown("0.6.0"), &["0.6.0"]));
+        assert!(has(&shown("0.6.0-load-nineteen"), &["0.6.0", "load-nineteen"]));
+        assert!(has(&shown("0.6.0-load-one-hundred-and-nineteen"), &["0.6.0", "load-one-hundred-", "and-nineteen"]));
+        assert!(has(&shown("0.6.0-abcdefghijklmnopqrstuvwxyz"), &["abcdefghijklmnopqr", "stuvwxyz"]));
     }
 }

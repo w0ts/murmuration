@@ -1,0 +1,29 @@
+[package]
+name = "home-player-edge"
+description = "home_player: the goggles' decoder and display, which only DJI's own libraries in C reach, and the system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "home_player"
+path = "src/main.rs"
+
+# The same program with libavcodec in place of the goggles' decoder: mods/home/test/player.sh builds it, with test/out_av.c
+[[example]]
+name = "player_av"
+required-features = ["av"]
+
+[features]
+av = []
+
+[dependencies]
+home-player.workspace = true
+libc.workspace = true
+
+# Unsafe code is allowed here, each block with its reason
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

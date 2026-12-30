@@ -93,7 +93,7 @@ fn answer(stream: TcpStream) -> Option<()> {
 
 #[test]
 fn a_tv_is_found_and_asks_for_its_code() {
-    let mut b = Bench::new("tv-core", &["net", "airplaytv"], goggles);
+    let mut b = Bench::new("tv-core", &["net", "airplaytv", "share"], goggles);
     b.on("airplaytv");
     b.until("ready", |b| b.status("airplaytv").text == "Ready");
     let page = |b: &Bench| {
@@ -164,7 +164,7 @@ fn keys_that_cannot_be_read_are_told() {
         goggles(dir);
         fs::write(dir.join("kept"), "").unwrap();
     };
-    let mut b = Bench::new("tv-kept", &["net", "airplaytv"], in_the_way);
+    let mut b = Bench::new("tv-kept", &["net", "airplaytv", "share"], in_the_way);
     b.core.switch("airplaytv", true);
     let why = std::io::Error::from_raw_os_error(17);
     b.fails("airplaytv", &format!("Paired devices not readable: {why}"));

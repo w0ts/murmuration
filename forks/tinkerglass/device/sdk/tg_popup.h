@@ -22,6 +22,7 @@
 #include <string.h>
 
 #define TG_POPUP_MAGIC 0x32504754u   /* "TGP2" */
+#define TG_POPUP_MAGIC_VIDEO 0x56504754u   /* "TGPV": the pixels, and a header with their numbers, lie elsewhere (tg_popvideo.h) */
 
 typedef struct {
     uint32_t magic;
@@ -34,6 +35,8 @@ typedef struct {
 typedef struct { int x0, y0, x1, y1; } tg_popup_rect;
 
 static inline uint32_t *tg_popup_pixels(tg_popup_hdr *h) { return (uint32_t *)(h + 1); }
+
+static inline int tg_popup_is(uint32_t magic) { return magic == TG_POPUP_MAGIC || magic == TG_POPUP_MAGIC_VIDEO; }
 
 /* Where the sign of life lies in the file */
 static inline size_t tg_popup_life_at(int w, int h) { return (sizeof(tg_popup_hdr) + (size_t)w * (size_t)h * 4 + 7) & ~(size_t)7; }

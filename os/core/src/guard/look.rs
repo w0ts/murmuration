@@ -237,7 +237,8 @@ impl Places {
         Ok(text)
     }
 
-    /// Only what a program that lives says (`mods/home/preload/dji_say.h`).
+    /// Only what a program that lives says (`mods/home/preload/dji_say.h`). How old the word is does not matter here: an old
+    /// "linked" still holds the guard back, and "not known" never did, or a hung screen would keep the radio from DJI for good.
     fn linked(&self, boot: &str) -> bool {
         let said = read(&self.data.join("run/radio/dji")).unwrap_or_default();
         let pid = field(&said, "pid")

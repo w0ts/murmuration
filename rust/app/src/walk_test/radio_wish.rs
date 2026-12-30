@@ -90,7 +90,9 @@ fn asked(w: &World, r: &mut Radio) {
 }
 
 fn none_runs(w: &World, r: &mut Radio) {
-    let free = |w: &World| w.put("run/radio/dji", &format!("boot={BOOT}\npid={}\nlinked=0\narmed=-1\nlost=0\nheard=1\n", std::process::id()));
+    let free = |w: &World| {
+        w.put("run/radio/dji", &format!("boot={BOOT}\npid={}\nlinked=0\narmed=-1\nlost=0\nheard=1\nat={}\n", std::process::id(), tg::since_power_on()))
+    };
     let mut app = w.calm(Air::Nothing);
     free(w);
     app.place = Place::Home;

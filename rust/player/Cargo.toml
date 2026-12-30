@@ -1,0 +1,13 @@
+[package]
+name = "home-player"
+description = "Plays a recording: reads it, and decides which picture is shown when. Without unsafe code; the decoder and the screen are in edge/"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# one number of the system: "do not follow a link"
+libc.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

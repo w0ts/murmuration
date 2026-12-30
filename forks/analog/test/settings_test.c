@@ -61,6 +61,14 @@ int main(void) {
     CHECK(s.early_start == 0);
     s = from("early_start=1\n");
     CHECK(s.early_start == 1);
+    /* the scanners: off, and only exactly what is known turns one on */
+    CHECK(!s.scan_beside && !s.scan_direct);
+    s = from("scan_beside=\nscan_direct=3\n");
+    CHECK(!s.scan_beside && !s.scan_direct);
+    s = from("scan_beside=10\nscan_direct=11\n");
+    CHECK(!s.scan_beside && !s.scan_direct);
+    s = from("scan_beside=1\nscan_direct=2\n");
+    CHECK(s.scan_beside == 1 && s.scan_direct == 2);
     s = from("cp_offload=0\n");
     CHECK(s.cp_offload == 0);
     s = from("record_fields=1\nbandwidth=20 MHz\nclick_filter=Off\ntemporal_filter=0\n");

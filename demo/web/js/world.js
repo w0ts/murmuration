@@ -111,7 +111,8 @@ const files = (version) => ({
   // the front cameras are there whenever Home asks
   "run/display/cameras": "",
   "data/home/aircraft": DRONES,
-  "run/radio/dji": `boot=${BOOT}\npid=42\nlinked=0\narmed=-1\nlost=0\nlosses=0\ntype=0\naircraft=\nsignal=0\nheard=1\n`,
+  // receivers.c says it again and again, with the time: an old word is none
+  "dji.words": `boot=${BOOT}\npid=42\nlinked=0\narmed=-1\nlost=0\nlosses=0\ntype=0\naircraft=\nsignal=0\nheard=1\n`,
   "run/radio/seen.dji": `boot=${BOOT} seq=0 source=none\nend=nothing listened_ms=0\n`,
   "run/radio/given": `boot=${BOOT}\nbuzzer=ok\n`,
 });

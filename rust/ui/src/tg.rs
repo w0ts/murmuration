@@ -177,6 +177,20 @@ pub fn now() -> i64 {
     t.tv_sec * 1000 + t.tv_nsec / 1_000_000
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const SINCE_ON: libc::clockid_t = libc::CLOCK_BOOTTIME;
+/// A computer's simulator, which writes with the same
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const SINCE_ON: libc::clockid_t = libc::CLOCK_MONOTONIC;
+
+/// The same, also while they sleep, ms. The time in run/radio/dji is of this clock (sdk/tg_dji.h)
+pub fn since_power_on() -> i64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: as above
+    unsafe { libc::clock_gettime(SINCE_ON, &mut t) };
+    t.tv_sec * 1000 + t.tv_nsec / 1_000_000
+}
+
 pub fn ticks_a_second() -> i64 {
     // SAFETY: it takes a number and gives one
     unsafe { libc::sysconf(libc::_SC_CLK_TCK) }

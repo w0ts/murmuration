@@ -121,6 +121,26 @@ impl Line {
         }
     }
 
+    /// For its command line, which is text: nothing of an earlier answer is left before it.
+    pub fn say(&mut self, text: &[u8], patience: Duration) -> Result<(), Fault> {
+        self.send(text, Instant::now() + patience)
+    }
+
+    pub fn quiet(&mut self) -> Result<(), Fault> {
+        self.empty(Instant::now() + PATIENCE)
+    }
+
+    /// The next piece of text, as it comes.
+    pub fn hear(&mut self, patience: Duration) -> Result<Vec<u8>, Fault> {
+        let end = Instant::now() + patience;
+        loop {
+            self.wait(PollFlags::IN, end)?;
+            if let Some(bytes) = self.bytes()? {
+                return Ok(bytes);
+            }
+        }
+    }
+
     fn send(&mut self, mut bytes: &[u8], end: Instant) -> Result<(), Fault> {
         while !bytes.is_empty() {
             match self.file.write(bytes) {
@@ -152,10 +172,14 @@ impl Line {
 
     /// The whole replies in what is there now. Nothing to read is no fault, an end is.
     fn read(&mut self) -> Result<Option<Vec<Reply>>, Fault> {
+        Ok(self.bytes()?.map(|bytes| self.reader.feed(&bytes)))
+    }
+
+    fn bytes(&mut self) -> Result<Option<Vec<u8>>, Fault> {
         let mut bytes = [0; 512];
         match self.file.read(&mut bytes) {
             Ok(0) => Err(Fault::Gone),
-            Ok(n) => Ok(Some(self.reader.feed(&bytes[..n]))),
+            Ok(n) => Ok(Some(bytes[..n].into())),
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
                 Ok(None)
             }

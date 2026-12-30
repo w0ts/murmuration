@@ -19,7 +19,9 @@ pub fn page<'a>(s: Option<&'a Service>) -> Page<'a> {
     let mut page = Page::new(&*s.name, s.about());
     let again = if s.phase == Phase::Failed { "Press: try again" } else { "" };
     let switch = Row::new(SWITCH, &s.name).help(if again.is_empty() { &*s.help } else { again }).value(s.word()).turns(true);
-    page.rows.push(if s.phase == Phase::Off { switch } else { switch.color(s.color()) });
+    if !s.follows {
+        page.rows.push(if s.phase == Phase::Off { switch } else { switch.color(s.color()) });
+    }
     if let Some(on) = s.power_on {
         page.rows.push(Row::new(POWER_ON, "Auto-start").value(if on { "On" } else { "Off" }).turns(true));
     }
@@ -131,6 +133,13 @@ mod tests {
         for key in [Key::Left, Key::Right, Key::Ok] {
             assert_eq!(press(Some(&s), SWITCH, key), ask("off", "", ""));
         }
+    }
+
+    #[test]
+    fn what_follows_others_has_no_switch() {
+        let s = Service { follows: true, fields: vec![text("view", "Open")], ..Service::default() };
+        let ids: Vec<_> = page(Some(&s)).rows.iter().map(|r| r.id).collect();
+        assert_eq!(ids, [FIELD]);
     }
 
     #[test]

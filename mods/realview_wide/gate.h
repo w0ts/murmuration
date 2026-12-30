@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include "radio_want.h"
+#include "tg_dji.h"
 
 /* DJI's service still closes the view and gives its planes back after it says "off" (1.5 s: camera_view.h, CV_SETTLE_MS) */
 #define GATE_SETTLE_MS 2500
@@ -91,6 +92,7 @@ static inline int gate_look(const char *root, const char *boot, int ui) {
     if (access(path, F_OK) == 0) return GATE_AIRCRAFT;
     snprintf(path, sizeof path, "%s/run/radio/dji", root);
     if (radio_read(path, text, sizeof text) <= 0) text[0] = 0;
+    (void)tg_dji_weigh(text, tg_dji_now_ms());      /* an old word may warn, never clear */
     const int link = gate_link(text, boot, ui);
     if (link != GATE_FREE) return link;
     return gate_receiver(root, boot) ? GATE_RECEIVER : GATE_FREE;

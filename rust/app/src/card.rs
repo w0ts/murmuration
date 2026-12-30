@@ -14,7 +14,7 @@ use home_pages::movie::{Movie, State};
 use home_pages::play::{Around, Play};
 use home_pages::player::Is;
 use home_pages::previews::{self, Album, Quiet};
-use home_pages::readings::is_hot;
+use home_pages::readings::heat;
 use home_pages::recorded_by::HERE_MS;
 use home_pages::recorder::card_free;
 use home_pages::scan::cut;
@@ -305,7 +305,7 @@ impl App {
             aircraft: self.ground_now() != Ground::Free,
             playing: self.recordings.making.goes_on() || self.play.player.is != Is::Off,
             sharing: cast || lease::is_held(),
-            hot: is_hot(),
+            heat: heat(),
             full: tg::room(&self.places.root.join("data")).is_none_or(|r| r.left < ROOM_BYTES),
             keys: false,
         }

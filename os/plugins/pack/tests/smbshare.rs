@@ -19,7 +19,11 @@ fn put(dir: &Path, file: &str, text: &str) {
 }
 
 fn says(dir: &Path, rest: &str) {
-    put(dir, DJI, &format!("boot=this-start\npid=5\n{rest}\n"));
+    put(
+        dir,
+        DJI,
+        &format!("boot=this-start\npid=5\n{rest}\nat=100000\n"),
+    );
 }
 
 /// A card, and goggles where Home says that there is no aircraft.
@@ -27,6 +31,7 @@ fn goggles(dir: &Path) {
     put(dir, "DCIM/100MEDIA/a.MP4", "0123456789");
     put(dir, "proc/sys/kernel/random/boot_id", "this-start\n");
     put(dir, "proc/5/stat", "");
+    put(dir, "proc/uptime", "100.00 1.00\n");
     put(dir, "vendor/tinkerglass/current/mods/home/mod.json", "");
     says(dir, "linked=0\narmed=0\nlost=0");
 }

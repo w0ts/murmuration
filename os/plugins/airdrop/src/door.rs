@@ -26,7 +26,7 @@ const PEERS: usize = 64;
 /// So many mistakes of all together, by devices that were never in. Then they get one try in each [`WAIT`], together.
 const ALL_FREE: u32 = 20;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
     In,
     /// Without a login: it was not asked who it is.
@@ -53,6 +53,8 @@ pub struct Door {
     names: Vec<String>,
     port: u16,
     tries: Tries,
+    /// Of links. Any site can lead a browser to a wrong one, which must not keep its user from logging in.
+    links: Tries,
 }
 
 impl Door {
@@ -66,7 +68,9 @@ impl Door {
             hosts: written(&names, port),
             names: vec![],
             port,
-            tries: Tries::default(),
+            tries: Tries::new(ALL_FREE),
+            // nobody finds one, however many devices they have, and all together would keep out who has the right one
+            links: Tries::new(u32::MAX),
         }
     }
 
@@ -77,12 +81,12 @@ impl Door {
         self.names = written(&names, self.port);
     }
 
-    /// `is_trusted`: whether the network is one where nobody has to log in. Asked only for our own pages.
+    /// `is_trusted`: whether the network is one where nobody has to log in.
     pub fn ask(
         &mut self,
         request: &Request,
         peer: IpAddr,
-        is_trusted: impl FnOnce() -> bool,
+        is_trusted: bool,
         now: Instant,
     ) -> Entry {
         let host = host_of(request);
@@ -95,7 +99,7 @@ impl Door {
     /// may use `adb` may do everything already.
     pub fn ask_cable(&mut self, request: &Request, peer: IpAddr, now: Instant) -> Entry {
         let is_known = [CABLE, CABLE_SHORT].contains(&&*host_of(request));
-        self.enter(request, is_known, peer, || true, now)
+        self.enter(request, is_known, peer, true, now)
     }
 
     fn enter(
@@ -103,21 +107,48 @@ impl Door {
         request: &Request,
         is_known: bool,
         peer: IpAddr,
-        is_trusted: impl FnOnce() -> bool,
+        is_trusted: bool,
         now: Instant,
     ) -> Entry {
-        let origin = &request.origin;
-        let own = format!("http://{}", host_of(request));
-        let is_ours = origin.is_empty() || *origin == own.as_bytes();
-        if !is_known || !is_ours {
+        if !is_known || !is_ours(request, &host_of(request)) {
             return Entry::Foreign;
         }
-        if is_trusted() {
+        if is_trusted {
             // a browser that has the login goes on giving it
             let known = self.known_by(&request.login, peer, now) == Entry::In;
             return if known { Entry::In } else { Entry::Free };
         }
         self.known_by(&request.login, peer, now)
+    }
+
+    /// Somebody with a player's link: `opens` says whether it is the right one, which counts only when this device need not wait. A right
+    /// one opens nothing else, so it does not make the device a known one.
+    pub fn by_link(
+        &mut self,
+        request: &Request,
+        over_cable: bool,
+        peer: IpAddr,
+        now: Instant,
+        opens: bool,
+    ) -> Entry {
+        let host = host_of(request);
+        let is_known = if over_cable {
+            [CABLE, CABLE_SHORT].contains(&&*host)
+        } else {
+            self.hosts.contains(&host) || self.names.contains(&host)
+        };
+        if !is_known || !is_ours(request, &host) {
+            return Entry::Foreign;
+        }
+        if let Some(wait) = self.links.wait(peer, now) {
+            return Entry::Wait(wait.as_secs() + 1);
+        }
+        if opens {
+            return Entry::In;
+        }
+        Entry::Wrong {
+            is_told: self.links.wrong(peer, now),
+        }
     }
 
     /// Somebody who is in already gives the password once more, for a change that needs it. Its mistakes count as at the door, and make
@@ -158,6 +189,12 @@ impl Door {
     }
 }
 
+/// Not for a page of another site.
+fn is_ours(request: &Request, host: &str) -> bool {
+    let own = format!("http://{host}");
+    request.origin.is_empty() || request.origin == own.as_bytes()
+}
+
 fn host_of(request: &Request) -> String {
     String::from_utf8_lossy(&request.host).to_ascii_lowercase()
 }
@@ -190,9 +227,10 @@ fn base64(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-#[derive(Default)]
 struct Tries {
     peers: Vec<Peer>,
+    /// So many mistakes are free for all together.
+    all_free: u32,
     /// Mistakes of devices that were never in.
     all: u32,
     all_next: Option<Instant>,
@@ -208,6 +246,15 @@ struct Peer {
 }
 
 impl Tries {
+    fn new(all_free: u32) -> Self {
+        Tries {
+            peers: vec![],
+            all_free,
+            all: 0,
+            all_next: None,
+        }
+    }
+
     /// How long this one has to wait.
     fn wait(&self, address: IpAddr, now: Instant) -> Option<Duration> {
         let peer = self.peers.iter().find(|p| p.address == address);
@@ -260,7 +307,7 @@ impl Tries {
         }
         if !known {
             self.all = self.all.saturating_add(1);
-            if self.all >= ALL_FREE {
+            if self.all >= self.all_free {
                 self.all_next = Some(now + WAIT);
             }
         }
@@ -315,13 +362,13 @@ mod tests {
     fn only_the_right_login() {
         let mut door = door(80);
         let now = Instant::now();
-        assert_eq!(door.ask(&right(), MIA, || false, now), Entry::In);
+        assert_eq!(door.ask(&right(), MIA, false, now), Entry::In);
         let none = request("attic.local", "", "");
-        assert_eq!(door.ask(&none, MIA, || false, now), Entry::Ask);
+        assert_eq!(door.ask(&none, MIA, false, now), Entry::Ask);
         for bad in ["x", "bWlhOm1hZGUgdXA6MQ=", "bWlhOm1hZGUgdXA6MQ==="] {
-            let got = door.ask(&request("attic.local", "", bad), MIA, || false, now);
+            let got = door.ask(&request("attic.local", "", bad), MIA, false, now);
             assert!(matches!(got, Entry::Wrong { .. }), "{bad}");
-            door.tries = Tries::default();
+            door.tries = Tries::new(ALL_FREE);
         }
     }
 
@@ -334,7 +381,7 @@ mod tests {
                 origin: origin.into(),
                 ..right()
             };
-            door(port).ask(&request, MIA, || false, now)
+            door(port).ask(&request, MIA, false, now)
         };
         for host in ["192.168.1.9", "attic.local", "ATTIC", "attic.local:80"] {
             assert_eq!(asks(80, host, ""), Entry::In, "{host}");
@@ -366,7 +413,7 @@ mod tests {
         let now = Instant::now();
         let asks = |host: &str, origin: &str| {
             let request = request(host, origin, "bWlhOm1hZGUgdXA6MQ==");
-            let over_wifi = door(80).ask(&request, MIA, || false, now);
+            let over_wifi = door(80).ask(&request, MIA, false, now);
             (door(80).ask_cable(&request, MIA, now), over_wifi)
         };
         for (host, origin) in [
@@ -416,7 +463,7 @@ mod tests {
     fn in_a_trusted_network_without_a_login_but_only_our_own_pages() {
         let now = Instant::now();
         let asks = |host: &str, origin: &str, is_trusted: bool| {
-            door(80).ask(&request(host, origin, ""), MIA, || is_trusted, now)
+            door(80).ask(&request(host, origin, ""), MIA, is_trusted, now)
         };
         for host in ["attic.local", "192.168.1.9"] {
             assert_eq!(asks(host, "", true), Entry::Free);
@@ -433,8 +480,7 @@ mod tests {
         ] {
             assert_eq!(asks(host, origin, true), Entry::Foreign, "{host} {origin}");
         }
-        let with =
-            |login: &str| door(80).ask(&request("attic.local", "", login), MIA, || true, now);
+        let with = |login: &str| door(80).ask(&request("attic.local", "", login), MIA, true, now);
         assert_eq!(with("bWlhOm1hZGUgdXA6MQ=="), Entry::In, "it may see more");
         assert_eq!(with("x"), Entry::Free);
         // who came in so cannot try one password after the other
@@ -446,7 +492,7 @@ mod tests {
         assert!(matches!(door.again(b"made up:1", MIA, now), Entry::Wait(_)));
         // the network is not even asked for those
         let evil = request("evil.example", "", "");
-        door.ask(&evil, MIA, || panic!("asked"), now);
+        assert_eq!(door.ask(&evil, MIA, true, now), Entry::Foreign);
     }
 
     #[test]
@@ -460,7 +506,7 @@ mod tests {
                 origin: origin.into(),
                 ..right()
             };
-            door.ask(&request, MIA, || false, now) == Entry::In
+            door.ask(&request, MIA, false, now) == Entry::In
         };
         assert!(!asks("", "goggles.local", ""));
         assert!(!asks("", ".local", ""));
@@ -491,13 +537,13 @@ mod tests {
         }
         // nobody else's, and none in doubt
         door.named(&[]);
-        assert_eq!(door.ask(&right(), MIA, || false, now), Entry::Foreign);
+        assert_eq!(door.ask(&right(), MIA, false, now), Entry::Foreign);
         let mut asks = |shared: &str, host: &str, origin: &str| {
             door.named(&[shared.into()]);
             door.ask(
                 &request(host, origin, "bWlhOm1hZGUgdXA6MQ=="),
                 MIA,
-                || false,
+                false,
                 now,
             ) == Entry::In
         };
@@ -511,47 +557,66 @@ mod tests {
         let mut door = door(80);
         let mut now = Instant::now();
         for _ in 0..FREE {
-            let got = door.ask(&wrong(), MIA, || false, now);
+            let got = door.ask(&wrong(), MIA, false, now);
             assert!(matches!(got, Entry::Wrong { .. }));
         }
         // also with the right one: else guessing on would tell
-        assert_eq!(door.ask(&right(), MIA, || false, now), Entry::Wait(3));
+        assert_eq!(door.ask(&right(), MIA, false, now), Entry::Wait(3));
         let mut waits = vec![];
         for _ in 0..7 {
             let wait = door.tries.wait(MIA, now).unwrap();
             waits.push(wait.as_secs());
             now += wait;
-            let got = door.ask(&wrong(), MIA, || false, now);
+            let got = door.ask(&wrong(), MIA, false, now);
             assert!(matches!(got, Entry::Wrong { .. }));
         }
         assert_eq!(waits, [2, 4, 8, 16, 32, 64, 64]);
         now += LONGEST;
-        assert_eq!(door.ask(&right(), MIA, || false, now), Entry::In);
-        let got = door.ask(&wrong(), MIA, || false, now);
+        assert_eq!(door.ask(&right(), MIA, false, now), Entry::In);
+        let got = door.ask(&wrong(), MIA, false, now);
         assert!(matches!(got, Entry::Wrong { .. }));
-        assert_eq!(door.ask(&right(), MIA, || false, now), Entry::In);
+        assert_eq!(door.ask(&right(), MIA, false, now), Entry::In);
     }
 
     #[test]
     fn many_addresses_do_not_help_and_do_not_lock_out() {
         let mut door = door(80);
         let start = Instant::now();
-        assert_eq!(door.ask(&right(), MIA, || false, start), Entry::In);
+        assert_eq!(door.ask(&right(), MIA, false, start), Entry::In);
         let mut looked_at = 0;
         // ten tries a second for 100 seconds, each from another address
         for n in 0..1000u32 {
             let from = IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + n));
             let now = start + Duration::from_millis(100) * n;
-            let got = door.ask(&wrong(), from, || false, now);
+            let got = door.ask(&wrong(), from, false, now);
             looked_at += u32::from(matches!(got, Entry::Wrong { .. }));
             assert!(door.tries.peers.len() <= PEERS);
         }
         assert!((60..=71).contains(&looked_at), "{looked_at}");
         let now = start + Duration::from_secs(100);
         assert_eq!(
-            door.ask(&right(), MIA, || false, now),
+            door.ask(&right(), MIA, false, now),
             Entry::In,
             "it was in before"
         );
+    }
+
+    #[test]
+    fn wrong_links_keep_nobody_from_logging_in_and_strangers_nobody_from_a_link() {
+        let (mut door, now) = (door(80), Instant::now());
+        let link = request("attic.local", "", "");
+        for _ in 0..FREE {
+            let got = door.by_link(&link, false, MIA, now, false);
+            assert!(matches!(got, Entry::Wrong { .. }));
+        }
+        assert_eq!(door.by_link(&link, false, MIA, now, true), Entry::Wait(3));
+        assert_eq!(door.ask(&right(), MIA, false, now), Entry::In);
+        for n in 0..=255 {
+            let from = Ipv4Addr::new(192, 168, 2, n).into();
+            door.by_link(&link, false, from, now, false);
+        }
+        let other = Ipv4Addr::new(192, 168, 1, 8).into();
+        assert_eq!(door.by_link(&link, false, other, now, true), Entry::In);
+        assert!(!door.knows(other));
     }
 }

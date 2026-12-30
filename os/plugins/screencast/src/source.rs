@@ -57,7 +57,7 @@ pub struct Open {
     pub source: Arc<dyn Source>,
     /// The first one, when its size had to be known.
     pub first: Option<Unit>,
-    _service: Box<dyn Service>,
+    pub service: Box<dyn Service>,
 }
 
 pub fn open(media: &dyn Media, want: &Want, stop: &Stop) -> Result<Open, String> {
@@ -69,7 +69,7 @@ pub fn open(media: &dyn Media, want: &Want, stop: &Stop) -> Result<Open, String>
             Ok(Open {
                 source,
                 first: None,
-                _service: service,
+                service,
             })
         }
         Format::Nv12 => {
@@ -79,7 +79,7 @@ pub fn open(media: &dyn Media, want: &Want, stop: &Stop) -> Result<Open, String>
             Ok(Open {
                 source,
                 first: Some(first),
-                _service: service,
+                service,
             })
         }
     }

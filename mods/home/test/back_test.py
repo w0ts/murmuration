@@ -189,7 +189,7 @@ def aircraft():
     r = Run("g30.mov", 99000, -25)
     r.until("go")
     around(linked=1)
-    check("an aircraft comes: it ends", "aircraft" in r.until("why", 3))
+    check("an aircraft comes: it ends", "drone" in r.until("why", 3))
     r.close()
     around()
 

@@ -21,6 +21,7 @@ use std::time::Duration;
 use plugin_airdrop::AirDrop;
 use plugin_network::{command, Wifi};
 use plugin_screencast::ScreenShare;
+use plugin_share::Sharing;
 
 struct Here;
 
@@ -64,7 +65,6 @@ impl plugin_airdrop::Place for Here {
             root: test.into(),
             port,
             group: std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0),
-            media: Arc::new(video::Video),
             look: Duration::from_millis(50),
             idle: Duration::from_secs(2),
             whole: Duration::from_secs(2),
@@ -96,6 +96,16 @@ impl plugin_network::Place for Here {
             patience: Duration::from_millis(1500),
             calm: Duration::from_millis(1200),
             group: std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0),
+        }
+    }
+}
+
+impl plugin_share::Place for Here {
+    fn find(own: &Path) -> plugin_share::Places {
+        plugin_share::Places {
+            root: test_folder(own).into(),
+            media: Arc::new(video::Video),
+            look: Duration::from_millis(50),
         }
     }
 }
@@ -155,6 +165,7 @@ fn main() -> ExitCode {
             tg_plugin::run::<plugin_pcdisplay::PcDisplay<Here>>,
         ),
         ("screencast", tg_plugin::run::<ScreenShare<Here>>),
+        ("share", tg_plugin::run::<Sharing<Here>>),
         #[cfg(feature = "smbshare")]
         (
             "smbshare",

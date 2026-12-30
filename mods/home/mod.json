@@ -12,6 +12,7 @@
   "maturity": "alpha",
   "capabilities": [
     "takes the whole screen and the buttons while it is open",
+    "looks for drones with the program listener while no aircraft is connected: DJI's radio is off for some seconds then (off by default)",
     "tells the receivers which one may use the radio",
     "plays recordings from the SD card with the goggles' own decoder, never while a DJI aircraft is on",
     "reads in DJI's UI whether an aircraft is linked and armed",
@@ -62,18 +63,7 @@
     },
     "bins": {
       "home": { "prebuilt": "out/home" },
-      "home_player": {
-        "src": [
-          "player/*.c",
-          "ui/movie.c",
-          "ui/boxes.c",
-          "ui/status.c"
-        ],
-        "include": [
-          "player",
-          "ui"
-        ]
-      },
+      "home_player": { "prebuilt": "out/home_player" },
       "home_over": {
         "src": [
           "over/over.c"
@@ -248,6 +238,13 @@
       "default": false,
       "live": true,
       "help": "Replaced by ELRS Backpack"
+    },
+    "find_drones": {
+      "type": "bool",
+      "label": "Search for all drones",
+      "default": false,
+      "live": true,
+      "help": "No drone connected, receiver off"
     },
     "see_through": {
       "type": "bool",

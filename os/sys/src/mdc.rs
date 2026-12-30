@@ -71,6 +71,10 @@ pub trait Media: Send + Sync {
 pub trait Service {
     /// In place of the channel before.
     fn receive(&mut self, channel: &Channel) -> Result<(), String>;
+    /// Why it ended by itself, for the user. `None`: it does not say.
+    fn why(&self) -> Option<String> {
+        None
+    }
 }
 
 /// DJI's own service. One at a time in a process. With our name there: each plugin needs its own.

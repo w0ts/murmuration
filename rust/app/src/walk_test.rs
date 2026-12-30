@@ -2,6 +2,7 @@
 //! way touches the radio. Home itself is in here, with its real keys and ticks, without a screen. All in one test: TG_ROOT counts for
 //! the whole process. WALK_SEED, WALK_STEPS: other or more presses.
 
+mod all_drones;
 mod auto_record;
 mod back;
 mod calls;
@@ -38,7 +39,7 @@ use crate::{App, Places};
 const MOST: usize = 12;
 const STEP_MS: i64 = 100;
 const BOOT: &str = "11111111-2222-3333-4444-555555555555";
-const FLEET: &str = "craft=none||mini\npaired=0|0|DJI123\ncraft=analog|R5|robin 65\ncraft=fpvos|CH 15|finch\ncraft=none||maxi\n";
+const FLEET: &str = "craft=none||mini\npaired=0|0|DJI123\ncraft=analog|R5|Swift 75\ncraft=fpvos|CH 15|Martin\ncraft=none||maxi\n";
 const PAGES: [Place; 39] = [
     Place::Home,
     Place::Failed,
@@ -152,7 +153,10 @@ impl World {
         let linked = !matches!(a, Air::Lost | Air::Nothing);
         let (armed, lost, pid) = (if a == Air::Armed { 1 } else { -1 }, i32::from(a == Air::Lost), std::process::id());
         let link = i32::from(linked);
-        self.put("run/radio/dji", &format!("boot={BOOT}\npid={pid}\nlinked={link}\narmed={armed}\nlost={lost}\ntype=152\naircraft=Avata 2\nsignal=3\n"));
+        self.put(
+            "run/radio/dji",
+            &format!("boot={BOOT}\npid={pid}\nlinked={link}\narmed={armed}\nlost={lost}\ntype=152\naircraft=Avata 2\nsignal=3\nat={}\n", tg::since_power_on()),
+        );
         if linked {
             let seen = "seen id=DJI123 channel=- mhz=0 dbm=- age_ms=0 state=busy name=\nend=ok listened_ms=0\n";
             self.put("run/radio/seen.dji", &format!("boot={BOOT} seq=0 source=none\n{seen}"));
@@ -812,6 +816,7 @@ fn the_picture_is_never_far() {
     over::all(&w);
     hold::all(&w);
     drones::all(&w);
+    all_drones::all(&w);
     tiles(&w);
     dji::screen(&w);
     web::from_the_browser(&w);

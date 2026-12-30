@@ -3,7 +3,8 @@
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 use std::{fs, io, thread};
 
 use rustix::process::{getpid, kill_process, Pid, Signal};
@@ -12,6 +13,7 @@ use tg_plugin::wire::MARK;
 const PROC: &str = "/proc";
 /// A program may start another one just before it is ended, so it takes a few looks.
 const LOOKS: u32 = 20;
+const LATER: Duration = Duration::from_millis(500);
 const BETWEEN_LOOKS: Duration = Duration::from_millis(5);
 /// While a program becomes another one (`exec`), its environment and its arguments read as empty or are cut off. That is short,
 /// unless it has to wait for a processor just then.
@@ -45,6 +47,29 @@ pub fn end(mark: &OsString) {
         thread::sleep(BETWEEN_LOOKS);
     }
     eprintln!("{}: a program of it does not end", mark.display());
+}
+
+/// The same for one that has heard by itself that its core is gone, and may take so long to give everything back. `None`: there is none.
+pub fn end_later(mark: &OsString, longest: Duration) -> Option<JoinHandle<()>> {
+    let wanted = [MARK.as_bytes(), b"=", mark.as_bytes()].concat();
+    if marked(&wanted).is_empty() {
+        return None;
+    }
+    let (own, by) = (mark.clone(), Instant::now() + longest);
+    let waits = move || {
+        while Instant::now() < by && !marked(&wanted).is_empty() {
+            thread::sleep(LATER);
+        }
+        end(&own);
+    };
+    match thread::Builder::new().spawn(waits) {
+        Ok(thread) => Some(thread),
+        Err(e) => {
+            eprintln!("{}: ended at once: {e}", mark.display());
+            end(mark);
+            None
+        }
+    }
 }
 
 /// Nothing where there is no `/proc`: there only the plugin's own group ends with it.
@@ -96,6 +121,27 @@ fn environment(process: &Path) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn one_that_ends_slowly_is_not_killed_and_one_that_never_ends_is() {
+        use std::time::{Duration, Instant};
+        let begin = |name: &str, seconds: &str| {
+            let mark = super::mark("/nowhere".as_ref(), name);
+            let mut program = std::process::Command::new("sleep");
+            let program = program.arg(seconds).env(super::MARK, &mark).spawn();
+            (mark, program.unwrap())
+        };
+        assert!(super::end_later(&"/nowhere/none".into(), Duration::ZERO).is_none());
+        for (seconds, in_order) in [("2", true), ("60", false)] {
+            let (mark, mut program) = begin(&format!("slow-{seconds}"), seconds);
+            let begun = Instant::now();
+            let thread = super::end_later(&mark, Duration::from_secs(4)).unwrap();
+            assert_eq!(program.wait().unwrap().success(), in_order);
+            thread.join().unwrap();
+            assert!(begun.elapsed() < Duration::from_secs(8));
+        }
+    }
+
     /// Each program becomes the next one, so many looks meet one that is just doing so.
     #[test]
     #[cfg(target_os = "linux")]

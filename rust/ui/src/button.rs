@@ -1,9 +1,9 @@
 //! Whether Back is down now, whoever got its press: core.display has it over a receiver's picture, a page of Home on the screen.
 //! Only the state is read, never an event, so nobody loses one.
 
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(target_os = "android")]
 pub use device::Button;
-#[cfg(not(any(target_os = "android", target_os = "linux")))]
+#[cfg(not(target_os = "android"))]
 pub use simulator::Button;
 
 /// On the goggles and on the Motion 3 (TG_KEY_BACK_CODE, TG_MOTION_BACK_CODE)
@@ -18,7 +18,7 @@ fn either(goggles: Option<bool>, motion: Option<bool>, there: bool) -> Option<bo
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(target_os = "android")]
 mod device {
     use std::fs::{self, File, OpenOptions};
     use std::io;
@@ -116,7 +116,7 @@ mod device {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "linux")))]
+#[cfg(not(target_os = "android"))]
 mod simulator {
     use std::path::{Path, PathBuf};
 

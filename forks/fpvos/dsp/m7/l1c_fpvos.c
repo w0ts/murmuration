@@ -33,6 +33,8 @@ __attribute__((section(".tx_tlm")))
 static volatile struct fpvos_l1c_tx_tlm g_tx_tlm;
 __attribute__((section(".hop")))
 static volatile struct fpvos_l1c_hop g_hop;
+__attribute__((section(".temp")))
+static volatile struct fpvos_l1c_temp g_temp;
 
 static uint32_t g_prev_sf;
 static uint32_t g_cur_lpf_mult;
@@ -51,6 +53,8 @@ static void clear_mbox(void)
     for (size_t i = 0u; i < sizeof(g_tx_tlm); i++) q[i] = 0u;
     volatile uint8_t *h = (volatile uint8_t *)&g_hop;
     for (size_t i = 0u; i < sizeof(g_hop); i++) h[i] = 0u;
+    volatile uint8_t *tp = (volatile uint8_t *)&g_temp;
+    for (size_t i = 0u; i < sizeof(g_temp); i++) tp[i] = 0u;
 }
 
 static void sync_gain_mbox(void)
@@ -430,7 +434,7 @@ int main(void)
     /* Cold-boot AFE 247 MHz PLL + 4x RX ADC + 780 MHz DSP PLL + RF GPIO reset
      * (matches silicon-verified l1c_ofdm.c cold boot; MEASURE_RC/BB_TIMER_0/TXDFE2 run on first TUNE). */
     g_mbox.afe_locked = (uint32_t)rfic_init_afe_clocks();
-    tx_read_scp_temps();
+    tx_read_temps(0);
     tx_publish_tlm(&g_tx_tlm);
 
     cm7_dmb();

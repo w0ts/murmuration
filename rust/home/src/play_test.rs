@@ -67,11 +67,11 @@ fn why_not() {
     assert_eq!(said(&Around { making: true, ..around(&list) }, 0), "Export running. Wait or cancel");
     assert_eq!(said(&Around { taken: &|| true, ..around(&list) }, 0), "Screen in use by another program");
     assert_eq!(said(&Around { ground: &|| stands(Ground::Linked), dji: "Neo".into(), ..around(&list) }, 0), "Not available: Neo active");
-    let runs = |picture, armed| Around { receives: true, picture, armed, craft: Craft { name: "crux".into(), ..Craft::default() }, ..around(&list) };
+    let runs = |picture, armed| Around { receives: true, picture, armed, craft: Craft { name: "Merlin".into(), ..Craft::default() }, ..around(&list) };
     for picture in [None, Some(true), Some(false)] {
         assert_eq!(said(&runs(picture, true), 0), "Not available: drone armed");
         assert_eq!(said(&Around { records: &|| true, ..runs(picture, false) }, 0), "Stop recording first");
-        assert_eq!(said(&Around { quiet: true, ..runs(picture, false) }, 0), "crux is starting. Try again");
+        assert_eq!(said(&Around { quiet: true, ..runs(picture, false) }, 0), "Merlin is starting. Try again");
     }
     let broken = |_| Movie { state: State::Broken, ..Movie::default() };
     assert_eq!(said(&Around { movie: &broken, ..around(&list) }, 0), "Incomplete or not a video");

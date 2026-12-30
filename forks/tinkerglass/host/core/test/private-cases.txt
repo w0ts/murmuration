@@ -97,7 +97,7 @@ hide	S/N: 0123456789	S/N: (left out)
 hide	"s/n":"0123456789"	"s/n":"(left out)"
 
 name	Blue Whoop
-name	crux|3
+name	Merlin|3
 name	m7
 name	a
 name	200
@@ -105,5 +105,5 @@ name	DJI
 name	Attic (5 GHz)
 name	abc
 named	on 'Attic (5 GHz)', abc, ABC, abcs, a, 200, dji, barns	on '(left out)', (left out), ABC, abcs, a, 200, dji, barns
-named	BLUE WHOOP, Blue Whoops, (crux|3) m7. M7 am7	(left out), Blue Whoops, ((left out)) (left out). M7 am7
+named	BLUE WHOOP, Blue Whoops, (Merlin|3) m7. M7 am7	(left out), Blue Whoops, ((left out)) (left out). M7 am7
 named	Analog on R5, DJI off	Analog on R5, DJI off

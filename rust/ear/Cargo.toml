@@ -1,0 +1,25 @@
+[package]
+name = "home-ear"
+description = "Tells from a few milliseconds of radio samples what kind of video transmitter is on the air. It only listens."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# made-up transmitters, for the tests
+sim = []
+
+[[test]]
+name = "listen"
+required-features = ["sim"]
+
+[[test]]
+name = "round"
+required-features = ["sim"]
+
+[[example]]
+name = "rounds"
+required-features = ["sim"]
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -83,6 +83,17 @@ pub fn uid(p: &[u8]) -> Option<String> {
     Some(p.get(..12)?.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// The same number as its command line prints it: three words of 32 bits, where MSP sends the lowest byte of each first.
+pub fn printed_uid(said: &str) -> Option<String> {
+    let number = said.trim().strip_prefix("mcu_id ")?;
+    if number.len() != 24 || !number.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let two = |word: usize, byte: usize| &number[word * 8 + byte * 2..][..2];
+    let all = (0..3).flat_map(|w| (0..4).rev().map(move |b| two(w, b)));
+    Some(all.collect::<String>().to_lowercase())
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
     pub armed: bool,
@@ -220,6 +231,16 @@ mod tests {
         p.extend(blocks.to_le_bytes());
         p.extend([0, 40, 0]);
         p
+    }
+
+    #[test]
+    fn both_ways_to_say_the_number_are_the_same() {
+        let bytes: Vec<u8> = (0..12).collect();
+        let printed = "\nmcu_id 03020100070605040b0a0908\n";
+        assert_eq!(printed_uid(printed), uid(&bytes));
+        for odd in ["", "mcu_id 0302", "mcu_id 03020100070605040b0a09zz", "x"] {
+            assert_eq!(printed_uid(odd), None);
+        }
     }
 
     #[test]

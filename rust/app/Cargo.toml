@@ -10,6 +10,7 @@ name = "home"
 path = "src/main.rs"
 
 [dependencies]
+home-ear.workspace = true
 home-ui.workspace = true
 home-pages.workspace = true
 home-radio.workspace = true

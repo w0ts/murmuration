@@ -20,6 +20,7 @@ const ICONS = {
   turn: "M8 20h14v21H8zM21 8a17 17 0 0 1 17 17M30 21l8 8 7-8",
   edit: "M8 40l2-9L32 9l7 7-22 22zM27 14l7 7",
   copy: "M17 17h22v22H17zM11 31H9V9h22v2",
+  feed: "M6 11h36v26H6zM20 18l10 6-10 6z",
   buttons: "M18 7h12v11h11v12H30v11H18V30H7V18h11z",
 };
 

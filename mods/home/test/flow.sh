@@ -14,13 +14,13 @@ up() { grep -q '^up=1$' "$dir/$1/root/run/radio/want" || { echo "$1: not up:"; c
 saved() { grep -qx "$2" "$dir/$1/root/data/home/aircraft" || { echo "$1: not saved: $2"; cat "$dir/$1/root/data/home/aircraft"; return 1; }; }
 shots() { SIM_OUT="$dir/$1" timeout 90 sh "$sim" drive "$2" >"$dir/$1/log" 2>&1 || { cat "$dir/$1/log"; return 1; }; }
 
-switches() { shots switches RIGHT,OK,WAIT,BACK,RIGHT,OK,WAIT,BACK; want switches fpvos; saved switches 'last=fpvos|CH 15|finch'; }
+switches() { shots switches RIGHT,OK,WAIT,BACK,RIGHT,OK,WAIT,BACK; want switches fpvos; saved switches 'last=fpvos|CH 15|Martin'; }
 cancels() {     # fpvOS: Analog has the radio for the scan, so this always takes a switch, however slow the machine is
     shots cancels DOWN,RIGHT,RIGHT,OK,OK,OK,WAIT; want cancels none; ! grep -q ^last= "$dir/cancels/root/data/home/aircraft"
 }
-dies() { shots dies RIGHT,OK,WAIT,CRASH,WAIT; want dies analog; up dies; saved dies 'last=analog|R5|robin 65'; }     # brought back by itself
+dies() { shots dies RIGHT,OK,WAIT,CRASH,WAIT; want dies analog; up dies; saved dies 'last=analog|R5|Swift 75'; }     # brought back by itself
 never_none() { ! grep -q '^source=none$' "$dir/$1/root/run/radio/want.kept" || { echo "$1: the radio was given back"; return 1; }; }
-goes_along() { shots goes_along RIGHT,RIGHT,HOLD@LEFT,WAIT,LET,OK,WAIT; saved goes_along 'last=none||heron'; }     # held Left: to the first one, and not into Settings
+goes_along() { shots goes_along RIGHT,RIGHT,HOLD@LEFT,WAIT,LET,OK,WAIT; saved goes_along 'last=none||Kestrel'; }     # held Left: to the first one, and not into Settings
 dies_kept() { shots dies_kept RIGHT,OK,WAIT,CRASH,KEEP,WAIT; want dies_kept analog; up dies_kept; never_none dies_kept; [ ! -e "$dir/dies_kept/root/gave_back" ]; }   # with the radio it has
 dies_back() { mkdir -p "$dir/dies_back/root"; touch "$dir/dies_back/root/given_back"; shots dies_back RIGHT,OK,WAIT,CRASH,WAIT,WAIT; want dies_back analog; up dies_back; }   # DJI's firmware is back, and no DJI aircraft is there
 dies_linked() { mkdir -p "$dir/dies_linked/root"; touch "$dir/dies_linked/root/given_back"; shots dies_linked RIGHT,OK,WAIT,DJI,CRASH,WAIT,WAIT; want dies_linked none; }    # one is: only the user
@@ -106,18 +106,18 @@ off_on() {      # <folder> <keys, then the cut> [<keys after power-on>]
     shots "$1" "${3:-WAIT,WAIT}"
 }
 on() { grep -qx "channel=$2" "$dir/$1/root/run/radio/want" || { echo "$1: not on $2:"; cat "$dir/$1/root/run/radio/want"; return 1; }; }
-last_craft() { off_on last_craft RIGHT,OK,WAIT; want last_craft analog; up last_craft; on last_craft R5; saved last_craft 'last=analog|R5|robin 65'; }
-last_tuned() { off_on last_tuned RIGHT,OK,WAIT,TUNE,WAIT; want last_tuned analog; up last_tuned; on last_tuned R3; saved last_tuned 'last=analog|R3|robin 65'; saved last_tuned 'receiver=analog|R3|used'; }     # in its own menu
+last_craft() { off_on last_craft RIGHT,OK,WAIT; want last_craft analog; up last_craft; on last_craft R5; saved last_craft 'last=analog|R5|Swift 75'; }
+last_tuned() { off_on last_tuned RIGHT,OK,WAIT,TUNE,WAIT; want last_tuned analog; up last_tuned; on last_tuned R3; saved last_tuned 'last=analog|R3|Swift 75'; saved last_tuned 'receiver=analog|R3|used'; }     # in its own menu
 last_crash() { off_on last_crash RIGHT,OK,WAIT,TUNE,WAIT,CRASH,WAIT; want last_crash analog; up last_crash; on last_crash R3; }
-last_bar() { export HOME_HIDES=1; off_on last_bar RIGHT,OK,WAIT,PUSH_RIGHT,DOWN,OK,OK,WAIT,SHOW WAIT,WAIT,SHOW; want last_bar analog; on last_bar R6; saved last_bar 'last=analog|R6|robin 65'; }
-last_fpvos() { off_on last_fpvos RIGHT,RIGHT,OK,WAIT; want last_fpvos fpvos; up last_fpvos; on last_fpvos 'CH 15'; saved last_fpvos 'last=fpvos|CH 15|finch'; }
+last_bar() { export HOME_HIDES=1; off_on last_bar RIGHT,OK,WAIT,PUSH_RIGHT,DOWN,OK,OK,WAIT,SHOW WAIT,WAIT,SHOW; want last_bar analog; on last_bar R6; saved last_bar 'last=analog|R6|Swift 75'; }
+last_fpvos() { off_on last_fpvos RIGHT,RIGHT,OK,WAIT; want last_fpvos fpvos; up last_fpvos; on last_fpvos 'CH 15'; saved last_fpvos 'last=fpvos|CH 15|Martin'; }
 last_unheard() { export HOME_UNHEARD=1; off_on last_unheard RIGHT,OK,WAIT; grep -q '^last=analog|R5|' "$dir/last_unheard/before"; [ ! -e "$dir/last_unheard/root/run/radio/want" ] || want last_unheard none; }     # nobody linked, but DJI's radio has not said so: no start
 last_picked() { off_on last_picked DOWN,RIGHT,OK,WAIT,RIGHT,OK,WAIT; want last_picked analog; on last_picked R6; saved last_picked 'last=analog|R6|'; }        # out of a scan
 last_scan() { off_on last_scan RIGHT,OK,WAIT,TUNE,WAIT,HOLD_BACK,RIGHT,OK,WAIT,DOWN,RIGHT,OK,WAIT; want last_scan analog; on last_scan R3; }        # a scan is nothing that was used
-last_dji() { export HOME_HIDES=1; off_on last_dji OK,WAIT,SHOW WAIT,WAIT,HIDDEN; grep -qx "last=none||heron" "$dir/last_dji/before"; [ ! -e "$dir/last_dji/root/run/radio/want" ] || want last_dji none; stayed last_dji; }     # Home stays
+last_dji() { export HOME_HIDES=1; off_on last_dji OK,WAIT,SHOW WAIT,WAIT,HIDDEN; grep -qx "last=none||Kestrel" "$dir/last_dji/before"; [ ! -e "$dir/last_dji/root/run/radio/want" ] || want last_dji none; stayed last_dji; }     # Home stays
 last_linked() { export HOME_LINKED=1; off_on last_linked WAIT; [ ! -e "$dir/last_linked/root/run/radio/want" ] || want last_linked none; }
 last_refused() { mkdir -p "$dir/last_refused/root"; off_on last_refused RIGHT,OK,WAIT,HOLD_BACK,RIGHT,OK,WAIT; want last_refused analog; on last_refused R5
-    touch "$dir/last_refused/root/refuse"; shots last_refused RIGHT,OK,WAIT,WAIT; saved last_refused 'last=analog|R5|robin 65'; }
+    touch "$dir/last_refused/root/refuse"; shots last_refused RIGHT,OK,WAIT,WAIT; saved last_refused 'last=analog|R5|Swift 75'; }
 
 # A receiver's tile in Home: pressed it starts at once on its last channel, held it opens what can be done with it: its channels, too
 used() { mkdir -p "$dir/$1/root/data/home"; printf 'resume=0\n%s\n' "$2" >"$dir/$1/root/data/home/aircraft"; }
@@ -130,8 +130,8 @@ press_before() { used press_before 'receiver=analog|F2|'; shots press_before DOW
 press_never() { used press_never 'receiver=analog|R5|'; shots press_never DOWN,RIGHT,OK,WAIT,RIGHT,OK,WAIT; on press_never R6; saved press_never 'receiver=analog|R6|used'; }        # the list, as nothing was used
 press_held() { used press_held 'receiver=analog|R3|used'; shots press_held DOWN,RIGHT,HOLD@OK,WAIT,LET,DOWN,OK,WAIT,RIGHT,OK,WAIT; on press_held R4; [ -s "$dir/press_held/root/run/radio/levels" ]; }
 press_next() { used press_next 'receiver=analog|R3|used'; shots press_next DOWN,RIGHT,HOLD@OK+LET+DOWN,WAIT; want press_next analog; on press_next R3; }     # another button at once
-moved() { shots moved RIGHT,HOLD@OK,WAIT,LET,OK,RIGHT,OK; grep ^craft= "$dir/moved/root/data/home/aircraft" | tail -1 | grep -qx 'craft=analog|R5|robin 65' && saved moved menu=1; }
-moved_back() { shots moved_back RIGHT,HOLD@OK,WAIT,LET,OK,RIGHT,BACK; grep ^craft= "$dir/moved_back/root/data/home/aircraft" | tail -1 | grep -q finch; }
+moved() { shots moved RIGHT,HOLD@OK,WAIT,LET,OK,RIGHT,OK; grep ^craft= "$dir/moved/root/data/home/aircraft" | tail -1 | grep -qx 'craft=analog|R5|Swift 75' && saved moved menu=1; }
+moved_back() { shots moved_back RIGHT,HOLD@OK,WAIT,LET,OK,RIGHT,BACK; grep ^craft= "$dir/moved_back/root/data/home/aircraft" | tail -1 | grep -q Martin; }
 moved_next() { used moved_next 'receiver=analog|R3|used'; shots moved_next DOWN,HOLD@OK,WAIT,LET,OK,RIGHT,OK,LEFT,OK,WAIT; saved moved_next order=analog,none,fpvos,open_ofdm; want moved_next analog; }     # what is at a place now is what starts there
 hidden_tile() { shots hidden_tile DOWN,RIGHT,HOLD@OK,WAIT,LET,DOWN,DOWN,DOWN,OK; saved hidden_tile hidden=analog; }
 press_linked() { export HOME_LINKED=1; used press_linked 'receiver=analog|R3|used'; shots press_linked DOWN,RIGHT,OK,WAIT; [ ! -e "$dir/press_linked/root/run/radio/want" ] || want press_linked none; }     # it asks first, as ever
@@ -150,7 +150,7 @@ once() {
 }
 edits() {       # by the joystick alone: one more by the plus, with another name and channel; and the one before it goes, held
     shots edits RIGHT,RIGHT,RIGHT,OK,DOWN,OK,DOWN,OK,OK,DOWN,DOWN,DOWN,DOWN,RIGHT,RIGHT,OK,OK,UP,OK,BACK,DOWN,DOWN,OK,UP,OK,BACK,LEFT,HOLD@OK,WAIT,LET,DOWN,DOWN,OK,DOWN,OK
-    saved edits 'craft=none||heron'
+    saved edits 'craft=none||Kestrel'
 }
 conf() { grep -qx "$3" "$dir/$1/root/data/tinkerglass/config/$2.conf" || { echo "$1: $2 has not $3:"; cat "$dir/$1/root/data/tinkerglass/config/$2.conf"; return 1; }; }
 asked() { grep -qx "$2" "$dir/$1/root/asked" || { echo "$1: not asked for: $2"; cat "$dir/$1/root/asked"; return 1; }; }
@@ -249,7 +249,7 @@ settings() {    # Left opens them; Status, About, and Logs with a line in full, 
 # A paired aircraft is switched on (page_seen.c). The list's DJI aircraft is known by a number: DJI123 is the one that comes
 known() {       # <flow> <connect by itself> <not before> <number>
     mkdir -p "$dir/$1/root/data/home"
-    printf 'craft=none||mini\npaired=%s|%s|%s\ncraft=analog|R5|robin 65\ncraft=fpvos|CH 15|finch\n' "$2" "$3" "$4" >"$dir/$1/root/data/home/aircraft"
+    printf 'craft=none||mini\npaired=%s|%s|%s\ncraft=analog|R5|Swift 75\ncraft=fpvos|CH 15|Martin\n' "$2" "$3" "$4" >"$dir/$1/root/data/home/aircraft"
 }
 apart() { ! grep -qx 'last=none||mini' "$dir/$1/root/data/home/aircraft" || { echo "$1: it connected"; return 1; }; }
 seen_ok() { known seen_ok 0 0 DJI123; shots seen_ok DJI,OK,OK,LEFT,OK,WAIT; saved seen_ok 'last=none||mini'; }   # OK alone does nothing
@@ -272,7 +272,7 @@ seen_still() { known seen_still 0 $(($(date +%s) + 1800)) DJI123; shots seen_sti
 seen_self() { known seen_self 1 0 DJI123; shots seen_self DJI,WAIT; saved seen_self 'last=none||mini'; }
 seen_other() { known seen_other 1 0 DJI999; shots seen_other DJI,WAIT; apart seen_other; }                              # not one of the list
 # "Is this ...?": two DJI aircraft that nobody has told apart yet. Left goes to the first answer, Right to the last
-strangers() { mkdir -p "$dir/$1/root/data/home"; printf 'craft=none||mini\ncraft=none||maxi\ncraft=analog|R5|robin 65\n' >"$dir/$1/root/data/home/aircraft"; }
+strangers() { mkdir -p "$dir/$1/root/data/home"; printf 'craft=none||mini\ncraft=none||maxi\ncraft=analog|R5|Swift 75\n' >"$dir/$1/root/data/home/aircraft"; }
 tied() { tr '\n' ' ' <"$dir/$1/root/data/home/aircraft" | grep -q "craft=none||$2 paired=[01]|[0-9]*|$3 " || { echo "$1: $2 is not $3:"; cat "$dir/$1/root/data/home/aircraft"; return 1; }; }
 untied() { ! grep -q '|DJI' "$dir/$1/root/data/home/aircraft" || { echo "$1: tied"; return 1; }; }
 who_yes() { strangers who_yes; shots who_yes DJI,LEFT,OK,WAIT,LEFT,OK,WAIT; tied who_yes mini DJI123; saved who_yes 'last=none||mini'; }     # then the usual question

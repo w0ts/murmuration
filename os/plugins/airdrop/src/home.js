@@ -122,7 +122,7 @@ function copy(text, button) {
   setTimeout(() => icon(button, "copy"), 1500);
 }
 
-const is_folder = (text) => /^(smb:\/\/|\\\\)/.test(text);
+const is_folder = (text) => /^(smb:\/\/|\\\\)/.test(text), is_video = (text) => /^http:.*\.mp4$/.test(text);
 
 function ways(path) {
   const button = icon(make("button", "", { type: "button" }), "copy", `Copy: ${path}`);
@@ -151,7 +151,32 @@ function controls(row, value, button, locked) {
     const secret = row.secret !== undefined, name = secret ? `New ${row.label.toLowerCase()}` : row.label, text = await type(name, name, secret ? "" : row.text, secret, row.most);
     if (text !== null) change("type", row, text);
   }));
-  return is_folder(row.value) ? side(value, ...ways(row.value)) : [value];
+  if (row.from) return side(...link_of(row, value));
+  return is_folder(row.value) || is_video(row.value) ? side(value, ...ways(row.value)) : [value];
+}
+
+// Who has logged in gets the text that Home only calls "Set". It is asked for each time: another one is called the same
+let links_now = {};
+
+function link_of(row, value) {
+  const button = icon(make("button", "", { type: "button", hidden: !links_now[row.from] }), "copy", `Copy: ${row.label}`);
+  button.dataset.of = `copy ${row.id}`;
+  button.addEventListener("click", () => copy(links_now[row.from], button));
+  [value.dataset.from, value.textContent] = [row.from, links_now[row.from] || row.value];
+  return [value, button];
+}
+
+async function fill_links() {
+  const values = [...main.querySelectorAll("[data-from]")];
+  const texts = await Promise.all(values.map(async (value) => {
+    const answer = await fetch(value.dataset.from, { headers: { "X-Goggles": token }, cache: "no-store" });
+    return answer.ok ? answer.text() : "";
+  }));
+  links_now = Object.fromEntries(values.map((value, i) => [value.dataset.from, texts[i]]));
+  values.forEach((value, i) => {
+    value.textContent = texts[i] || "Set";
+    value.nextSibling.hidden = !texts[i];
+  });
 }
 
 const part = (percent, color) => {
@@ -248,7 +273,7 @@ function show({ why, home }) {
 async function settings() {
   if (busy || held || document.hidden || document.querySelector("dialog")) return;
   const wanted = place;
-  try { const got = await ask(wanted ? ["page", ...wanted] : ["first"]); if (wanted === place && !busy) show(got); } catch (e) { trouble(e); }
+  try { const got = await ask(wanted ? ["page", ...wanted] : ["first"]); if (wanted === place && !busy) { show(got); await fill_links(); } } catch (e) { trouble(e); }
 }
 
 async function again() { await settings(); setTimeout(again, pause); }

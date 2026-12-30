@@ -95,6 +95,7 @@
 #include <unistd.h>
 
 #include "quiet.h"
+#include "tg_dji.h"
 #include "tg_life.h"
 #include "tg_popup.h"
 #include "tg_request.h"
@@ -853,6 +854,15 @@ static int slide_step(void) {
     return 1;
 }
 
+/* worker: the frames of a popup file that says they are in video memory. NULL: nobody has handed them over, as after a restart of
+ * this UI. The app sees that its popup is not shown, and does it again or makes a file with the frames */
+static tg_popup_hdr *popup_video(const tg_popup_hdr *file, const struct stat *st, size_t *len) {
+    tg_popup_hdr *m = NULL;
+    if (g_popvideo.dev == (uint64_t)st->st_dev && g_popvideo.ino == (uint64_t)st->st_ino) m = tg_popvideo_map(g_popvideo.fd, file, len);
+    if (!m) popup_ack(0);
+    return m;
+}
+
 /* worker: open the frame file of a new popup or overlay (NULL: none, or not a valid one yet) */
 static popmap *popup_map(const char *path) {
     int fd = open(path, O_RDWR | O_CLOEXEC);
@@ -862,16 +872,21 @@ static popmap *popup_map(const char *path) {
     tg_popup_hdr *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0);
     if (m == MAP_FAILED) { close(fd); return NULL; }
     tg_popup_hdr h = *m;             /* magic and placement never change after the app opened it */
-    if (h.magic != TG_POPUP_MAGIC || h.w <= 0 || h.h <= 0 || h.x < 0 || h.y < 0 ||
+    if (!tg_popup_is(h.magic) || h.w <= 0 || h.h <= 0 || h.x < 0 || h.y < 0 ||
         h.x > TG_SCREEN_W - h.w || h.y > TG_SCREEN_H - h.h ||
         sizeof h + (size_t)h.w * h.h * 4 > (size_t)st.st_size) {
         munmap(m, (size_t)st.st_size);
         close(fd);
         return NULL;
     }
+    size_t len = (size_t)st.st_size;
+    if (h.magic == TG_POPUP_MAGIC_VIDEO) {
+        munmap(m, len);
+        if (!(m = popup_video(&h, &st, &len))) { close(fd); return NULL; }
+    }
     popmap *pm = malloc(sizeof *pm);
-    if (!pm) { munmap(m, (size_t)st.st_size); close(fd); return NULL; }
-    *pm = (popmap){ m, (size_t)st.st_size, fd, st.st_dev, st.st_ino, NULL };
+    if (!pm) { munmap(m, len); close(fd); return NULL; }
+    *pm = (popmap){ m, len, fd, st.st_dev, st.st_ino, NULL };
     return pm;
 }
 
@@ -1000,7 +1015,7 @@ static int life_poll(int held) {
         tg_popup_hdr h;
         fd = open(g_pop, O_RDONLY | O_CLOEXEC);
         if (fd < 0) return gone;
-        if (fstat(fd, &st) < 0 || pread(fd, &h, sizeof h, 0) != (ssize_t)sizeof h || h.magic != TG_POPUP_MAGIC ||
+        if (fstat(fd, &st) < 0 || pread(fd, &h, sizeof h, 0) != (ssize_t)sizeof h || !tg_popup_is(h.magic) ||
             h.w <= 0 || h.h <= 0 || h.w > TG_SCREEN_W || h.h > TG_SCREEN_H) { close(fd); fd = -1; return gone; }   /* not yet */
         gone = 0;
         blank_ms = 0;
@@ -1086,7 +1101,7 @@ static int edge_card(uint32_t *answers, int *fits) {
     tg_life l;
     const int fd = open(g_pop, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
-    const int there = pread(fd, &h, sizeof h, 0) == (ssize_t)sizeof h && h.magic == TG_POPUP_MAGIC && h.seq && h.w > 0 && h.h > 0 && h.w <= TG_SCREEN_W && h.h <= TG_SCREEN_H;
+    const int there = pread(fd, &h, sizeof h, 0) == (ssize_t)sizeof h && tg_popup_is(h.magic) && h.seq && h.w > 0 && h.h > 0 && h.w <= TG_SCREEN_W && h.h <= TG_SCREEN_H;
     *answers = there && life_at(fd, (off_t)tg_popup_life_at(h.w, h.h), &l) == 0 ? l.spare : 0;
     *fits = there && edge_fits(h.x, h.y, h.w, h.h);
     close(fd);
@@ -1145,6 +1160,8 @@ static int edge_poll(int held, int hung) {
 static void popup_poll(void) {
     static int off_told;
     int held = lock_held(g_pop_lock, "popup");
+    if (!held) tg_popvideo_drop(&g_popvideo);       /* it came after the lock was taken; the mapping goes with g_pm */
+    tg_popvideo_tidy(&g_popvideo, g_pop);
     int taken = life_poll(held);
     g_pop_off = taken;
     /* before the UI gets the buttons, and until after it has lost them again: no press is acted on twice */
@@ -2028,10 +2045,16 @@ static void run_file(const char *name, char *text, size_t n) {
     if (tgc_read(p, text, n) < 0) text[0] = 0;
 }
 
+/* Its writer is a thread of this process, which can hang alone: an old word may warn, never clear */
+static void dji_file(char *text, size_t n) {
+    run_file(DJI_LINK_FILE, text, n);
+    (void)tg_dji_weigh(text, tg_dji_now_ms());
+}
+
 /* Without a receiver of ours: then the picture below is DJI's */
 static air_t air_now(void) {
     char p[TGC_PATH_MAX], dji[512], answered[128], boot[64];
-    run_file(DJI_LINK_FILE, dji, sizeof dji);
+    dji_file(dji, sizeof dji);
     run_file("radio/answered", answered, sizeof answered);
     if (tgc_read("/proc/sys/kernel/random/boot_id", boot, sizeof boot) < 0) boot[0] = 0;
     boot[strcspn(boot, "\n")] = 0;
@@ -2040,7 +2063,7 @@ static air_t air_now(void) {
 
 static int life_flight(void) {
     char dji[512], boot[64];
-    run_file(DJI_LINK_FILE, dji, sizeof dji);
+    dji_file(dji, sizeof dji);
     if (tgc_read("/proc/sys/kernel/random/boot_id", boot, sizeof boot) < 0) boot[0] = 0;
     boot[strcspn(boot, "\n")] = 0;
     return air_flies(air_now(), dji, boot);
@@ -2208,7 +2231,7 @@ static void at_start_tick(int asked) {
     boot[strcspn(boot, "\n")] = 0;
     snprintf(session, sizeof session, "%s %ld\n", boot, tgd);
     if (whole == AS_YES && !strcmp(text, session)) { g_at_start_over = 1; return; }
-    run_file(DJI_LINK_FILE, text, sizeof text);
+    dji_file(text, sizeof text);
     const int taken = asked || __atomic_load_n(&g_popup_now, __ATOMIC_RELAXED) || __atomic_load_n(&g_hidden_now, __ATOMIC_RELAXED);
     const int sure = as_heard(text, (int)getpid()) && start_fast();
     const as_step_t step = as_step(&clock, looked, whole, as_aircraft(text, (int)getpid()), sure, taken);

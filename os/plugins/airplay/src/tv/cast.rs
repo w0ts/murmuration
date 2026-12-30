@@ -441,7 +441,7 @@ impl Run {
                         last = Some(Instant::now());
                     }
                 }
-                Next::Died => return Err(Fail::NoPicture),
+                Next::Died => return Err(service.why().map_or(Fail::NoPicture, Fail::Dji)),
                 Next::Nothing if last.is_none() && begun.elapsed() > STARTS_IN => {
                     return Err(Fail::NoPicture);
                 }

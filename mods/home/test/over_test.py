@@ -62,6 +62,26 @@ class Popup:
         self.file.close()
 
 
+class InVideo(Popup):
+    """Its frames lie in memory without a name (tg_popvideo.h), and the file says so"""
+
+    def __init__(self, colour: int) -> None:
+        self.memory = os.memfd_create("video")
+        os.truncate(self.memory, 48 + W * H * 4)
+        super().__init__(colour, whole=True)
+        with open(RUN / "popup", "r+b") as f:
+            f.write(struct.pack("<II8i", 0x56504754, 2, 0, 0, W, H, 0, 0, 0, 0))
+
+    def head(self, seq: int) -> None:
+        self.file.close()
+        self.file = open(os.dup(self.memory), "r+b")
+        super().head(seq)
+
+    def close(self) -> None:
+        super().close()
+        os.close(self.memory)
+
+
 class Over(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -89,9 +109,11 @@ class Over(unittest.TestCase):
             p.communicate()
         self.popup.close()
 
-    def start(self, fake: str = "") -> subprocess.Popen[str]:
+    def start(self, fake: str = "", video: int = -1) -> subprocess.Popen[str]:
         env = {"FAKE": fake, "DYLD_LIBRARY_PATH": str(ROOT), "LD_LIBRARY_PATH": str(ROOT)}
-        p = subprocess.Popen([ROOT / "over"], cwd=ROOT, text=True, stderr=subprocess.PIPE, env=env)
+        given = [] if video < 0 else [video]
+        env |= {"TG_POPUP_VIDEO": str(fd) for fd in given}
+        p = subprocess.Popen([ROOT / "over"], cwd=ROOT, text=True, stderr=subprocess.PIPE, env=env, pass_fds=given)
         self.running.append(p)
         return p
 
@@ -132,6 +154,22 @@ class Over(unittest.TestCase):
         self.assertEqual(self.said(p, "push"), "push 6 00000000 ff000005 00000000")
         p.send_signal(signal.SIGTERM)
         self.ends(p, "asked to end")
+
+    @unittest.skipUnless(hasattr(os, "memfd_create"), "Linux only")
+    def test_shows_frames_that_lie_in_video_memory(self) -> None:
+        self.popup.close()
+        self.popup = InVideo(0xFF000001)
+        fd = self.popup.memory
+        p = self.start()                                # nobody has given it to this one
+        self.assertIn("Home shows nothing", p.communicate(timeout=10)[1])
+        p = self.start(video=fd)
+        self.said(p, "shown after")
+        self.popup.draw(0x80000002)
+        self.assertEqual(self.said(p, "push 6 8"), "push 6 80000002 80000002 80000002")
+        os.pwrite(fd, bytes(4), 0)                      # Home has put them into a file
+        self.ends(p, "somewhere else")
+        os.ftruncate(fd, 4096)                          # not all of it: never mapped
+        self.assertIn("Home shows nothing", self.start(video=fd).communicate(timeout=10)[1])
 
     def test_leaves_when_the_cameras_go(self) -> None:
         p = self.start()

@@ -69,12 +69,13 @@ fn config(all: &Folder, address: Ipv4Addr) -> Config {
             password: "made up:1".into(),
         },
         trusted: None,
-        media: Arc::new(Studio::closed()),
+        share: all.shares(all.path(""), Arc::new(Studio::closed())),
         look: LOOK,
         idle: IDLE,
         whole: IDLE,
         remote: false,
         video: false,
+        most: usize::MAX,
     }
 }
 
@@ -267,10 +268,11 @@ fn quiet(all: &Folder) {
     for (file, text) in [
         ("proc/sys/kernel/random/boot_id", "this-start\n"),
         ("proc/5/stat", ""),
+        ("proc/uptime", "100.00 1.00\n"),
         ("vendor/tinkerglass/current/mods/home/mod.json", ""),
         (
             "data/tinkerglass/run/radio/dji",
-            "boot=this-start\npid=5\nlinked=0\narmed=0\nlost=0\n",
+            "boot=this-start\npid=5\nlinked=0\narmed=0\nlost=0\nat=100000\n",
         ),
     ] {
         all.write(file, text.as_bytes());
@@ -915,7 +917,7 @@ fn the_video_goes_to_who_can_play_it() {
     let all = Folder::new("film");
     quiet(&all);
     let mut config = config(&all, Ipv4Addr::LOCALHOST);
-    config.media = studio.clone();
+    config.share = all.shares(all.path(""), studio.clone());
     config.card.root = Some(all.path(""));
     let b = Bench {
         server: Server::start(config).unwrap(),
@@ -979,5 +981,7 @@ fn the_video_goes_to_who_can_play_it() {
     assert_eq!(video(&mut plays), (1, b"\0\0\0\x01\x67new".to_vec()));
 }
 
+#[path = "link_tests.rs"]
+mod link;
 #[path = "visit_tests.rs"]
 mod visit;

@@ -21,6 +21,7 @@
 #endif
 
 #include "camera_first.h"
+#include "fpvos_goggles_heat.h"
 #include "fpvos_view_internal.h"
 #include "fpvos_channels.h"
 #include "fpvos_home.h"
@@ -39,7 +40,9 @@
 #include "tg_status.h"
 
 #define POLL_MS 100
+#ifndef STOP_MS
 #define STOP_MS 45000   /* for the child to put DJI's firmware back */
+#endif
 
 static int64_t mono_ms(void) {
     struct timespec t;
@@ -510,6 +513,60 @@ static pid_t child_start(const char *assets, int channel, int pair, int slow, co
     return pid;
 }
 
+static void left_look(void) {
+    if (!fpvos_session_left()) return;
+    printf("session: another aircraft or channel was chosen\n");
+    if (radio_is_wanted(FPVOS_HOME_ME) && radio_left_say(FPVOS_HOME_ME) != 0) /* past the home screen: no crash */
+        printf("session: the home screen cannot be told: %s\n", strerror(errno));
+    g_stop = 1;
+}
+
+#ifndef FPVOS_SOC_DIR
+#define FPVOS_SOC_DIR TG_PATH_SOC_MONITOR
+#endif
+#define COOL_MS 5000 /* the radio's own sensors are only looked at with our program on it: not again at once */
+
+/* A receiver ended for heat, and none has transmitted since: kept over all that can end the ones after it (another channel, a radio that did not
+ * start, a crash). Only a link proves that the radio core let one send again, and a receiver that is told of the heat asks it for more */
+static int hot_since(int hot, int code) {
+    return code == FPVOS_END_HOT || (hot && code != FPVOS_END_LOST && code != FPVOS_END_NO_MODE);
+}
+
+/* The same for who comes after this session (fpvos_session.h). Who leaves fpvOS and chooses it again has not cooled the goggles */
+#define HOT_FILE "hot"
+static int hot_noted(void) {
+    char path[320], boot[64], text[72];
+    radio_boot_id(RADIO_BOOT_ID, boot, sizeof boot);
+    return boot[0] && fpvos_run_file(path, sizeof path, HOT_FILE) == 0 && radio_read(path, text, sizeof text) > 0 && !strcmp(text, boot);
+}
+int fpvos_was_hot(void) { return getenv(FPVOS_WAS_HOT_ENV) != NULL || hot_noted(); }
+int fpvos_hot_note(int hot) {
+    char path[320], boot[64];
+    if (fpvos_run_file(path, sizeof path, HOT_FILE) != 0) return -1;
+    if (!hot) return unlink(path) == 0 || errno == ENOENT ? 0 : -1;
+    radio_boot_id(RADIO_BOOT_ID, boot, sizeof boot);
+    if (boot[0] && radio_text_store(path, boot) == 0) return 0;
+    printf("session: the heat is not noted for the next receiver: %s\n", strerror(errno));
+    return -1;
+}
+
+/* No receiver as long as the goggles are too hot for one. `was`: the last one ended for that. `hot`: hot_since(). 1: another plan came meanwhile */
+static int cool_wait(int was, int hot, session_plan *plan) {
+    const int64_t t0 = mono_ms();
+    int told = 0, moved = 0;
+    while (!g_stop && (fpvos_soc_stops(fpvos_soc_hottest(FPVOS_SOC_DIR), 0) || (was && mono_ms() - t0 < COOL_MS))) {
+        if (!told++) printf("session: waiting for the goggles to cool down\n");
+        fpvos_session_status("amber", "Goggles too hot", "Waiting", "Too hot", -1);
+        fpvos_home_signs_keep(plan->channel);
+        usleep(POLL_MS * 1000u);
+        left_look();
+        if (!g_stop && plan_changed(plan)) moved = 1;
+    }
+    if (hot) (void)setenv(FPVOS_WAS_HOT_ENV, "1", 1); /* for the next receiver; one thread here */
+    else (void)unsetenv(FPVOS_WAS_HOT_ENV);
+    return moved;
+}
+
 /* Its exit code, or minus the signal. Ends it on SIGTERM to us, or when fpvos_session_left() says so, or for another plan: *moved is 1 then. */
 static int child_wait(pid_t pid, session_plan *plan, int *moved) {
     int64_t asked = 0;
@@ -521,12 +578,7 @@ static int child_wait(pid_t pid, session_plan *plan, int *moved) {
         if (w == pid) return WIFEXITED(st) ? WEXITSTATUS(st) : -WTERMSIG(st);
         if (w < 0 && errno != EINTR) return -1;
         usleep(POLL_MS * 1000u);
-        if (fpvos_session_left()) {
-            printf("session: another aircraft or channel was chosen\n");
-            if (radio_is_wanted(FPVOS_HOME_ME) && radio_left_say(FPVOS_HOME_ME) != 0) /* past the home screen: no crash */
-                printf("session: the home screen cannot be told: %s\n", strerror(errno));
-            g_stop = 1;
-        }
+        left_look();
         if (!asked) fpvos_home_signs_keep(plan->channel);
         if (tell && !asked) tell = fpvos_session_picture(plan->channel, 0, -1); /* long before the receiver has anything to say */
         if (!g_stop && !*moved && plan_changed(plan)) {
@@ -556,6 +608,8 @@ static const char *end_text(int code) {
     case FPVOS_END_SETTING:     return "Another setting";
     case FPVOS_END_REFUSED:     return "Another receiver has the radio";
     case FPVOS_END_NO_MODE:     return "The air unit has no such video mode";
+    case FPVOS_END_HOT:         return "Goggles too hot";
+    case FPVOS_END_BLIND:       return "Goggles: no temperature";
     default:                    return "The receiver crashed";
     }
 }
@@ -572,6 +626,14 @@ static void channel_keep(const char *data_dir, int channel) {
     snprintf(text, sizeof text, "%d", channel);
     const char *const kv[][2] = { { "channel", text } };
     if (radio_conf_set(path, kv, 1) != 0) printf("session: the channel is not saved: %s\n", strerror(errno));
+}
+
+/* Another plan than before: its name, and it starts afresh */
+static const char *plan_take(const session_plan *plan, const char *assets, char *name, size_t cap, fpvos_session_policy *policy) {
+    snprintf(name, cap, "%sCH %d", plan->pair ? "Pairing on " : "", plan->pair ? TG_FPVOS_PAIRING_CHANNEL : plan->channel);
+    *policy = (fpvos_session_policy){ 0 };
+    channel_keep(assets, plan->channel);
+    return name;
 }
 
 /* DJI's camera view is open: it is closed first (camera_first.h). 0: go on, else the session ends with *r */
@@ -629,11 +691,14 @@ int cmd_session(int argc, char **argv) {
 
     fpvos_session_policy policy = { 0 };
     const char *detail = name;
-    int code = FPVOS_END_STOPPED, again = 1, moved, slow = 0;
+    int code = FPVOS_END_STOPPED, again = 1, moved, slow = 0, hot = hot_noted();
     char channel_file[320] = "";
     (void)fpvos_run_file(channel_file, sizeof channel_file, TG_FPVOS_CHANNEL_FILE);
     ar8030_picture_mode mode, missing = { 0 }; /* missing: the air unit does not have it */
     while (again && !g_stop) {
+        moved = cool_wait(code == FPVOS_END_HOT, hot, &plan);
+        if (g_stop) break;
+        if (moved) detail = plan_take(&plan, assets, name, sizeof name, &policy);
         fpvos_session_status("amber", "Starting", detail, "Starting", -1);
         /* Where the link was, for the receiver to look there first; an air unit that begins anew is on the first channel */
         const int moves = fpvos_channel_moves(), last = moves ? fpvos_ch_file(channel_file) : -1;
@@ -650,12 +715,11 @@ int cmd_session(int argc, char **argv) {
             break;
         }
         code = child_wait(pid, &plan, &moved);
+        hot = hot_since(hot || hot_noted(), code); /* noted: it was cut off, however it ended */
+        if (hot != hot_noted()) (void)fpvos_hot_note(hot);
         if (g_stop) break;
         if (moved) {
-            snprintf(name, sizeof name, "%sCH %d", plan.pair ? "Pairing on " : "", plan.pair ? TG_FPVOS_PAIRING_CHANNEL : plan.channel);
-            detail = name;
-            policy = (fpvos_session_policy){ 0 };
-            channel_keep(assets, plan.channel);
+            detail = plan_take(&plan, assets, name, sizeof name, &policy);
             continue;
         }
         slow = code == FPVOS_END_RADIO;

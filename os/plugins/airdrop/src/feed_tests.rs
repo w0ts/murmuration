@@ -41,6 +41,7 @@ impl Goggles {
         for (file, text) in [
             ("proc/sys/kernel/random/boot_id", "this-start\n"),
             ("proc/5/stat", ""),
+            ("proc/uptime", "100.00 1.00\n"),
             ("vendor/tinkerglass/current/mods/home/mod.json", ""),
             ("proc/display/regcfg", REGISTERS),
         ] {
@@ -140,7 +141,7 @@ impl Goggles {
     pub fn dji(&self, says: &str) {
         self.put(
             &format!("{RADIO}/dji"),
-            &format!("boot=this-start\npid=5\n{says}\n"),
+            &format!("boot=this-start\npid=5\n{says}\nat=100000\n"),
         );
     }
     pub fn says(&self, from: &str, to: &str) {
@@ -310,7 +311,12 @@ fn an_old_word_does_not_count() {
     g.put(&file, &format!("{text}at={}", now()));
     assert!(Feed::find(&g.all.path("")).is_none(), "not whole");
     g.put(&file, &format!("{text}at={}\n", now()));
-    assert!(Feed::find(&g.all.path("")).is_some());
+    let mut feed = Feed::find(&g.all.path("")).unwrap();
+    // fresh, but from before it was seen: maybe from the program that had the layer then
+    assert!(feed.look() == Is::Soon && !feed.has_said());
+    sleep(Duration::from_millis(5));
+    g.put(&file, &format!("{text}at={}\n", now()));
+    assert!(feed.look() == Is::Soon && feed.has_said());
 }
 
 #[test]
@@ -318,9 +324,12 @@ fn who_did_not_look_for_a_while_begins_again() {
     let g = Goggles::new("gap");
     let mut feed = Feed::find(&g.all.path("")).unwrap();
     until_sure(&mut feed);
+    assert!(feed.has_said());
     sleep(Duration::from_millis(GAP_MS as u64 + 50));
     assert_eq!(feed.look(), Is::Soon);
+    assert!(!feed.has_said());
     until_sure(&mut feed);
+    assert!(feed.has_said());
 }
 
 #[test]

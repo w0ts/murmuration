@@ -119,11 +119,11 @@ const TG_PROC_RE = /\b(tgd|tg_tgd|tinkerglass_link|tinkerglass_hub|tg-usbd)\b/;
 const RUN_BINARY_EXT_RE = /\.(bgra|raw|yuv|bin)$/i;
 /**
  * Files with a password or a key, by name, wherever they are: Network's settings before the services (network.conf), the
- * services' settings (choices.*), the name of the Wi-Fi that was joined last (network/last), what hostapd and wpa_supplicant read, the hotspot's own password, AirPlay's keys,
+ * services' settings (choices.*), the name of the Wi-Fi that was joined last (network/last), what hostapd and wpa_supplicant read, the hotspot's own password, the link that opens the goggles' video (share/link), AirPlay's keys,
  * and who was on the hotspot (dnsmasq.leases).
  * Also their unfinished copies ("network.conf.tmp.123").
  */
-const SECRET_FILE_RE = /\/(network\.conf|choices\.|network\/(last|neighbours)|run\/home\/(here|tell)|hotspot-password|dnsmasq\.leases|pairings\.json|(hostapd|wpa_supplicant)[^/]*\.conf)[^/]*$/;
+const SECRET_FILE_RE = /\/(network\.conf|choices\.|network\/(last|neighbours)|run\/home\/(here|tell)|hotspot-password|share\/link|dnsmasq\.leases|pairings\.json|(hostapd|wpa_supplicant)[^/]*\.conf)[^/]*$/;
 const HOLDS_SECRET = "holds a password, a key or a name";
 const COMPRESSED_EXT_RE = /\.(gz|tgz|zip|xz|zst|bz2|jpg|jpeg|png|mp4|h264|h265)$/i;
 /** Kernel and process memory dumps: by far the largest files, so the last to use the size budget. */

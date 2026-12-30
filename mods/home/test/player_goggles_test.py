@@ -1,4 +1,4 @@
-"""The goggles' side of the player (out_goggles.c, hal.c, screen.c) with made-up libraries.   player_goggles_test.py <player> <folder of player_test.py>
+"""The goggles' side of the player (rust/player/edge) with made-up libraries.   player_goggles_test.py <player> <folder of player_test.py>
 SPDX-License-Identifier: AGPL-3.0-or-later"""
 import fcntl
 import os

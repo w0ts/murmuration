@@ -3,7 +3,8 @@
  *
  * This program is also the receiver: started as `join --session ...` it takes the next step of $TEST_STEPS, one letter
  * per start: L the air unit is lost, C crash, R the radio does not start, S run until SIGTERM, V the same with video, W no 1080p,
- * M the air unit was told to go to CH 24, N nothing heard.
+ * M the air unit was told to go to CH 24, N nothing heard. Cut off for heat, which it notes itself (fpvos_hot_note()), and then: H runs until
+ * SIGTERM, K crash, X hangs, E another setting, A the stream broke, D the screen is in use, G it has cooled down and runs until SIGTERM.
  *
  * Built with a RADIO_ROOT of its own (and TEST_HOME) it is the session under a home screen: test_home(), and its looks for the
  * paired air unit: test_look(). Started as `probe --session ...` it is the one that listens: listener().
@@ -23,6 +24,7 @@
 #include <time.h>
 
 #include "fpvos_channels.h"
+#include "fpvos_goggles_heat.h"
 #include "fpvos_session.h"
 #include "fpvos_view_internal.h"
 #include "tg_fpvos_contract.h"
@@ -55,22 +57,36 @@ int s2_radio_load_volatile(const s2_load_plan *p, const volatile int *stop) { (v
 int s2_radio_stock(int wait) { (void)wait; note('s'); return 0; }
 int s2_radio_rest(void) { return -1; }
 
+/* A hot one, and none since that had a link */
+static int hot_before(const char *steps, size_t n) {
+    int hot = getenv("TEST_HOT") != NULL; /* the session before this one left it */
+    for (size_t i = 0; i < n && steps[i]; i++) hot = strchr("THKXEAD", steps[i]) || (hot && !strchr("LMW", steps[i]));
+    return hot;
+}
+
 static int receiver(void) {
     const char *steps = getenv("TEST_STEPS"), *e = events();
     size_t n = 0;
     for (; *e; e++) n += *e == 'l';
     const char step = n < strlen(steps) ? steps[n] : 'S';
     note(getenv("TEST_BIND") ? 'b' : 'j');
+    if (!getenv(FPVOS_WAS_HOT_ENV) != !hot_before(steps, n)) { note('!'); abort(); } /* told of the heat, or not */
     if (step == 'R') return FPVOS_END_RADIO;
     assert(fpvos_radio_load(NULL, &g_stop) == 0);
-    if (step == 'C') { signal(SIGSEGV, SIG_DFL); raise(SIGSEGV); }
+    if (strchr("HKXEADG", step)) assert(fpvos_hot_note(1) == 0);
+    if (step == 'G') assert(fpvos_hot_note(0) == 0);
+    if (step == 'X') { signal(SIGTERM, SIG_IGN); for (;;) usleep(1000000); }
+    if (step == 'C' || step == 'K') { signal(SIGSEGV, SIG_DFL); raise(SIGSEGV); }
     if (step == 'V') {
         fpvos_session_status_on();
         while (!g_stop) { (void)fpvos_session_picture(atoi(getenv("TEST_ON")), 1, 3); usleep(1000); }
         fpvos_session_picture_ended();
     }
-    while (step == 'S' && !g_stop) usleep(1000);
+    while (strchr("SHG", step) && !g_stop) usleep(1000);
     assert(fpvos_radio_stock() == 0);
+    if (step == 'E') return FPVOS_END_SETTING;
+    if (step == 'A') return FPVOS_END_STREAM;
+    if (step == 'D') return FPVOS_END_SCREEN;
     if (step == 'M') {
         char to[200];
         assert(fpvos_run_file(to, sizeof to, TG_FPVOS_CHANNEL_FILE) == 0);
@@ -78,6 +94,7 @@ static int receiver(void) {
         return FPVOS_END_LOST;
     }
     if (step == 'N') return FPVOS_END_NO_AIR_UNIT;
+    if (step == 'T') return FPVOS_END_HOT;
     return step == 'L' ? FPVOS_END_LOST : step == 'W' ? FPVOS_END_NO_MODE : FPVOS_END_STOPPED;
 }
 
@@ -91,12 +108,13 @@ static int locked(void) {
     return fpvos_run_file(p, sizeof p, TG_FPVOS_LOCK_FILE) == 0 && fpvos_lock_held(p);
 }
 
-static int g_pair;
+static int g_pair, g_old_note;
 static pid_t start(const char *steps) {
     char p[200];
     snprintf(p, sizeof p, "%s/events", fpvos_run_root());
     unlink(p);
     setenv("TEST_STEPS", steps, 1);
+    if (has("hot") && !g_old_note) setenv("TEST_HOT", "1", 1); else unsetenv("TEST_HOT");
     const pid_t pid = fork();
     if (pid == 0) {
         char *av[] = { (char *)"x", (char *)"session", (char *)"--pair", NULL };
@@ -116,8 +134,14 @@ static int end(pid_t pid) {
     return WEXITSTATUS(st);
 }
 
+static void until_hot(int hot) {
+    for (int i = 0; i < 500 && has("hot") != hot; i++) usleep(10000);
+    assert(has("hot") == hot);
+}
+
 #ifdef TEST_HOME
 #include "fpvos_home.h"
+#include "tg_dji.h"
 
 static void want(const char *source, const char *channel) {
     static unsigned seq;
@@ -169,6 +193,7 @@ static void dji(int linked, int lost) {
     char t[160], boot[64];
     radio_boot_id(RADIO_BOOT_ID, boot, sizeof boot);
     snprintf(t, sizeof t, "boot=%s\npid=%d\nlinked=%d\narmed=-1\nlost=%d\n", boot, (int)getpid(), linked, lost);
+    assert(tg_dji_stamp(t, sizeof t, tg_dji_now_ms()) == 0);
     assert(radio_text_store(RADIO_ROOT "/run/radio/dji", t) == 0);
 }
 
@@ -235,6 +260,7 @@ static void test_look(void) {
     pid = start("X");
     assert(end(pid) == 0 && !strcmp(events(), "ls") && ms_now() - t0 >= FPVOS_LOOK_KILL_MS && ms_now() - t0 < FPVOS_LOOK_KILL_MS + 1000);
     looked("\nend=failed ", 0);
+    dji(0, 0); /* said again, as by a living UI */
     pid = start("X"); /* the same when it was told to stop */
     until("l");
     t0 = ms_now();
@@ -242,6 +268,7 @@ static void test_look(void) {
     assert(end(pid) == 0 && !strcmp(events(), "ls") && ms_now() - t0 < FPVOS_LOOK_QUIT_MS + 1000);
     looked("\nend=stopped ", 0);
 
+    dji(0, 0);
     pid = start("W"); /* we are killed: the listener gives the radio back itself */
     until("l");
     kill(pid, SIGKILL);
@@ -341,6 +368,46 @@ static int test_home(void) {
     assert(end(pid) == 0 && !*said() && !locked());
     assert(unlink(RADIO_ROOT "/" RADIO_LEFT_FILE) == 0);
 
+    want("fpvos", "CH 15");
+    pid = start("TS"); /* another channel while the goggles cool down: the next receiver is on it at once */
+    until("jls");
+    want("fpvos", "CH 24");
+    usleep(4000000);
+    until("jlsjl");
+    for (int i = 0; i < 100 && (radio_read(p, b, sizeof b) < 0 || strcmp(b, "--channel=24")); i++) usleep(10000);
+    assert(!strcmp(b, "--channel=24"));
+    usleep(300000);
+    assert(!strcmp(events(), "jlsjl"));
+    put(TG_FPVOS_LEAVE_FILE);
+    assert(end(pid) == 0);
+    unlink(RADIO_ROOT "/" RADIO_LEFT_FILE);
+    unlink(RADIO_ROOT "/" TG_FPVOS_CONF_FILE);
+    want("fpvos", "CH 15");
+
+    until_hot(1);
+    assert(fpvos_hot_note(0) == 0);
+    (void)unlink(RADIO_ROOT "/" RADIO_WHY_FILE);
+    pid = start("HLGS"); /* another channel while the radio core has it cut off: the next receiver is told */
+    until("jl");
+    until_hot(1);
+    want("fpvos", "CH 24");
+    until("jlsjlsjl"); /* and the one after it, which had a link in between, is not */
+    until_hot(0);
+    want("fpvos", "CH 15"); /* nor after one that cooled down by itself */
+    until("jlsjlsjlsjl");
+    assert(!has("hot") && access(RADIO_ROOT "/" RADIO_WHY_FILE, F_OK) != 0); /* the pilot chose a channel: that is no failure */
+    put(TG_FPVOS_LEAVE_FILE);
+    assert(end(pid) == 0);
+    unlink(RADIO_ROOT "/" RADIO_LEFT_FILE);
+    pid = start("H"); /* the pilot leaves fpvOS while it is cut off */
+    until("jl");
+    until_hot(1);
+    put(TG_FPVOS_LEAVE_FILE);
+    assert(end(pid) == 0 && !strcmp(events(), "jls") && access(RADIO_ROOT "/" RADIO_WHY_FILE, F_OK) != 0);
+    unlink(RADIO_ROOT "/" RADIO_LEFT_FILE);
+    until_hot(1);
+    unlink(RADIO_ROOT "/" TG_FPVOS_CONF_FILE);
+
     pid = start("CCCC"); /* gives up: nothing is said of a picture any more, and the lock is free, which the home screen sees */
     assert(end(pid) == 1 && !*said() && !locked() && has("status"));
     assert(access(RADIO_ROOT "/" RADIO_LEFT_FILE, F_OK) != 0); /* not meant, and it says why */
@@ -364,6 +431,99 @@ static int test_home(void) {
     assert(system("rm -rf '" RADIO_ROOT "'") == 0);
     printf("fpvos_supervisor_test, home screen: OK\n");
     return 0;
+}
+#endif
+
+#ifndef TEST_HOME
+/* The main chip's monitor: whether it runs, its hottest place in 0.001 C */
+static void soc(int runs, int hottest) {
+    const struct { const char *name; int v; } FILES[] = { { "start", runs }, { "temp0", 41000 }, { "temp3", hottest } };
+    for (int i = 0; i < 3; i++) {
+        char p[200];
+        snprintf(p, sizeof p, "%s/%s", FPVOS_SOC_DIR, FILES[i].name);
+        FILE *f = fopen(p, "w");
+        assert(f && fprintf(f, "%d\n", FILES[i].v) > 0 && fclose(f) == 0);
+    }
+}
+
+/* The second stop: no receiver at all while the main chip is as hot as this */
+static void test_soc(void) {
+    assert(system("rm -rf '" FPVOS_SOC_DIR "' && mkdir -p '" FPVOS_SOC_DIR "'") == 0);
+    soc(1, FPVOS_SOC_START_MC);
+    pid_t pid = start("LS");
+    usleep(1000000);
+    assert(!strcmp(events(), "") && locked() && has("status")); /* waits, and says so */
+    soc(1, FPVOS_SOC_START_MC - 1);
+    until("jlsjl");                     /* cool enough: at once, and after a loss too */
+    soc(1, FPVOS_SOC_STOP_MC);          /* one that runs is not ended from here: it looks for itself */
+    usleep(500000);
+    assert(!strcmp(events(), "jlsjl"));
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0);
+
+    pid = start("S");                   /* the user ends it while it waits */
+    usleep(300000);
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0 && !strcmp(events(), "") && !locked());
+
+    soc(0, FPVOS_SOC_STOP_MC);          /* a monitor that is stopped keeps its last values: it is not waited for, the radio core has its own */
+    pid = start("S");
+    until("jl");
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0);
+    assert(system("rm -rf '" FPVOS_SOC_DIR "'") == 0);
+}
+
+/* Every way out of "cut off" that is not FPVOS_END_HOT: whoever comes next is told ('!' in the events if not), until one had a link */
+static void told_next(void) {
+    until_hot(1);
+    const pid_t pid = start("LS");
+    until("jlsjl");
+    assert(!has("hot"));
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0);
+}
+
+static void test_cut_off(void) {
+    pid_t pid = start("KLELALS"); /* it crashes; another setting; the stream breaks */
+    until("jljlsjlsjlsjlsjlsjl");
+    until_hot(0);
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0);
+
+    pid = start("H"); /* the user ends it */
+    until("jl");
+    until_hot(1);
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0 && !strcmp(events(), "jls"));
+    told_next();
+
+    pid = start("X"); /* the same, but it hangs and is killed */
+    until("jl");
+    until_hot(1);
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0 && !strcmp(events(), "jls"));
+    told_next();
+
+    pid = start("D"); /* it ends the session */
+    assert(end(pid) == 1 && !strcmp(events(), "jls"));
+    told_next();
+
+    pid = start("H"); /* the supervisor is killed */
+    until("jl");
+    until_hot(1);
+    kill(pid, SIGKILL);
+    int st;
+    assert(waitpid(pid, &st, 0) == pid);
+    for (int i = 0; i < 500 && locked(); i++) usleep(10000);
+    assert(!locked());
+    told_next();
+
+    pid = start("G"); /* it has cooled down and sent again: nothing to tell */
+    until("jl");
+    until_hot(0);
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0 && !has("hot"));
 }
 #endif
 
@@ -413,6 +573,7 @@ int main(int argc, char **argv) {
     setenv("TG_DATA_DIR", root, 1);
     setenv("TEST_CHANNEL", "--channel=15", 1);
 
+    test_soc();
     pid_t pid = start("LLS"); /* the air unit goes away twice, then the user ends it */
     until("jlsjlsjl");
     assert(locked() && has(TG_FPVOS_RADIO_FILE));
@@ -438,6 +599,50 @@ int main(int argc, char **argv) {
     assert(end(pid) == 0 && !strcmp(events(), "jlsjlsjlsjlsjlsjls"));
     assert(!has(TG_FPVOS_CHANNEL_FILE));
     assert(unlink(page) == 0); /* off again: the mode that is still in its file is not asked for */
+
+    pid = start("TS"); /* the goggles are too hot: not again at once, but again */
+    until("jls");
+    usleep(2000000);
+    assert(!strcmp(events(), "jls") && locked());
+    usleep(2500000);
+    until("jlsjl");
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0);
+
+    pid = start("TNCLS"); /* one that heard nobody and one that crashed say nothing about the heat, a link does */
+    until("jls");
+    usleep(4500000); /* it cools down */
+    until("jlsjlsjljlsjl");
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0);
+
+    pid = start("TR"); /* nor does a radio that did not start */
+    assert(end(pid) == 1 && !strncmp(events(), "jlsjj", 5) && !strchr(events(), '!'));
+
+    pid = start("T"); /* the user ends it while it waits */
+    until("jls");
+    usleep(500000);
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0 && !strcmp(events(), "jls") && !locked());
+
+    assert(has("hot"));
+    pid = start("WS"); /* and chooses it again: still told, until there was a link */
+    until("jlsjl");
+    assert(!has("hot"));
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0);
+    char hot[200];
+    assert(fpvos_run_file(hot, sizeof hot, "hot") == 0);
+    FILE *note_of = fopen(hot, "w");
+    assert(note_of && fputs("an earlier start", note_of) >= 0 && fclose(note_of) == 0);
+    g_old_note = 1; /* the goggles were off since: it is not told */
+    pid = start("S");
+    until("jl");
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0 && unlink(hot) == 0);
+    g_old_note = 0;
+
+    test_cut_off();
 
     pid = start("CCCC"); /* it crashes every time: gives up, and the radio is DJI's again */
     assert(end(pid) == 1 && !strcmp(events(), "jljljljls"));

@@ -7,6 +7,10 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{sleep, JoinHandle};
 use std::time::{Duration, Instant};
 
+use plugin_share::client::Share;
+use plugin_share::rules::{Mode, Rules, NEEDS_PASSWORD, OFF};
+use plugin_share::testing::Goggles;
+use plugin_share::{Config, Server, Set};
 use tg_sys::mdc::{Channel, Kind, Media, Receive, Service};
 
 use crate::room::Stop;
@@ -67,14 +71,42 @@ impl Drop for Playing {
 
 struct Pc {
     stream: UnixStream,
-    host: Arc<Host>,
+    host: Here,
     stop: Arc<Stop>,
     session: Option<JoinHandle<()>>,
 }
 
 const USB: Peer = Peer::Usb;
 
-fn connect_to(host: &Arc<Host>, peer: Peer) -> Pc {
+/// The host, and the sharing service beside it.
+#[derive(Clone)]
+struct Here(Arc<(Host, Mutex<Server>, Goggles)>);
+
+impl std::ops::Deref for Here {
+    type Target = Host;
+    fn deref(&self) -> &Host {
+        &self.0 .0
+    }
+}
+
+impl Here {
+    fn set(&self, mode: Mode, as_before: bool) {
+        self.0 .1.lock().unwrap().set(set(mode, as_before));
+    }
+}
+
+fn set(mode: Mode, as_before: bool) -> Set {
+    Set {
+        rules: Rules {
+            view: mode,
+            as_before,
+            ..Rules::default()
+        },
+        ..Set::default()
+    }
+}
+
+fn connect_to(host: &Here, peer: Peer) -> Pc {
     let (stream, theirs) = UnixStream::pair().unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
@@ -92,8 +124,26 @@ fn connect_to(host: &Arc<Host>, peer: Peer) -> Pc {
     }
 }
 
-fn host(video: Video) -> Arc<Host> {
-    Arc::new(Host::new(Arc::new(video), mpsc::channel().0))
+/// As it was before there were settings: everybody may watch.
+fn host(video: Video) -> Here {
+    let (g, video) = (Goggles::new("pc"), Arc::new(video));
+    std::fs::create_dir_all(g.root().join("run/share")).unwrap();
+    let config = Config {
+        lingers: Duration::ZERO,
+        ..Config::usual(
+            g.root().join("run/share").join(plugin_share::SOCKET),
+            g.root().into(),
+            video.clone(),
+            Duration::from_millis(30),
+        )
+    };
+    let share = Share::beside(&g.root().join("run/screencast"));
+    let server = Server::start(config, set(Mode::Password, true)).unwrap();
+    Here(Arc::new((
+        Host::new(video, share, mpsc::channel().0),
+        Mutex::new(server),
+        g,
+    )))
 }
 
 fn connect() -> Pc {
@@ -327,4 +377,35 @@ fn what_is_not_the_protocol_and_a_dead_service_end_it() {
     );
     pc.say(&hello(1, 1, 0, 0));
     assert_eq!(pc.why(), "DJI video service stopped");
+}
+
+#[test]
+fn once_somebody_has_chosen_the_setting_counts_here_too() {
+    let network = || Peer::Network("192.168.4.9".into());
+    let host = host(Video::default());
+    let begin = |peer, format, scale| {
+        let mut pc = connect_to(&host, peer);
+        pc.say(&hello(1, format, scale, 0));
+        pc
+    };
+    let mut before = begin(network(), 1, 0);
+    before.until("FRAM");
+    host.set(Mode::Password, false);
+    assert_eq!(before.why(), NEEDS_PASSWORD);
+    // the camera, too: nobody comes in this way who could not before
+    assert_eq!(begin(network(), 2, 4).why(), NEEDS_PASSWORD);
+    let mut cable = begin(USB, 1, 0);
+    cable.until("FRAM");
+    host.0 .2.dji("linked=1\narmed=1\nlost=0\nlosses=1");
+    assert_eq!(cable.why(), "Drone armed");
+    let mut camera = begin(USB, 2, 4);
+    camera.until("FRAM");
+    host.0 .2.dji("linked=0\narmed=0\nlost=0");
+    camera.say(&record(b"QUIT", &[], 0));
+    assert_eq!(camera.why(), "Ended by PC");
+    host.set(Mode::Off, false);
+    assert_eq!(begin(network(), 2, 4).why(), NEEDS_PASSWORD);
+    assert_eq!(begin(USB, 1, 0).why(), OFF);
+    host.set(Mode::Open, false);
+    begin(network(), 1, 0).until("FRAM");
 }

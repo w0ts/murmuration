@@ -533,3 +533,49 @@ fn after_a_save_without_an_answer_nothing_is_left_out() {
         ["Craft name: first to quad", "Roll P, profile 4: 45 to 50"]
     );
 }
+
+/// Before anything is chosen: the page says why, and the two ways on stay.
+#[test]
+fn unsaved_changes_from_before_go_first() {
+    let name = |n: &str| Values {
+        name: Some(n.into()),
+        ..Values::default()
+    };
+    let begun = Begun {
+        to: name("racer"),
+        back: false,
+    };
+    let mut seen = seen();
+    let before = seen.craft.as_ref().unwrap().values.clone();
+    seen.kept = Some(Kept::before(None, &before, begun).ended(&name("racer")));
+    seen.craft.as_mut().unwrap().values.name = Some("racer".into());
+    let mut desk = Desk::default();
+    let mut press = |seen: &Seen, id: &str| desk.pressed(seen, Air::Clear, "other", id);
+    for id in ["name", "rates", "rate_profile"] {
+        assert_eq!(press(&seen, id), None);
+    }
+    press(&seen, "back");
+    let page = desk.page(&seen, Air::Clear);
+    let has = |id: &str| page.rows.iter().any(|r| r.id == id);
+    assert!(has("save") && has("put_back") && !has("write"));
+    for id in ["name", "vtx", "pit"] {
+        desk.pressed(&seen, Air::Clear, "other", id);
+    }
+    let page = desk.page(&seen, Air::Clear);
+    assert_eq!(page.note, crate::state::UNSAVED);
+    desk.pressed(&seen, Air::Clear, "", "back");
+    for id in ["save", "put_back"] {
+        desk.pressed(&seen, Air::Clear, "", id);
+        let page = desk.page(&seen, Air::Clear);
+        assert!(page.rows.iter().any(|r| r.id == "yes"), "{id}: {page:?}");
+        desk.pressed(&seen, Air::Clear, "", "no");
+    }
+    // with a backup of this connection everything goes on
+    seen.backed = true;
+    desk.pressed(&seen, Air::Clear, "other", "name");
+    assert!(desk
+        .page(&seen, Air::Clear)
+        .rows
+        .iter()
+        .any(|r| r.id == "write"));
+}

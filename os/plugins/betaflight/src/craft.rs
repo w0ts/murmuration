@@ -2,6 +2,7 @@
 
 use crate::fc::{self, Band, Identity, Status};
 use crate::line::{Fault, Line};
+use crate::look::Look;
 use crate::msp::command::*;
 use crate::profiles::Profiles;
 use crate::values::{Battery, Pids, Rates, Values, Vtx, VtxState};
@@ -29,6 +30,8 @@ pub struct Craft {
     pub has_sliders: bool,
     pub bands: Vec<Band>,
     pub powers: Vec<String>,
+    /// Only to look at.
+    pub look: Look,
 }
 
 fn understood<T>(value: Option<T>) -> Result<T, Fault> {
@@ -36,7 +39,7 @@ fn understood<T>(value: Option<T>) -> Result<T, Fault> {
 }
 
 /// A question that not every flight controller knows.
-fn may<T>(
+pub fn may<T>(
     answer: Result<Vec<u8>, Fault>,
     read: impl Fn(&[u8]) -> Option<T>,
 ) -> Result<Option<T>, Fault> {
@@ -148,6 +151,7 @@ impl Craft {
     pub fn look(&mut self, line: &mut Line) -> Result<(), Fault> {
         (self.status, self.values) = values_at(line)?;
         self.battery = may(line.ask(BATTERY_CONFIG, &[]), Battery::read)?;
+        self.look = Look::read(line, self.identity.api.1)?;
         self.voltage = may(line.ask(ANALOG, &[]), fc::voltage)?.unwrap_or(0);
         Ok(())
     }

@@ -1,11 +1,13 @@
 /* Four made-up receivers for the simulator. They obey run/radio/want and hold their locks as the real ones do, with
- * short waits.   receivers <root> <boot id file>
+ * short waits.   receivers <root> <boot id file>.   receivers now: prints the line at= for run/radio/dji
+ * And they say the file dji.words (sim/run.sh) again and again, as DJI's user interface does.
  * Files in <root>, each for once: crash: the running one lets go by itself; leave: the user ends it in its own menu;
  * tune: the user chooses R3 there. For good: refuse: none can start, and says why; stuck, too: fpvOS says 1 s later in its status file that the goggles need a restart; late: the status comes 2 s late. SPDX-License-Identifier: AGPL-3.0-or-later */
 #include <sys/file.h>
 #include <sys/stat.h>
 
 #include "radio_rec.h"
+#include "tg_dji.h"
 
 enum { N = 4, STEP_MS = 50, START_MS = 1500, STOP_MS = 1200, WRITE_STEPS = 10 /* twice a second, as the real one */ };
 static const struct { const char *source, *dir, *lock; } RX[N] = {
@@ -37,6 +39,20 @@ static void scan_step(const char *path, int step) {
     fprintf(f, "now %d\n", A[step % COUNT]);
     fclose(f);
     rename(tmp, path);
+}
+
+/* What DJI's user interface says of its link, with the time as it is now */
+static void dji_says(const char *root) {
+    char p[420], tmp[420], text[512];
+    snprintf(p, sizeof p, "%s/dji.words", root);
+    if (radio_read(p, text, sizeof text) <= 0 || tg_dji_stamp(text, sizeof text, tg_dji_now_ms()) != 0) return;
+    snprintf(tmp, sizeof tmp, "%s/dji.again", root);
+    snprintf(p, sizeof p, "%s/run/radio/dji", root);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    fputs(text, f);
+    fclose(f);
+    (void)rename(tmp, p);
 }
 
 enum { SAY_MS = 1000 };
@@ -79,7 +95,9 @@ int main(int argc, char **argv) {
     int stuck_in = 0;               /* ms until fpvOS says so */
     radio_rec rec = { .served = 0 };
     int records = 0;                /* DJI's recorder */
+    int dji_in = 2000;              /* ms until DJI's state is said again */
     const pid_t parent = getppid();
+    if (argc == 2 && !strcmp(argv[1], "now")) { printf("at=%lld\n", (long long)tg_dji_now_ms()); return 0; }
     if (argc < 3) return 2;
     g_root = argv[1];
     snprintf(want, sizeof want, "%s/" RADIO_WANT_FILE, argv[1]);
@@ -96,6 +114,7 @@ int main(int argc, char **argv) {
     radio_boot_id(argv[2], boot, sizeof boot);
     for (int i = 0; i < N; i++) { snprintf(p, sizeof p, "%s/%s", argv[1], RX[i].dir); (void)mkdir(p, 0755); }
     while (getppid() == parent) {           /* ends with the simulator */
+        if ((dji_in -= STEP_MS) <= 0) { dji_says(argv[1]); dji_in = 2000; }
         const radio_want w = radio_want_load(want, boot);
         int runs = 0;
         for (int i = 0; i < N; i++) runs |= fd[i] >= 0;

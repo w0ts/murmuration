@@ -49,10 +49,13 @@ or that of the file where it names another one.
   new      device/core/display/test/life_driver.c
   new      device/core/display/test/lock_held.test.ts
   new      device/core/display/test/lock_held_driver.c
+  new      device/core/display/test/popvideo.test.ts
+  new      device/core/display/test/popvideo_driver.c
   new      device/core/display/test/quiet.test.ts
   new      device/core/display/test/quiet_driver.c
   changed  device/core/display/test/slide.test.ts
   changed  device/core/display/test/slide_driver.c
+  changed  device/core/display/uisound.h
   changed  device/core/link/changes.c
   changed  device/core/link/events.c
   changed  device/core/link/gen/tinkerglass-control.pb.c
@@ -125,10 +128,12 @@ or that of the file where it names another one.
   new      device/sdk/test/oom_driver.c
   changed  device/sdk/tg.h
   changed  device/sdk/tg_contract.h
+  new      device/sdk/tg_dji.h
   new      device/sdk/tg_icon.h
   new      device/sdk/tg_life.h
   new      device/sdk/tg_oom.h
   changed  device/sdk/tg_popup.h
+  new      device/sdk/tg_popvideo.h
   changed  docs/architecture.md
   changed  docs/dev.md
   changed  docs/mods.md

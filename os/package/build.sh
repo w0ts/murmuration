@@ -35,5 +35,5 @@ cargo build --release --bin tinkerglass_plugins $with
 rm -rf "$out"
 mkdir "$out"
 cp target/device/aarch64-linux-android/release/tinkerglass_core target/device/aarch64-linux-android/release/tinkerglass_plugins "$out/"
-for id in airdrop ${AIRPLAY:+airplay} ${AIRPLAYTV:+airplaytv} ${BACKPACK:+backpack} ${BETAFLIGHT:+betaflight} ${FIREWALL:+firewall} network ${PCDISPLAY:+pcdisplay} screencast ${SMBSHARE:+smbshare}; do target/release/tinkerglass_plugins "$id" --info > "$out/$id.json"; done
+for id in airdrop ${AIRPLAY:+airplay} ${AIRPLAYTV:+airplaytv} ${BACKPACK:+backpack} ${BETAFLIGHT:+betaflight} ${FIREWALL:+firewall} network ${PCDISPLAY:+pcdisplay} screencast share ${SMBSHARE:+smbshare}; do target/release/tinkerglass_plugins "$id" --info > "$out/$id.json"; done
 ls -l "$out"

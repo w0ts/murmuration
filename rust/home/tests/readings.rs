@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use home_pages::logs::{self, Level};
-use home_pages::readings::{Meter, Reading, What};
+use home_pages::readings::{heat, Heat, Meter, Reading, What};
 use home_pages::slot;
 
 struct Goggles(PathBuf);
@@ -38,6 +38,29 @@ fn memory(goggles: &Goggles) {
     assert_eq!((&*reading(What::Swap).value, &*reading(What::Memory).value), ("None", "Unknown"));
 }
 
+/// What cannot be read is never taken for cool
+fn sensors(goggles: &Goggles) {
+    const AT: &str = "sys/devices/platform/soc/f8100000.apb/f8046000.omc";
+    let put = |name: &str, text: &str| goggles.put(&format!("{AT}/{name}"), text);
+    let shown = || reading(What::ProcessorHeat).value;
+    assert_eq!((heat(), &*shown()), (Heat::Unknown, "Unknown")); // no folder
+    put("temp0", "52000\n");
+    assert_eq!(heat(), Heat::Unknown); // not known whether the monitor runs
+    put("start", "0\n");
+    assert_eq!((heat(), &*shown()), (Heat::Unknown, "Unknown")); // stopped: it keeps its last values
+    put("start", "12\n");
+    assert_eq!((heat(), &*shown()), (Heat::Fine, "52 °C"));
+    put("temp3", "80000\n"); // the hottest counts, though two before it are not there
+    assert_eq!(heat(), Heat::Hot);
+    put("temp3", "79999\n");
+    assert_eq!(heat(), Heat::Fine);
+    for none in ["", "\n", "x\n", "0\n", "-274000\n", "999000\n"] {
+        put("temp0", none);
+        put("temp3", none);
+        assert_eq!((heat(), &*shown()), (Heat::Unknown, "Unknown"), "{none:?}");
+    }
+}
+
 fn log_files(goggles: &Goggles) {
     let texts = || logs::load("/log", Level::Info, "").lines.into_iter().map(|l| l.text).collect::<Vec<_>>();
     assert!(texts().is_empty());
@@ -55,5 +78,6 @@ fn files_of_the_system() {
     fs::create_dir_all(&goggles.0).unwrap();
     std::env::set_var("TG_ROOT", &goggles.0);
     memory(&goggles);
+    sensors(&goggles);
     log_files(&goggles);
 }

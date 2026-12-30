@@ -30,6 +30,7 @@ changed, **always whole** (at most 5 times a second, about 5 KB; at most 64 KB).
 | `why` | text | only with `failed`: the reason, for the user |
 | `status` | tone, text, detail | tone: `quiet` `good` `warning` `bad`. Text is short; both may be empty |
 | `power_on` | `0` `1` | starts at power-on |
+| `follows` | | in place of `power_on`: it has no switch, and is on while a service is on that it works for |
 | `setting` | key, kind, label | kind: `switch` `choice` `number` `text` `secret` |
 | `value` | text | of the setting or row above. Switch: `on`, `off`. Secret: never the secret, only `set` or empty |
 | `choice` | text | one line for each choice, in order |

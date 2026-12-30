@@ -91,7 +91,12 @@ struct tg_ui {
     int popup, popup_fd, popup_lock;
     int pop_x, pop_y, pop_w, pop_h;  /* the card's place: POP_* or tg_ui_open_popup_at's */
     tg_popup_hdr *popup_map;
-    size_t popup_len;
+    size_t popup_len;                /* of the file */
+    void *popup_file;                /* the file, where that is not popup_map */
+    ui_canvas popup_mem;             /* mem: the frames lie in video memory (tg_popvideo.h), which popup_mem_fd stands for */
+    int popup_mem_fd;
+    int64_t looked_ms, unseen_ms;    /* popup_look: when last, and since when core.display does not show it (0: it does) */
+    int was_seen;                    /* core.display has shown this popup from video memory */
     tg_life *life;                   /* in popup_map, behind the pixels; NULL: no popup */
     pthread_t aside;                 /* tg_life.h's second thread, while aside_fd[1] >= 0 */
     int aside_fd[2];                 /* closing the second ends it */

@@ -112,6 +112,7 @@ impl Service {
             "why" => self.why = own(t[1], 159),
             "status" => (self.tone, self.text, self.detail) = (tone(t[1]), own(t[2], 95), own(t[3], 159)),
             "power_on" => self.power_on = Some(t[1].starts_with('1')),
+            "follows" => self.follows = true,
             "setting" => {
                 let Some(kind) = kind(t[2]).filter(|_| self.fields.len() < FIELDS) else { return About::Nothing };
                 self.fields.push(Field { kind, live: true, step: 1, key: own(t[1], 39), label: own(t[3], 63), ..Field::default() });
@@ -186,6 +187,8 @@ impl Core {
             }
             ("end", next) => {
                 self.now.list = next.take().unwrap_or_default();
+                // it works for others and has nothing to set or to show
+                self.now.list.retain(|s| !s.follows || !s.fields.is_empty() || !s.rows.is_empty() || s.phase == Phase::Failed);
                 self.now.login = self.next_login.take();
                 (self.now.seen, self.left_out) = (true, self.leaving);
                 return Ok(true);
@@ -304,6 +307,18 @@ mod tests {
         assert!(c.find("network").is_none() && c.find("a").unwrap().is_on());
         assert_eq!(feed(&mut c, "no\t3\tInvalid value\n"), Ok(false));
         assert_eq!(c.said, "Invalid value");
+    }
+
+    #[test]
+    fn a_service_without_a_switch() {
+        let mut c = Core::default();
+        feed(&mut c, "tg-core\t1\nstate\nservice\tshare\tSharing\nphase\ton\nfollows\nrow\tlink\tLink\nservice\tfeed\tVideo feed\nphase\ton\nfollows\nend\n")
+            .unwrap();
+        let s = c.find("share").unwrap();
+        assert_eq!((s.follows, s.power_on), (true, None));
+        assert!(c.find("feed").is_none(), "nothing of it is for the user");
+        feed(&mut c, "state\nservice\tfeed\tVideo feed\nphase\tfailed\nfollows\nend\n").unwrap();
+        assert!(c.find("feed").is_some());
     }
 
     #[test]

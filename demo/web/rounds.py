@@ -73,6 +73,7 @@ impl App {
     fn end(self) {
         let mut app = self.app;
         app.screen = None;
+        app.all_drones.end();
         app.calls.close(&app.places, app.now);
         app.djis_own_end();
         app.life.done();
@@ -103,6 +104,7 @@ pub fn run() -> ExitCode {
         app.round();
     }
     app.screen = None;
+    app.all_drones.end();
     app.calls.close(&app.places, app.now);
     app.djis_own_end();
     app.life.done();

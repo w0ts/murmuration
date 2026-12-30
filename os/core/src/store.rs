@@ -23,20 +23,24 @@ pub struct Store {
     pub now: Choices,
     /// There is no file yet.
     pub new: bool,
+    /// There was one, and it could be read.
+    pub was_read: bool,
 }
 
 impl Store {
     /// A file that cannot be read is kept aside, and the defaults count.
     pub fn open(path: &Path) -> Self {
-        let mut new = false;
+        let (mut new, mut was_read) = (false, false);
         let now = match fs::read(path) {
-            Ok(text) => serde_json::from_slice(&text).unwrap_or_else(|e| {
-                eprintln!("{}: {e}; starting with the defaults", path.display());
-                if let Err(e) = fs::rename(path, path.with_extension("broken")) {
-                    eprintln!("{}: {e}", path.display());
-                }
-                Choices::default()
-            }),
+            Ok(text) => serde_json::from_slice(&text)
+                .inspect(|_| was_read = true)
+                .unwrap_or_else(|e| {
+                    eprintln!("{}: {e}; starting with the defaults", path.display());
+                    if let Err(e) = fs::rename(path, path.with_extension("broken")) {
+                        eprintln!("{}: {e}", path.display());
+                    }
+                    Choices::default()
+                }),
             Err(e) => {
                 new = e.kind() == io::ErrorKind::NotFound;
                 if !new {
@@ -49,6 +53,7 @@ impl Store {
             path: path.into(),
             now,
             new,
+            was_read,
         }
     }
 

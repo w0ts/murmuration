@@ -5,7 +5,8 @@ use std::path::Path;
 use std::{fs, io};
 
 use home_pages::home::{Place, Typed};
-use home_pages::services::{FOLDER, NETWORK};
+use home_pages::services::{Service, FOLDER, NETWORK, SHARE};
+use home_pages::web::LINKS;
 use home_ui::tg;
 
 use crate::App;
@@ -31,12 +32,22 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
+fn is_secret(s: &Service) -> bool {
+    let has = |row: &str| s.rows.iter().any(|r| r.id == row);
+    match &*s.id {
+        FOLDER => true,
+        NETWORK => has(PASSWORD_ROW),
+        SHARE => LINKS.iter().any(|(link, _)| has(link)),
+        _ => false,
+    }
+}
+
 impl App {
     fn shows_secret(&self) -> bool {
         match self.place {
             Place::System => true,
             Place::Name => self.typing.secret || matches!(self.typed, Some((Typed::User | Typed::Password, _))),
-            Place::Service => self.core.now.list.get(self.at).is_some_and(|s| s.id == FOLDER || s.id == NETWORK && s.rows.iter().any(|r| r.id == PASSWORD_ROW)),
+            Place::Service => self.core.now.list.get(self.at).is_some_and(is_secret),
             _ => false,
         }
     }
@@ -58,6 +69,28 @@ impl App {
             // it is tried again each round
             Err(why) if !std::mem::replace(&mut self.secret.is_told, true) => tg::log('W', &format!("run/home/secret: {why}")),
             Err(_) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use home_pages::services::ServiceRow;
+
+    #[test]
+    fn a_page_with_a_password_or_the_link() {
+        let of = |id: &str, row: &str| Service { id: id.into(), rows: vec![ServiceRow { id: row.into(), ..ServiceRow::default() }], ..Service::default() };
+        for (id, row, is) in [
+            (NETWORK, PASSWORD_ROW, true),
+            (NETWORK, "signal", false),
+            (SHARE, "link", true),
+            (SHARE, "link-feed", true),
+            (SHARE, "address", false),
+            (FOLDER, "", true),
+            ("airplay", "link", false),
+        ] {
+            assert_eq!(is_secret(&of(id, row)), is, "{id} {row}");
         }
     }
 }

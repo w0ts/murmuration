@@ -33,11 +33,12 @@ fn goggles(dir: &Path) {
     put(dir, tg_screen::testing::MOD, "");
     put(dir, "proc/sys/kernel/random/boot_id", "this-start\n");
     put(dir, "proc/5/stat", "");
+    put(dir, "proc/uptime", "100.00 1.00\n");
     dji(dir, "linked=0\nlost=0");
 }
 
 fn dji(dir: &Path, link: &str) {
-    let text = format!("boot=this-start\npid=5\n{link}\n");
+    let text = format!("boot=this-start\npid=5\n{link}\nat=100000\n");
     put(dir, "data/tinkerglass/run/radio/dji", &text);
 }
 
@@ -160,6 +161,55 @@ fn an_aircraft_ends_it_and_the_pc_is_told_why() {
     b.until("ready", |b| says(b, "Ready"));
     assert_eq!(calls(&b).len(), 1, "it does not come back by itself");
     b.off("pcdisplay");
+}
+
+/// The numbers of its processes: ours are all below the core's folder.
+#[cfg(target_os = "linux")]
+fn processes(b: &Bench) -> usize {
+    let mark = b.dir.join("run/pcdisplay").display().to_string();
+    let all = fs::read_dir("/proc").unwrap().filter_map(Result::ok);
+    let has = |p: &Path| {
+        let line = fs::read(p.join("cmdline")).unwrap_or_default();
+        let environment = fs::read(p.join("environ")).unwrap_or_default();
+        String::from_utf8_lossy(&line).contains("pcdisplay")
+            && String::from_utf8_lossy(&environment).contains(&mark)
+    };
+    all.filter(|p| has(&p.path())).count()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn it_has_no_process_while_nothing_is_shown_and_nothing_is_in_the_way() {
+    let mut b = new("pc-rest");
+    b.on("pcdisplay");
+    b.until("at rest", |b| processes(b) == 0);
+    assert!(says(&b, "Ready") && rows(&b) == ["start -b"] && b.phase("pcdisplay") == Phase::On);
+
+    // an aircraft came meanwhile: the press finds it, and nothing is shown
+    dji(&b.dir, "linked=1\nlost=0");
+    b.core.press("pcdisplay", "start -b");
+    b.until("refused", |b| {
+        says(b, "Not available") && rows(b).is_empty()
+    });
+    sleep(Duration::from_secs(4));
+    b.until("it looks on", |b| processes(b) == 1);
+    assert!(calls(&b).is_empty());
+
+    // the user's answer is not forgotten
+    dji(&b.dir, "linked=0\nlost=7");
+    b.until("asked", |b| rows(b) == ["landed"]);
+    b.core.press("pcdisplay", "landed");
+    b.until("ready", |b| says(b, "Ready"));
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end {
+        b.core.step();
+        sleep(Duration::from_millis(5));
+    }
+    assert_eq!(processes(&b), 1);
+    b.core.press("pcdisplay", "start -b");
+    b.until("shown", |b| says(b, "Waiting for PC"));
+    b.off("pcdisplay");
+    assert_eq!(processes(&b), 0);
 }
 
 #[test]

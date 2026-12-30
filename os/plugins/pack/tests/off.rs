@@ -29,8 +29,10 @@ const SERVICES: [&str; 9] = [
     "betaflight",
     "smbshare",
 ];
+/// They begin and end with some of these.
+const HELPERS: [&str; 1] = ["share"];
 /// Kept on purpose, or said by a program that is gone and is only believed with its number. Below the folder of tinkerglass.
-const STAYS: [&str; 16] = [
+const STAYS: [&str; 18] = [
     // empty: only who holds its lock has the Wi-Fi
     "run/wifi.lock",
     "log/fakes",
@@ -41,6 +43,9 @@ const STAYS: [&str; 16] = [
     "run/network/last",
     "data/network/last",
     "data/network/hotspot-password",
+    // the links for players, until the setting is off
+    "data/tinkerglass/data/share/link",
+    "data/tinkerglass/data/share/link-feed",
     // paired devices, the filter's rules and list
     "kept",
     "data/firewall/rules.txt",
@@ -92,7 +97,7 @@ impl Goggles {
             root.join("v/bin/tinkerglass_core"),
         )
         .unwrap();
-        for id in SERVICES {
+        for id in SERVICES.into_iter().chain(HELPERS) {
             let info = Command::new(&pack).args([id, "--info"]).output().unwrap();
             fs::write(root.join(format!("v/assets/{id}.json")), info.stdout).unwrap();
         }
@@ -219,10 +224,66 @@ fn made_up(home: &Path, pack: &Path) {
     ] {
         put(home, file, text);
     }
-    let says = format!("boot={}\npid=1\nlinked=0\narmed=0\nlost=0\n", boot.trim());
-    // for the filter, and for those that take the screen
-    put(home, "run/radio/dji", &says);
-    put(home, "data/tinkerglass/run/radio/dji", &says);
+    let says = format!("boot={}\npid=1\nlinked=0\narmed=0\nlost=0", boot.trim());
+    for folder in ["run/radio", "data/tinkerglass/run/radio"] {
+        fs::create_dir_all(home.join(folder)).unwrap();
+    }
+    let mut last = Default::default();
+    home_says(home, &says, &mut last).unwrap();
+    let home = home.to_path_buf();
+    std::thread::spawn(move || {
+        while home_says(&home, &says, &mut last).is_ok() {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
+}
+
+/// What the test's Home writes, with another time in it each time.
+const SAID_AGAIN: [&str; 3] = [
+    "proc/uptime",
+    "run/radio/dji",
+    "data/tinkerglass/run/radio/dji",
+];
+
+/// Home's word about DJI's link, again and again with the time as it is: the filter has the real `/proc`, the others the
+/// made-up one. Not any more when the folder is gone. `last`: what it wrote before. A file that somebody else has changed or
+/// taken away since stays like that, for the comparison to see.
+fn home_says(home: &Path, says: &str, last: &mut [String; 3]) -> std::io::Result<()> {
+    let uptime = fs::read_to_string("/proc/uptime")?;
+    let ms = uptime.split('.').next().unwrap().parse::<u64>().unwrap() * 1000;
+    let text = format!("{says}\nat={ms}\n");
+    // written beside the folder: nothing of it may look like something left behind
+    let new = home.with_extension("new");
+    // the second for the filter, the third for those that take the screen
+    for ((file, text), last) in SAID_AGAIN
+        .into_iter()
+        .zip([&uptime, &text, &text])
+        .zip(last)
+    {
+        fs::write(&new, text)?;
+        let file = home.join(file);
+        if last.is_empty() || fs::read_to_string(&file).is_ok_and(|is| is == *last) {
+            fs::rename(&new, file)?;
+            last.clone_from(text);
+        }
+    }
+    Ok(())
+}
+
+/// What is in a file, without the time that the test's Home writes anew: the line `at=`, and all of `proc/uptime` as long as it
+/// is two numbers.
+fn without_time(name: &str, text: &str) -> String {
+    let is_time = |t: &str| {
+        t.split_whitespace().count() == 2 && t.split_whitespace().all(|n| n.parse::<f64>().is_ok())
+    };
+    match SAID_AGAIN.iter().position(|one| *one == name) {
+        Some(0) if is_time(text) => "a time".into(),
+        Some(1 | 2) => text
+            .split_inclusive('\n')
+            .filter(|l| !l.starts_with("at="))
+            .collect(),
+        _ => text.into(),
+    }
 }
 
 fn script(file: &Path, text: &str) {
@@ -327,7 +388,8 @@ fn files(home: &Path, folder: &Path, all: &mut BTreeSet<String>) {
             files(home, &path, all);
         } else if kind.is_file() {
             let text = fs::read(&path).unwrap_or_default();
-            all.insert(format!("file {name}: {}", String::from_utf8_lossy(&text)));
+            let text = without_time(&name, &String::from_utf8_lossy(&text));
+            all.insert(format!("file {name}: {text}"));
         } else {
             all.insert(format!("file {name}"));
         }
@@ -408,6 +470,12 @@ fn start(g: &Goggles, id: &str) {
     let mut home = g.connect();
     assert_eq!(home.ask(&format!("on\t{id}")), "ok");
     home.until(id, &["on"]);
+    if ["airdrop", "airplaytv", "screencast"].contains(&id) {
+        // each from the state as it is: the core says nothing more when all are on already
+        HELPERS
+            .iter()
+            .for_each(|one| drop(g.connect().until(one, &["on"])));
+    }
     match id {
         // the picture is there
         "pcdisplay" => {

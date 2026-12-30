@@ -31,6 +31,14 @@ pub enum May {
 
 impl May {
     pub fn look(at: &Sources) -> May {
+        match May::card(at) {
+            May::Yes => May::around(at),
+            card => card,
+        }
+    }
+
+    /// Whether there is one, and no recording is written.
+    pub fn card(at: &Sources) -> May {
         let Some(folder) = path::open_folder(&at.folder) else {
             return May::NoCard;
         };
@@ -40,10 +48,10 @@ impl May {
         if written {
             return May::Not("Paused while recording".into());
         }
-        May::around(at)
+        May::Yes
     }
 
-    /// The same without the card.
+    /// All but the card.
     pub fn around(at: &Sources) -> May {
         match at.root.as_ref().map_or(Air::Clear, |root| Air::look(root)) {
             Air::Clear => May::Yes,
@@ -72,8 +80,9 @@ mod tests {
         };
         goggles.write("proc/sys/kernel/random/boot_id", b"this-start\n");
         goggles.write("proc/5/stat", b"");
+        goggles.write("proc/uptime", b"100.00 1.00\n");
         goggles.write("vendor/tinkerglass/current/mods/home/mod.json", b"");
-        let dji = b"boot=this-start\npid=5\nlinked=0\narmed=0\nlost=0\n";
+        let dji = b"boot=this-start\npid=5\nlinked=0\narmed=0\nlost=0\nat=100000\n";
         goggles.write("data/tinkerglass/run/radio/dji", dji);
         assert_eq!(May::around(&at), May::Yes);
         for receiver in [

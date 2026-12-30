@@ -27,7 +27,8 @@ impl Serving {
         }
         let stranger = |place: usize| {
             let client = self.clients[place].as_ref()?;
-            let stays = client.is_in || matches!(client.does, Does::Visit(_));
+            let stays =
+                client.comes.is_in() || matches!(client.does, Does::Visit(_) | Does::Watch(_));
             (!stays).then(|| Stranger {
                 place,
                 peer: client.peer,

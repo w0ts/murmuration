@@ -3,18 +3,24 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tg_air::Question;
 
+use crate::backup::About;
 use crate::change::Change;
 use crate::craft::Craft;
 use crate::find::{find, Found};
 use crate::inbox::{Inbox, Next};
+use crate::journal::Journal;
 use crate::keep::{Begun, Kept};
 use crate::line::{Fault, Line};
-use crate::state::{is_all_known, is_left, stopped};
+use crate::list::Item;
+use crate::shelf::Entry;
+use crate::state::{is_all_known, is_left, may_write, needs_backup, stopped};
 use crate::values::Values;
+
+mod full;
 
 const LOOK: Duration = Duration::from_millis(700);
 /// So many times without an answer: it is gone.
@@ -37,6 +43,34 @@ pub enum Task {
     Calibrate(Box<Values>),
     Restart,
     UpdateMode,
+    Full(Full),
+}
+
+/// With all settings, through Betaflight's command line.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Full {
+    /// Everything to the SD card.
+    Backup,
+    /// Which backups are there.
+    List,
+    /// With the one in this file.
+    Compare(String),
+    Restore(Box<Plan>),
+    /// Whether a restore that was interrupted is there.
+    Verify,
+    /// What is there stays, whatever it is.
+    EndRestore,
+}
+
+/// A backup next to what the flight controller has: what the user says yes to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub file: String,
+    pub about: About,
+    pub items: Vec<Item>,
+    /// Without comments: still the same when it begins?
+    now: String,
+    to: String,
 }
 
 pub struct Order {
@@ -58,6 +92,15 @@ pub struct Seen {
     /// How the last order ended, and how many there were.
     pub said: Option<Result<String, String>>,
     pub done: u32,
+    /// What an order does now. Empty: nothing long.
+    pub doing: String,
+    /// A full backup was made since it was connected.
+    pub backed: bool,
+    pub backups: Vec<Entry>,
+    /// Compared, and waits for a yes.
+    pub plan: Option<Plan>,
+    /// A restore that stopped while the flight controller saved it.
+    pub restore: Option<Journal>,
 }
 
 pub struct Work {
@@ -81,11 +124,13 @@ impl Work {
             seen: seen.clone(),
             line: None,
             silent: 0,
+            inbox: inbox.clone(),
+            backed: None,
+            restarted: None,
         };
-        let orders = inbox.clone();
         let thread = thread::Builder::new()
             .name("line".into())
-            .spawn(move || hand.run(&orders))?;
+            .spawn(move || hand.run())?;
         Ok(Work {
             seen,
             inbox,
@@ -117,13 +162,18 @@ struct Hand {
     seen: Arc<Mutex<Seen>>,
     line: Option<Line>,
     silent: u32,
+    inbox: Arc<Inbox<Order>>,
+    /// The number of the one that a full backup was made of since it was connected.
+    backed: Option<String>,
+    /// It was told to restart: what comes back soon is no new connection.
+    restarted: Option<Instant>,
 }
 
 impl Hand {
-    fn run(mut self, inbox: &Inbox<Order>) {
+    fn run(mut self) {
         loop {
             self.look();
-            match inbox.next(LOOK) {
+            match self.inbox.next(LOOK) {
                 Next::Order(order) => self.follow(&order),
                 Next::Nothing => {}
                 Next::End => return,
@@ -161,7 +211,7 @@ impl Hand {
         self.line = None;
         self.silent = 0;
         let mut seen = lock(&self.seen);
-        (seen.craft, seen.kept) = (None, None);
+        (seen.craft, seen.kept, seen.restore, seen.plan) = (None, None, None, None);
         seen.missing = why.into();
     }
 
@@ -182,12 +232,22 @@ impl Hand {
 
     fn greet(&mut self, path: &Path) -> Result<(), String> {
         let mut line = Line::open(path).map_err(|e| format!("USB connection failed: {e}"))?;
-        let craft = Craft::read(&mut line).map_err(|fault| fault.text())?;
+        let craft = Craft::read(&mut line).map_err(|fault| match fault {
+            Fault::Silent => self.free(&mut line).unwrap_or(fault.text()),
+            fault => fault.text(),
+        })?;
         let had_copy = Kept::is_there(&self.folder, &craft.identity);
         let kept = Kept::load(&self.folder, &craft.identity);
         let is_damaged = had_copy && kept.is_none();
         let kept = kept.and_then(|k| self.met(k, &craft));
         self.line = Some(line);
+        self.unmark(&craft.identity.uid);
+        let is_soon = self
+            .restarted
+            .take()
+            .is_some_and(|t| t.elapsed() < full::RETURNS);
+        let is_same = is_soon && self.backed.as_ref() == Some(&craft.identity.uid);
+        self.backed = self.backed.take().filter(|_| is_same);
         let mut seen = lock(&self.seen);
         if is_damaged {
             seen.said = Some(Err("Backup damaged. Previous values not available".into()));
@@ -195,7 +255,13 @@ impl Hand {
         }
         seen.session += 1;
         seen.missing.clear();
-        (seen.craft, seen.kept) = (Some(craft), kept);
+        (seen.craft, seen.kept, seen.backed) = (Some(craft), kept, is_same);
+        drop(seen);
+        if let Some(said) = self.met_restore() {
+            let mut seen = lock(&self.seen);
+            seen.said = Some(Err(said));
+            seen.done += 1;
+        }
         Ok(())
     }
 
@@ -215,7 +281,9 @@ impl Hand {
 
     fn follow(&mut self, order: &Order) {
         let (craft, session) = {
-            let seen = lock(&self.seen);
+            let mut seen = lock(&self.seen);
+            // a comparison counts until something else is asked for
+            seen.plan = None;
             (seen.craft.clone(), seen.session)
         };
         let said = match craft {
@@ -225,11 +293,53 @@ impl Hand {
         let mut seen = lock(&self.seen);
         seen.said = Some(said);
         seen.done += 1;
+        seen.doing.clear();
+    }
+
+    fn full(
+        &mut self,
+        craft: &Craft,
+        answered: Option<Question>,
+        task: &Full,
+    ) -> Result<String, String> {
+        match task {
+            Full::List => return self.list(),
+            Full::EndRestore => return self.end_restore(craft),
+            // the restart would lose them
+            _ => is_left(lock(&self.seen).kept.as_ref(), true)?,
+        }
+        match task {
+            Full::Compare(file) => self.compare(craft, answered, file),
+            Full::Restore(plan) => self.restore(craft, answered, plan),
+            Full::Verify => self.verify(craft, answered),
+            _ => self.back_up(craft, answered),
+        }
     }
 
     fn change(&mut self, craft: &Craft, order: &Order) -> Result<String, String> {
         if let Some(why) = craft.only_shown() {
             return Err(why.into());
+        }
+        let is_kept = matches!(
+            order.task,
+            Task::Write(_) | Task::Save(_) | Task::Calibrate(_)
+        );
+        if is_kept && lock(&self.seen).restore.is_some() {
+            return Err("Check the interrupted restore first".into());
+        }
+        let is_first = matches!(order.task, Task::Write(_) | Task::Calibrate(_));
+        let is_backed = self.backed.is_some();
+        if let Task::Write(edit) = &order.task {
+            may_write(
+                lock(&self.seen).kept.as_ref(),
+                is_backed,
+                &edit.to,
+                edit.back,
+            )?;
+        }
+        if is_first && needs_backup(lock(&self.seen).kept.as_ref(), is_backed) {
+            self.back_up(craft, order.answered)
+                .map_err(|why| format!("{why}. Nothing changed"))?;
         }
         if let Task::Save(seen) | Task::Calibrate(seen) = &order.task {
             // both keep everything for good
@@ -271,8 +381,10 @@ impl Hand {
                 change.calibrate(seen)?;
                 Ok("Accelerometer calibrated and saved".into())
             }
+            Task::Full(task) => self.full(craft, order.answered, task),
             Task::Restart => {
                 change.restart()?;
+                self.restarted = Some(Instant::now());
                 self.lose("Restarting");
                 Ok("Restarting".into())
             }
@@ -350,6 +462,19 @@ impl Hand {
         let now = kept.now.with(seen);
         let stored = self.keep(craft, Kept { now, ..kept }.after_save());
         stored.map_err(|e| format!("Saved to flight controller. {e}"))
+    }
+}
+
+#[cfg(test)]
+impl Plan {
+    pub fn made(file: &str, about: About, items: Vec<Item>) -> Self {
+        Plan {
+            file: file.into(),
+            about,
+            items,
+            now: String::new(),
+            to: String::new(),
+        }
     }
 }
 

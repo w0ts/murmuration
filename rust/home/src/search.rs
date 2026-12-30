@@ -18,7 +18,7 @@ const FRESH_MS: i64 = 60_000;
 /// A look that takes longer is ended
 const LOOK_MS: i64 = 15_000;
 /// After power-on the radio is left alone for so long
-const SETTLED_MS: i64 = 60_000;
+pub(crate) const SETTLED_MS: i64 = 60_000;
 /// A question that comes by itself waits until nobody has pressed anything for so long
 const STILL_MS: i64 = 1000;
 /// And a press in its first moment was meant for the page: the page gets it, and the question waits again
@@ -97,7 +97,7 @@ pub struct Busy {
     pub wall: i64,
 }
 
-fn idle(r: &Receive, t: &Turn, busy: Busy) -> bool {
+pub(crate) fn idle(r: &Receive, t: &Turn, busy: Busy) -> bool {
     let page = matches!(t.a.place, Place::Starting | Place::Failed | Place::Ground);
     let djis = r.doing == Doing::Idle || (r.doing == Doing::Running && r.running.source == Source::Dji);
     // while the last one still ends, nobody has looked at DJI's link

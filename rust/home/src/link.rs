@@ -1,5 +1,7 @@
 //! What the running receiver says about its picture (run/radio/status), and what DJI's own link has (run/radio/dji)
 
+use std::ops::RangeInclusive;
+
 use crate::home::Ground;
 use crate::notes::{field, of_boot};
 use crate::scan::{cut, number};
@@ -9,6 +11,9 @@ const BARS: i32 = 4;
 const SOURCE: usize = 15;
 const CHANNEL: usize = 7;
 const AIRCRAFT: usize = 23;
+/// ms, how old DJI's word may be: one is written every 2 s, and a user interface that is slow for 5 s is not taken for a dead one.
+/// As forks/tinkerglass/device/sdk/tg_dji.h
+const FRESH: RangeInclusive<i64> = -1000..=10_000;
 
 /// The last line with this key that has a number which can be
 fn last(text: &str, key: &str, can_be: impl Fn(i32) -> bool) -> Option<i32> {
@@ -77,8 +82,18 @@ pub struct DjiLink {
 }
 
 impl DjiLink {
-    /// Of another start of the goggles: nothing
-    pub fn parse(text: &str, boot: &str) -> Self {
+    /// Of another start of the goggles: nothing. `up`: ms since power-on. A word that is too old, cut off or without its time may still
+    /// warn, but not clear: who hangs does not say that nobody is there
+    pub fn parse(text: &str, boot: &str, up: Option<i64>) -> Self {
+        let link = Self::words(text, boot);
+        let at = field(text, "at").and_then(|at| at.parse::<i64>().ok()).filter(|at| *at > 0 && text.ends_with('\n'));
+        if up.zip(at).is_some_and(|(up, at)| FRESH.contains(&up.saturating_sub(at))) {
+            return link;
+        }
+        Self { linked: link.linked.filter(|is| *is), armed: link.armed.filter(|is| *is), lost: link.lost.filter(|n| *n > 0), heard: false, ..link }
+    }
+
+    fn words(text: &str, boot: &str) -> Self {
         let Some(text) = of_boot(text, boot) else { return Self::default() };
         let lost = last(text, "lost", |n| n >= 0);
         let linked = yes_or_no(text, "linked");
@@ -147,24 +162,46 @@ mod tests {
 
     #[test]
     fn what_stands_against_it() {
-        let of = |text: &str, answered| DjiLink::parse(&format!("boot=a\n{text}"), "a").ground(answered);
+        let of = |text: &str, answered| DjiLink::parse(&format!("boot=a\n{text}at=5000\n"), "a", Some(5000)).ground(answered);
         assert_eq!((of("linked=1\nlost=0\n", 0), of("linked=0\nlost=0\n", 0)), (Ground::Linked, Ground::Free));
         assert_eq!((of("linked=0\nlost=2\n", 0), of("linked=0\nlost=2\n", 1), of("linked=0\nlost=2\n", 2)), (Ground::Lost, Ground::Lost, Ground::Free));
         assert_eq!((of("linked=0\n", 0), of("lost=0\n", 0), of("linked=-1\nlost=-1\n", 0)), (Ground::Unknown, Ground::Unknown, Ground::Unknown));
-        assert_eq!(DjiLink::parse("boot=a\nlinked=0\nlost=0\n", "b").ground(0), Ground::Unknown);
-        assert_eq!(DjiLink::parse("linked=0\nlost=0\n", "").ground(0), Ground::Unknown);
+        assert_eq!(DjiLink::parse("boot=a\nlinked=0\nlost=0\nat=5000\n", "b", Some(5000)).ground(0), Ground::Unknown);
+        assert_eq!(DjiLink::parse("linked=0\nlost=0\nat=5000\n", "", Some(5000)).ground(0), Ground::Unknown);
+    }
+
+    #[test]
+    fn an_old_word_warns_but_does_not_clear() {
+        let at = |text: &str, up| DjiLink::parse(&format!("boot=a\npid=7\n{text}at=50000\n"), "a", up);
+        let free = "linked=0\narmed=0\nlost=0\nlosses=2\nheard=1\n";
+        for up in [50_000, 49_995, 57_300, 60_000] {
+            let link = at(free, Some(up));
+            assert!(link.ground(0) == Ground::Free && link.heard, "{up}: it lives, or was slow for 5 s");
+        }
+        // it hangs or was killed, the time is from nowhere, or there is no clock
+        for up in [Some(60_001), Some(48_000), Some(i64::MAX), None] {
+            let link = at(free, up);
+            assert_eq!((link.ground(0), link.heard, link.armed, link.losses, link.pid), (Ground::Unknown, false, None, Some(2), 7), "{up:?}");
+        }
+        let there = at("linked=1\narmed=1\nlost=0\n", Some(90_000));
+        assert_eq!((there.ground(0), there.armed), (Ground::Linked, Some(true)));
+        assert_eq!(at("linked=0\nlost=3\n", Some(90_000)).lost, Some(3));
+        let whole = format!("boot=a\npid=7\n{free}at=50000\n");
+        for cut in 0..whole.len() {
+            assert_ne!(DjiLink::parse(&whole[..cut], "a", Some(50_000)).ground(0), Ground::Free, "cut after {cut}");
+        }
     }
 
     #[test]
     fn not_known_is_not_disarmed() {
-        let armed = |text: &str| DjiLink::parse(&format!("boot=a\n{text}"), "a").armed;
+        let armed = |text: &str| DjiLink::parse(&format!("boot=a\n{text}at=5000\n"), "a", Some(5000)).armed;
         assert_eq!((armed("linked=1\narmed=0\n"), armed("linked=-1\narmed=0\n"), armed("armed=0\n"), armed("linked=1\narmed=-1\n")), (None, None, None, None));
         assert_eq!((armed("linked=0\narmed=0\n"), armed("linked=1\narmed=1\n"), armed("linked=-1\narmed=1\n")), (Some(false), Some(true), Some(true)));
     }
 
     #[test]
     fn numbers_of_losses() {
-        let of = |text: &str| DjiLink::parse(&format!("boot=a\nlinked=0\n{text}"), "a").losses;
+        let of = |text: &str| DjiLink::parse(&format!("boot=a\nlinked=0\n{text}at=5000\n"), "a", Some(5000)).losses;
         assert_eq!((of("lost=0\nlosses=3\n"), of("lost=4\nlosses=3\n"), of("lost=2\n"), of("losses=-1\n")), (Some(3), Some(4), Some(2), None));
         let good = |why, losses| Stands { why, losses }.good_for();
         assert_eq!((good(Ground::Lost, Some(2)), good(Ground::Linked, Some(2)), good(Ground::Unknown, Some(0))), (2, 3, 1));

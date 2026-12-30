@@ -34,6 +34,7 @@
 
 #include "tg.h"
 #include "fpvos_session.h"
+#include "radio_listener.h"
 #include "osd.h"
 #include "radio_obey.h"
 #include "tg_fpvos_contract.h"
@@ -132,7 +133,7 @@ static void *hook_at(void *ds, int index)
 
 static void hook_set(void *self, int index)
 {
-    const int on = fpvos_lock_held(g_lock);
+    const int on = radio_session_held(g_lock);
     if (g_row >= 0 && index == g_row) {
         if (launch(on ? "fpvos\n" : "fpvos --last\n") != 0) {
             NOTE(TG_WARN, "FPVOS pressed, but the launch request cannot be written");
@@ -140,7 +141,11 @@ static void hook_set(void *self, int index)
         }
         NOTE(TG_INFO, "FPVOS -> %s", on ? "the channel list" : "a session");
     } else {
-        if (!on) { g_ew.set(self, index); return; }
+        if (!on) {
+            if (fpvos_lock_held(g_lock)) leave();       /* the search for drones: DJI's radio is wanted now */
+            g_ew.set(self, index);
+            return;
+        }
         leave();
         NOTE(TG_INFO, "row %d chosen: the session ends", index);
         /* The aircraft the UI still has: the stock setter would see nothing to do and leave the menu open */

@@ -5,14 +5,16 @@
 mod answer;
 pub mod busy;
 mod cable;
+mod checks;
 mod date;
 mod delay;
 mod door;
-mod feed;
+pub mod feed;
 mod film;
 mod home;
 mod http;
 pub mod may;
+mod mp4;
 mod pace;
 mod page;
 pub mod path;
@@ -27,27 +29,26 @@ pub mod theme;
 mod serve_tests;
 #[cfg(test)]
 mod testing;
-mod trust;
 mod watch;
 
 use std::marker::PhantomData;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use tg_plugin::{
     login, name, Core, Info, Need, Network, Page, Plugin, Result, Row, Setting, Tone, Trusted,
 };
-use tg_sys::mdc::{Dji, Media};
 
 use may::Sources;
+use plugin_share::client::Share;
+use plugin_share::HAS_FEED;
 use serve::{Config, Event, Server};
 
 const TICK: Duration = Duration::from_millis(200);
 /// Its setting: the goggles' buttons on the page "Screen"
 const REMOTE: &str = "remote";
-/// Its setting: a receiver's picture, and nothing else, for who has no login
+/// Its setting: a receiver's picture, and nothing else, for who has no login. Only in a package without the video feed, which does this better
 const VIDEO: &str = "video";
 const NOTE: &str = "Login: General, Device. No login: USB, trusted Wi-Fi. Not encrypted.";
 
@@ -62,8 +63,6 @@ pub struct Places {
     pub port: u16,
     /// Where the network's devices hear of it.
     pub group: SocketAddrV4,
-    /// DJI's video.
-    pub media: Arc<dyn Media>,
     pub look: Duration,
     pub idle: Duration,
     pub whole: Duration,
@@ -84,7 +83,6 @@ impl Place for Goggles {
             root: "/".into(),
             port: 80,
             group: tg_nearby::announce::GROUP,
-            media: Arc::new(Dji(c"tinkerglass_web")),
             look: Duration::from_secs(1),
             idle: Duration::from_secs(15),
             whole: Duration::from_secs(5),
@@ -108,15 +106,19 @@ pub struct AirDrop<P = Goggles> {
 
 impl<P: Place> Plugin for AirDrop<P> {
     fn info() -> Info {
-        Info::new("Web page", "Recordings, screen, settings, logs")
+        let info = Info::new("Web page", "Recordings, screen, settings, logs")
             .needs(Need::Network)
             .reads_card()
             .wants_login()
             .setting(Setting::switch(REMOTE, "Remote control", false))
-            .setting(
-                Setting::switch(VIDEO, "Video without login", false).help("Receiver video only"),
-            )
-            .tick(TICK)
+            .tick(TICK);
+        if HAS_FEED {
+            // Sharing has the setting for it
+            return info;
+        }
+        info.setting(
+            Setting::switch(VIDEO, "Video without login", false).help("Receiver video only"),
+        )
     }
 
     fn start(core: &mut Core) -> Result<Self> {
@@ -181,7 +183,6 @@ impl<P: Place> Plugin for AirDrop<P> {
 
     fn stop(mut self) {
         self.close();
-        tg_sys::mdc::leave();
     }
 }
 
@@ -212,12 +213,13 @@ impl<P: Place> AirDrop<P> {
             },
             login,
             trusted: network.trusted.clone(),
-            media: place.media,
+            share: Share::beside(core.folder()),
             look: place.look,
             idle: place.idle,
             whole: place.whole,
             remote: core.setting(REMOTE) == "on",
-            video: core.setting(VIDEO) == "on",
+            video: !HAS_FEED && core.setting(VIDEO) == "on",
+            most: serve::MOST,
         };
         let server =
             Server::start(config).map_err(|e| format!("Port {} not available: {e}", place.port))?;

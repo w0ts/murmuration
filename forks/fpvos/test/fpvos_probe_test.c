@@ -22,6 +22,7 @@
 #include "fpvos_rx.h"
 #include "fpvos_session.h"
 #include "fpvos_view_internal.h"
+#include "tg_dji.h"
 
 static const uint8_t OURS[4] = { 0x11, 0x22, 0x33, 0x44 }, THEIRS[4] = { 0x99, 0x88, 0x77, 0x66 }, AIR[4] = { 0xa1, 0xb2, 0xc3, 0xd4 }, AIR2[4] = { 1, 2, 3, 4 };
 
@@ -215,9 +216,11 @@ int fpvos_rx_push_slot_at(fpvos_rx *rx, const uint8_t slot[S2_FIQ_SLOT_BYTES], i
 #define FILE_SEEN RADIO_ROOT "/run/radio/seen"
 #define FILE_ANSWERED RADIO_ROOT "/run/radio/answered"
 static char g_boot[64];
+static int g_age; /* ms since it was said */
 static void dji(int linked, int lost, const char *boot, int pid) {
-    char t[200];
+    char t[240];
     snprintf(t, sizeof t, "boot=%s\npid=%d\nlinked=%d\narmed=-1\nlost=%d\ntype=152\naircraft=Avata 2\n", boot, pid, linked, lost);
+    assert(tg_dji_stamp(t, sizeof t, tg_dji_now_ms() - g_age) == 0);
     assert(radio_text_store(FILE_DJI, t) == 0);
 }
 
@@ -318,6 +321,15 @@ static void whole(void) {
     assert(waitpid(gone, NULL, 0) == gone);
     dji(0, 0, g_boot, (int)gone);
     assert(fpvos_look_refused());
+    g_age = 7300; /* DJI's UI was slow for 5 s */
+    dji(0, 0, g_boot, me);
+    assert(!fpvos_look_refused());
+    g_age = 11000; /* it hangs: nobody knows, and an aircraft that was there is there */
+    dji(0, 0, g_boot, me);
+    assert(fpvos_look_refused() && strstr(fpvos_look_refused(), "unknown"));
+    dji(1, 0, g_boot, me);
+    assert(strstr(fpvos_look_refused(), "drone connected"));
+    g_age = 0;
     char t[200];
     snprintf(t, sizeof t, "boot=%s\npid=%d\nlinked=0\n", g_boot, me); /* cut short */
     assert(radio_text_store(FILE_DJI, t) == 0 && fpvos_look_refused());

@@ -69,7 +69,15 @@ static void driver(int d) {
 
 static int on_second;                       /* the selected interface */
 
-int wifi_daemons(void) { return __atomic_load_n(&w->daemons, __ATOMIC_RELAXED); }
+static void (*at_daemons)(void);            /* once, in the middle of a look for daemons */
+int wifi_daemons(void) {
+    void (*const now)(void) = at_daemons;
+    const int seen = __atomic_load_n(&w->daemons, __ATOMIC_RELAXED);
+    if (!now) return seen;
+    at_daemons = NULL;
+    now();
+    return seen || __atomic_load_n(&w->daemons, __ATOMIC_RELAXED);
+}
 int wifi_driver_loaded(void) { return w->driver != NO_DRIVER; }
 int wifi_driver_fits(void) { return !w->other_firmware; }
 int wifi_driver_prepare(void) { step(); return 0; }
@@ -487,6 +495,28 @@ static void beside_network(void) {
     CHECK(radio_recover(run_dir, 1) == 0 && as_before(STOCK), "the driver goes once Network is off");
 }
 
+/* Network comes or goes between two looks of the same check */
+static void network_comes(void) { network("starting"); w->daemons = 1; }
+static void network_goes(void) { w->daemons = 0; network(NULL); }
+static void dji_comes(void) { w->daemons = 1; }
+static void in_the_middle(void) {
+    char err[160];
+    anew(STOCK);
+    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == 0, "listening beside");
+    guard_stop();                               /* this thread looks in its place */
+    at_daemons = network_comes;
+    CHECK(!disturbed() && !at_daemons, "Network comes in the middle of a look: stayed beside");
+    CHECK(!disturbed(), "and it is there");
+    at_daemons = network_goes;
+    CHECK(!disturbed() && !at_daemons, "it goes in the middle: nobody else was there");
+    CHECK(!g_busy_at, "and nobody is waited for");
+    at_daemons = dji_comes;
+    CHECK(disturbed() && g_busy_at, "a daemon that is not Network's counts");
+    w->daemons = 0;
+    w->now += TG_BACKPACK_RADIO_QUIET_MS + 1;
+    CHECK(radio_close() == 0 && as_before(STOCK), "given back");
+}
+
 /* DJI's own Wi-Fi is not stayed beside */
 static void beside_dji(void) {
     char err[160], p[300];
@@ -640,6 +670,7 @@ int main(int argc, char **argv) {
     radio_beside(1);
     beside_whole();
     beside_network();
+    in_the_middle();
     beside_dji();
     beside_killed();
     aircraft();

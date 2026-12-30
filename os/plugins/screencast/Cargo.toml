@@ -7,10 +7,15 @@ license.workspace = true
 
 [dependencies]
 tg-plugin.workspace = true
+# the whole picture, and who may watch
+plugin-share.workspace = true
 # DJI's video library, and UDP that knows its network
 tg-sys.workspace = true
 # waits on connections, sets their options and reads the clock without unsafe code
 rustix = { workspace = true, features = ["event", "net", "time"] }
+
+[dev-dependencies]
+plugin-share = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

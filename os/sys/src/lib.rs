@@ -4,7 +4,9 @@
 pub mod card;
 pub mod frame;
 mod libraries;
+pub mod map;
 pub mod mdc;
+pub mod right;
 mod room;
 pub mod spare;
 mod time;

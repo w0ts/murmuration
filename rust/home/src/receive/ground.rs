@@ -10,20 +10,36 @@ use crate::link::{DjiLink, Stands};
 use crate::notes::{field, of_boot, read, store};
 
 const ANSWERED: &str = "answered";
+/// Until DJI's radio says again who is linked
+const LISTENED_MS: i64 = 10_000;
+/// Home says it in every round while tg-listen runs
+const LISTENS_MS: i64 = 500;
 
 impl Receive {
     pub(crate) fn file(&self, name: &str) -> PathBuf {
         self.root.join("run/radio").join(name)
     }
 
-    pub(super) fn dji_now(&self, t: &Turn) -> DjiLink {
-        let link = DjiLink::parse(&read(&self.file("dji"), 255).unwrap_or_default(), t.radio.boot());
+    /// tg-listen still has the radio. It has fpvOS' lock, but it is not fpvOS
+    pub(crate) fn is_listening(&self, t: &Turn) -> bool {
+        self.listened.is_some_and(|at| t.a.now - at < LISTENS_MS)
+    }
+
+    /// To be read before the clock is: DjiLink::parse()
+    fn dji_said(&self) -> String {
+        read(&self.file("dji"), 255).unwrap_or_default()
+    }
+
+    pub(crate) fn dji_now(&self, t: &Turn) -> DjiLink {
+        let link = DjiLink::parse(&self.dji_said(), t.radio.boot(), (t.a.up)());
         // when DJI's user interface is gone nobody knows
-        if link.pid > 0 && (t.a.lives)(link.pid) {
-            link
-        } else {
-            DjiLink::default()
+        if link.pid == 0 || !(t.a.lives)(link.pid) {
+            return DjiLink::default();
         }
+        // its radio is ours for a round, and nobody was linked when it was taken: so the user is not asked who is.
+        // Only while DJI's user interface still says of this moment that none was lost: when it hangs nobody knows, also not after a search
+        let ours = link.lost == Some(0) && self.listened.is_some_and(|at| t.a.now - at < LISTENED_MS);
+        DjiLink { linked: link.linked.or(ours.then_some(false)), ..link }
     }
 
     /// Read this moment. While a receiver has the radio, or gets it, DJI does not have it

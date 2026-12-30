@@ -2,13 +2,18 @@
 // The core with its services, made up (os/CHANNEL.md), as the simulator's system.py has it. SPDX-License-Identifier: AGPL-3.0-or-later
 
 /** @param {Record<string, {name: string, help: string, settings: object[]}>} info what the services say about themselves (services.json) */
-function makeCore(info) {
-  const ON = ["network", "airdrop"];
+function makeCore(said) {
+  const ON = ["network", "airdrop", "share"];
+  // no program here makes the receiver's picture alone: nobody sees a word of it then
+  const FEED = { share: "feed", airplaytv: "picture" };
+  const info = Object.fromEntries(Object.entries(said).map(([key, s]) => [key, { ...s, settings: s.settings.filter((one) => one.key !== FEED[key])
+    .map((one) => (key === "share" && one.key === "link" ? { ...one, only_with: [["view", "With password"]] } : one)) }]));
   const services = new Map(Object.keys(info).map((key) => [key, {
     info: info[key], on: ON.includes(key), powerOn: key === "screencast" ? "1" : "0",
     values: Object.fromEntries(info[key].settings.map((s) => [s.key, s.default])),
   }]));
-  const rows = { airdrop: ["note\tOpen the address in a browser. User name, password: General, Device. Not encrypted."] };
+  const rows = { airdrop: ["note\tOpen the address in a browser. User name, password: General, Device. Not encrypted."],
+    share: ["row\tlink\tVLC, OBS link", "value\thttp://goggles.local/live/madeupwordxy.mp4", "row\tnew\tNew link", "help\tOld link ends"] };
 
   function setting(about, now) {
     const [kind, of] = typeof about.kind === "string" ? [about.kind, null] : Object.entries(about.kind)[0];
@@ -21,13 +26,14 @@ function makeCore(info) {
   function status(key, s, phase) {
     if (key === "network" && s.on) return "good\tHotspot\ttinkerglass, 1 device";
     if (key === "airplay" && phase === "on" && s.values.code === "on") return "warning\tCode 4711\tEnter this code on the Mac";
+    if (key === "share") return `quiet\t${s.values.view}\t`;
     return "quiet\t\t";
   }
 
   function state() {
     const all = [...services].flatMap(([key, s]) => {
       const phase = !s.on ? "off" : services.get("network").on || key === "network" ? "on" : "waiting";
-      return [`service\t${key}\t${s.info.name}`, `help\t${s.info.help}`, `phase\t${phase}`, `status\t${status(key, s, phase)}`, `power_on\t${s.powerOn}`,
+      return [`service\t${key}\t${s.info.name}`, `help\t${s.info.help}`, `phase\t${phase}`, `status\t${status(key, s, phase)}`, s.info.follows?.length ? "follows" : `power_on\t${s.powerOn}`,
         ...s.info.settings.flatMap((about) => setting(about, s.values[about.key])), ...(rows[key] ?? [])];
     });
     return `${["state", ...all, "end"].join("\n")}\n`;

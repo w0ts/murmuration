@@ -11,8 +11,11 @@ or that of the file where it names another one.
   changed  contract.json
   new      docs/bench-settings.json
   new      docs/bench-settings.md
+  changed  docs/tx_power_and_cal.md
   changed  dsp/m7/ap_fpvos.c
+  changed  dsp/m7/l1c/txdfe.c
   changed  dsp/m7/l1c_fpvos.c
+  changed  dsp/m7/l1c_fpvos.ld
   changed  gen/tg_fpvos_contract.h
   changed  include/ar8030_fastmath.h
   changed  include/ar8030_osd.h
@@ -26,16 +29,22 @@ or that of the file where it names another one.
   changed  include/fpvos_channels.h
   changed  include/fpvos_cp_mrc.h
   changed  include/fpvos_enlarge.h
+  new      include/fpvos_goggles_heat.h
+  new      include/fpvos_heat.h
   new      include/fpvos_home.h
   changed  include/fpvos_l1c_lite.h
   new      include/fpvos_probe.h
   changed  include/fpvos_rate.h
   changed  include/fpvos_session.h
+  new      include/fpvos_thermal.h
+  changed  include/fpvos_tx_sched.h
   new      include/leftover.h
   new      include/osd_say.h
   new      include/panel_blur.h
+  new      include/picture_places.h
   new      include/radio_between.h
   new      include/radio_hung.h
+  new      include/radio_listener.h
   new      include/radio_obey.h
   new      include/radio_pause.h
   new      include/radio_rec.h
@@ -57,11 +66,13 @@ or that of the file where it names another one.
   changed  preload/stock_osd.c
   changed  service/ar8030_osd.c
   changed  service/ar8030_stream.c
+  changed  service/fpvos_cmd_txcal.c
   changed  service/fpvos_enlarge.c
   changed  service/fpvos_join.c
   new      service/fpvos_look.c
   new      service/fpvos_probe.c
   changed  service/fpvos_session.c
+  changed  service/fpvos_tx_cal.c
   changed  service/fpvos_view.c
   changed  service/s2_loader.c
   new      service/slot_ring.h
@@ -69,25 +80,36 @@ or that of the file where it names another one.
   changed  test/ar8030_codecs_test.c
   new      test/console_test.c
   changed  test/fpvos_air_set_test.c
+  changed  test/fpvos_air_test.c
   new      test/fpvos_bars_test.c
   changed  test/fpvos_channels_test.c
   changed  test/fpvos_cp_mrc_test.c
   new      test/fpvos_fem_test.c
+  new      test/fpvos_goggles_heat_test.c
+  new      test/fpvos_heat_ap_test.c
   new      test/fpvos_home_test.c
+  new      test/fpvos_join_heat_test.c
   changed  test/fpvos_l1c_lite_test.c
   new      test/fpvos_lease_test.c
   new      test/fpvos_lend_test.c
   changed  test/fpvos_osd_test.c
+  new      test/fpvos_places_test.c
   new      test/fpvos_probe_symbols.sh
   new      test/fpvos_probe_test.c
   changed  test/fpvos_rate_test.c
   changed  test/fpvos_session_test.c
+  new      test/fpvos_slot_heat_test.c
   new      test/fpvos_soft_test.c
   changed  test/fpvos_supervisor_test.c
+  new      test/fpvos_thermal_test.c
+  changed  test/fpvos_tx_sched_test.c
+  new      test/fpvos_txcal_heat_test.c
   changed  test/fpvos_unit_test.c
   changed  test/fpvos_video_fixes_test.c
   new      test/no_room_test.c
+  new      test/picture_places_test.c
   new      test/radio_hung_test.c
+  new      test/radio_listener_test.c
   new      test/radio_start_test.c
   new      test/radio_status_test.c
   new      test/radio_unhang_test.c

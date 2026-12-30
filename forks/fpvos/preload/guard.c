@@ -28,6 +28,7 @@
 
 #include "camera_guard.h"
 #include "fpvos_home.h"
+#include "radio_listener.h"
 #include "fpvos_session.h"
 #include "radio_between.h"
 #include "osd.h"
@@ -249,7 +250,7 @@ static void idle_step(const char *status) {
 
 static int session_runs(void) {
     char lock[256];
-    return file(lock, sizeof lock, TG_FPVOS_LOCK_FILE) == 0 && fpvos_lock_held(lock);
+    return file(lock, sizeof lock, TG_FPVOS_LOCK_FILE) == 0 && radio_session_held(lock);
 }
 
 static void *guard_thread(void *arg) {
@@ -259,6 +260,8 @@ static void *guard_thread(void *arg) {
         file(flying, sizeof flying, TG_FPVOS_FLYING_FILE) || file(status, sizeof status, TG_HOME_STATUS)) return NULL;
     (void)unlink(flying);
     if (!fpvos_lock_held(lock)) (void)unlink(status); /* why an earlier session failed */
+    char listener[256];
+    if (file(listener, sizeof listener, RADIO_LISTENER_FILE) != 0 || radio_listener_say(listener) != 0) TG_LOG(H, TG_WARN, "the search for drones cannot be told that we know it");
     int ui = 0, told = 0;
     const int managed = radio_managed();
     for (;;) {
@@ -266,7 +269,7 @@ static void *guard_thread(void *arg) {
             ui = 1;
             record_start(H);
         }
-        const int on = fpvos_lock_held(lock);
+        const int on = radio_session_held(lock);        /* restore_step() looks at the lock itself: a listener has it, too */
         int homes = ui && on && record_home(1);         /* settled before a key can come, */
         stock_osd_session(on);
         if (ui && !on) homes = record_home(0);          /* and let go after the last one */

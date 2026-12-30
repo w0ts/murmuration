@@ -1,16 +1,39 @@
 "use strict";
-// A receiver's picture for who has no login. What comes: watch.rs
+// For who has no login: the whole view when the page has a <video>, else a receiver's picture. What comes: watch.rs
 const canvas = document.querySelector("canvas"), pen = canvas.getContext("2d"), none = document.querySelector(".note");
-let stop = null;
+const cinema = document.querySelector("video");
+let stop = null, film = null, size = [1920, 1080], plays = Boolean(cinema) && Film.canPlay();
 
 function shows(is) {
   none.hidden = is;
   canvas.hidden = !is;
   if (!is) pen.clearRect(0, 0, canvas.width, canvas.height);
+  if (!is) noFilm();
+}
+
+function noFilm() {
+  if (!film) return;
+  film.end();
+  film = null;
+  cinema.hidden = true;
+}
+
+/** Its first picture covers the last small one. */
+function project(record) {
+  if (!film) {
+    const mine = film = new Film(cinema, size);
+    cinema.addEventListener("timeupdate", () => { if (film === mine) { cinema.hidden = false; none.hidden = true; } }, { once: true });
+  }
+  if (film.add(new DataView(record.buffer, record.byteOffset).getUint32(2, true), record[1] === 1, record.subarray(6))) return;
+  plays = false;
+  throw new Error("This browser cannot play the video");
 }
 
 async function draw(record, signal) {
+  if (record[0] === 86) return project(record);
+  if (record[0] === 83) { noFilm(); size = [1, 3].map((i) => record[i] | record[i + 1] << 8); return; }
   if (record[0] !== 80) return;
+  noFilm();
   const [w, h, top] = [1, 3, 5].map((i) => record[i] | record[i + 1] << 8);
   const strip = await createImageBitmap(new Blob([record.subarray(7)], { type: "image/jpeg" }));
   if (signal.aborted) return;
@@ -21,17 +44,24 @@ async function draw(record, signal) {
 }
 
 async function watch(mine) {
+  if (plays && await from("/video/film", mine)) return;
+  await from("/video/live", mine);
+}
+
+/** False: there is nothing now. */
+async function from(path, mine) {
   let silent;
+  size = [1920, 1080];
   // the goggles say something each second
   const hears = () => { clearTimeout(silent); silent = setTimeout(() => mine.abort(), 5000); };
   hears();
   try {
-    const answer = await fetch("/video/live", { headers: { "X-Goggles": "1" }, cache: "no-store", credentials: "omit", signal: mine.signal });
-    if (!answer.ok) return;
+    const answer = await fetch(path, { headers: { "X-Goggles": "1" }, cache: "no-store", credentials: "omit", signal: mine.signal });
+    if (!answer.ok) return false;
     const reader = answer.body.getReader();
     for (let have = new Uint8Array(0);;) {
       const { done, value } = await reader.read();
-      if (done) return;
+      if (done) return true;
       hears();
       const all = new Uint8Array(have.length + value.length);
       all.set(have);

@@ -7,6 +7,7 @@
 
 #include <stdint.h>
 #include "../bands.h"
+#include "side.h"
 
 #define SCAN_BANDS ANALOG_BANDS
 
@@ -20,4 +21,7 @@ int scan(const char *path, int common, const volatile int *stop);
  * Returns 0 on stop/disconnect, -1 on radio open failure, -2 (SCAN_DEAF) if a sweep measures nothing,
  * -3 (SCAN_NO_IPC) if the receiver socket cannot be connected. */
 int scan_live(const char *status_path, int common, uint64_t req_id, const volatile int *stop);
+#if TG_SCAN_DIRECT
+extern int g_scan_direct;               /* the setting scan_direct (settings.h). 0: through DJI's search, as ever */
+#endif
 #endif

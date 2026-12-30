@@ -14,7 +14,7 @@ impl Place for Here {
         let group = std::fs::read_to_string(test.join("group")).unwrap();
         Places {
             kept: test.join("kept"),
-            media: Arc::new(video::Video),
+            media: [Arc::new(video::Video), Arc::new(video::Video)],
             group: SocketAddrV4::new(Ipv4Addr::LOCALHOST, group.parse().unwrap()),
             trace: test.join("look"),
             own: Own {

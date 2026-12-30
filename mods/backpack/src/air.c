@@ -11,6 +11,7 @@
 
 #include "air.h"
 #include "owner.h"
+#include "tg_dji.h"
 
 static char g_beside_run[200];                 /* the mod's */
 void air_start(const char *run) { snprintf(g_beside_run, sizeof g_beside_run, "%s", run); }
@@ -59,7 +60,9 @@ int air_dji_clear(const char **why) {
     char p[260], text[512], boot[64], said[64];
     snprintf(p, sizeof p, "%s/../radio/dji", g_beside_run);
     *why = NOT_KNOWN;
-    if (text_of(p, text, sizeof text) != 1 || !boot_id(boot, sizeof boot) || strcmp(value(text, "boot", said, sizeof said), boot)) return 0;
+    if (text_of(p, text, sizeof text) != 1) return 0;
+    (void)tg_dji_weigh(text, tg_dji_now_ms());      /* an old word may warn, never clear */
+    if (!boot_id(boot, sizeof boot) || strcmp(value(text, "boot", said, sizeof said), boot)) return 0;
     const long pid = number(text, "pid"), linked = number(text, "linked"), armed = number(text, "armed"), lost = number(text, "lost");
     if (pid <= 1 || (kill((pid_t)pid, 0) && errno == ESRCH)) return 0;
     if (armed == 1) *why = "DJI drone armed";

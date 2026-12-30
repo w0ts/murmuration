@@ -42,6 +42,12 @@ FILES = {
 # on, and what the user has set
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "services.json")) as f:
     INFO = json.load(f)
+FEED = os.environ.get("HOME_SHARE") == "feed"      # with the program that makes the receiver's picture alone. Else nobody sees a word of it
+if not FEED:
+    INFO["share"]["settings"] = [s | {"only_with": [["view", "With password"]]} if s["key"] == "link" else s for s in INFO["share"]["settings"] if s["key"] != "feed"]
+    INFO["airplaytv"]["settings"] = [s for s in INFO["airplaytv"]["settings"] if s["key"] != "picture"]
+    # the web page has a small one of its own then
+    INFO["airdrop"]["settings"].append({"key": "video", "label": "Video without login", "kind": "Switch", "default": "off", "help": "Receiver video only", "only_with": []})
 TV = os.environ.get("HOME_TV")         # with "Screen mirroring to Mac or TV"; its value is the status text, "|" and the detail
 
 
@@ -55,6 +61,8 @@ if TV is not None:
     SERVICES["airplaytv"] = service(INFO["airplaytv"], on=int(TV != ""))
 if os.environ.get("HOME_FOLDER"):         # with the network folder
     SERVICES["smbshare"] = service(INFO["smbshare"])
+if os.environ.get("HOME_SHARE"):          # who may see the goggles' picture
+    SERVICES["share"] = service(INFO["share"], on=1)
 if os.environ.get("HOME_BACKPACK") or os.environ.get("HOME_RADIO"):
     SERVICES["backpack"] = service(INFO["backpack"], on=int(bool(os.environ.get("HOME_RADIO"))))
 for i in range(int(os.environ.get("HOME_MORE_SERVICES", "0"))):
@@ -109,12 +117,19 @@ def status(key, s, phase):
     if key == "airplaytv":
         word, _, detail = ("Connected|" if s["values"]["code"] else TV).partition("|")
         return f"warning\t{word}\t{detail}"
+    if key == "share":
+        return f"quiet\t{s['values']['view']}\t{'Not tested beside Analog yet' if FEED else ''}"
     return "quiet\t\t"
 
 
 ROWS = {"backpack": ["note\tRadio module bay", "value\tNo signal"],
         "airplaytv": ["row\ttv:1\tStudio Mac", "value\tConnecting", "row\tforget\tForget paired devices", "value\t1"],
+        "share": ["row\tlink\tVLC, OBS link", "value\thttp://goggles.local/live/madeupwordxy.mp4", "row\tnew\tNew link", "help\tOld link ends"],
         "airdrop": ["note\tOpen the address in a browser. User name, password: General, Device. Not encrypted."]}
+
+
+if FEED:
+    ROWS["share"] += ["row\tlink-feed\tVLC, OBS link: feed", "value\thttp://goggles.local/live/madeupwordzz.mp4", "row\tnew-feed\tNew link: feed", "help\tOld link ends"]
 
 
 def state():
@@ -123,7 +138,7 @@ def state():
         there = SERVICES["network"]["on"] or key in ("network", "airplaytv", "backpack")
         phase = "off" if not s["on"] else "on" if there else "waiting"
         out += [f"service\t{key}\t{s['info']['name']}", f"help\t{s['info']['help']}", f"phase\t{phase}", f"status\t{status(key, s, phase)}",
-                f"power_on\t{s['power_on']}"]
+                "follows" if s["info"].get("follows") else f"power_on\t{s['power_on']}"]
         for about in s["info"]["settings"]:
             out += setting(about, s["values"][about["key"]])
         out += ROWS.get(key, [])

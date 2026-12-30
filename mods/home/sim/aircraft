@@ -1,4 +1,4 @@
 resume=0
-craft=none||heron
-craft=analog|R5|robin 65
-craft=fpvos|CH 15|finch
+craft=none||Kestrel
+craft=analog|R5|Swift 75
+craft=fpvos|CH 15|Martin

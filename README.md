@@ -5,6 +5,11 @@ One screen starts DJI's own link, Analog, and fpvOS; network, web page, recordin
 
 **Experimental, not for flying.** Most of it was tested on a computer only. It takes the radio from DJI's software; fpvOS transmits on
 5.8 GHz. Use it on the bench, propellers off, at your own risk. No warranty (LICENSE, sections 15 and 16).
+
+**Do not transmit with fpvOS yet.** Its heat protection read old temperature values in all versions up to load-eighteen, so it could not see
+the goggles get hot. This is fixed in this version, load-nineteen, and tested on a computer, but not yet proven on the goggles. Until that
+is done, do not transmit with fpvOS, with any version.
+
 Mended on 2026-12-29: with the front camera behind Home, the goggles could crash and restart (seen twice, each time after more than an hour).
 
 **Page:** https://w0ts.github.io/murmuration/
@@ -14,6 +19,15 @@ This is its source: the version of both is in `os/package/VERSION`. The demo als
 Not affiliated with, authorized or endorsed by DJI or any other maker named here.
 
 Betaflight setup (off as delivered) is for the bench only. It was tried with Betaflight's simulator, never with a real flight controller.
+The same is true for its new full backup and restore.
+
+In the source, but not to be used yet, because nobody has tried them on the goggles:
+
+- **Video sharing** is locked while a receiver runs (Analog, Raven, fpvOS). The program that would send the receiver's picture alone is not in this source.
+- **The search for all drones** is off. Its radio part is not in this source, so switching it on does nothing.
+- **Analog's scanner** is off.
+
+The recordings' player is written anew in Rust. It has not played on the goggles yet.
 
 ## Motivation
 
@@ -29,9 +43,9 @@ it may be offered to tinkerglass.
 
 | Folder | What |
 |---|---|
-| `rust/` | Home, the screen on the goggles |
-| `mods/home/` | Home's C parts: inside DJI's UI, player, switch between receivers, simulator, OSD letters |
-| `os/` | core and services: network, web page, network folder, screen sharing, AirPlay, Betaflight setup, network filter |
+| `rust/` | Home, the screen on the goggles; the player for recordings; what tells drones apart in the search |
+| `mods/home/` | Home's C parts: inside DJI's UI, switch between receivers, simulator, OSD letters |
+| `os/` | core and services: network, web page, network folder, video and screen sharing, AirPlay, Betaflight setup, network filter |
 | `mods/` (others) | ELRS Backpack, Aircraft List, Real View Wide, changed |
 | `forks/` | tinkerglass, Analog, fpvOS, changed. `CHANGED.txt` in each: from which commit, and which files |
 | `demo/` | what makes the browser demo out of the same source. On GitHub `.github/workflows/demo.yml` does it whenever one of them changes |
@@ -52,8 +66,8 @@ macOS on Apple silicon; that is where it was tried. Versions are those that were
 | Emscripten 7.0.5 (Homebrew's `emscripten`), Google Chrome for the checks | demo |
 
 ```sh
-sh tools/home.sh mac          # Home for this computer: out/home/mac/home
-sh tools/home.sh goggles      # Home for the goggles:   out/home/goggles/home
+sh tools/home.sh mac          # Home and its player for this computer: out/home/mac
+sh tools/home.sh goggles      # Home and its player for the goggles:   out/home/goggles
 sh tools/package.sh           # the whole package:      forks/tinkerglass/out/whole/*.zip
 bash demo/build.sh            # the demo:               demo/out/index.html      (--check: and test it in Chrome)
 ```

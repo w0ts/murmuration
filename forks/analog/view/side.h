@@ -9,10 +9,12 @@
  * The registers' meaning, the band's table and the order with its waits are fpvOS's (include/fpvos_l1c_lite.h, MIT;
  * dsp/m7/l1c/rfic.c). Nothing here has been on the goggles yet.
  *
- * TG_SCAN_DIRECT  0: the search for channels tunes through DJI's search, as ever. 1: directly, all four antennas together.
- *                 2: directly, each chip on a channel of its own
- * TG_SCAN_BESIDE  1: while a picture is shown, chip 0 can listen on other channels (the hook, its second core and the goggles
- *                 must be built with the same)
+ * TG_SCAN_DIRECT  1: the search for channels can tune the chips directly, not through DJI's search (setting scan_direct: 1 all four
+ *                 antennas together, 2 each chip on a channel of its own)
+ * TG_SCAN_BESIDE  1: while a picture is shown, chip 0 can listen on other channels (setting scan_beside; the hook, its second core and
+ *                 the goggles must be built with the same)
+ * TG_SIDE_BUILD   the second build of the program and of the radio's images (mod.json): both, on the Goggles 3 only. side_switch.h
+ *                 says when it runs
  */
 #ifndef TG_ANALOG_SIDE_H
 #define TG_ANALOG_SIDE_H
@@ -22,6 +24,13 @@
 
 #ifndef SIDE_FN                 /* the hook has little room */
 #define SIDE_FN static inline
+#endif
+#ifdef TG_SIDE_BUILD
+#include "../gen/tg_analog_contract.h"
+#if TG_TUNE_LAYOUT == 1
+#define TG_SCAN_DIRECT 1
+#define TG_SCAN_BESIDE 1
+#endif
 #endif
 #ifndef TG_SCAN_DIRECT
 #define TG_SCAN_DIRECT 0

@@ -12,10 +12,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
+#include "fpvos_goggles_heat.h"
+#include "fpvos_heat.h"
 #include "fpvos_session.h"
 #include "fpvos_view_internal.h"
 #include "s2_loader.h"
+#include "tg_contract.h"
 #include "tg_fpvos_contract.h"
 
 #define TXCAL_PI          3.14159265358979323846
@@ -356,10 +360,61 @@ static void print_tlm_solve(const char *tag, uint32_t freq_khz, uint8_t ant, dou
     int8_t pa1    = (int8_t)((t->temps_word >> 8) & 0xffu);
     int16_t die   = (int16_t)((t->temps_word >> 16) & 0xffffu);
     printf("%s f=%u ant=%u req=%+.1f | rej=0x%x(%s) | cap=%+.1f eff=%+.1f off=%+.2f amt=%+.1f calT=%dC tcomp=%+.1f | "
-           "idx=%2u rfic=0x%02x dig=0x%02x res=(%02x,%02x) | SCP(PA0=%dC PA1=%dC Die=%.1fC)\n",
+           "idx=%2u rfic=0x%02x dig=0x%02x res=(%02x,%02x) | THERM(PA0=%dC PA1=%dC Die=%.1fC)\n",
            tag, freq_khz, ant, req_dbm, t->reject_mask, rbuf,
            0.5 * regcap, 0.5 * efftgt, 0.25 * antoff, 0.5 * amttrm, calt, 0.5 * tcomp,
            idx, rfic, dgain, res45, res41, pa0, pa1, 0.1 * die);
+}
+
+/* `tx-safe heat`: are the temperatures live? The radio only receives: no power is set and no scheduler is started. Beside each other what DJI's
+ * program left when ours took the radio, what ours measures, the radio core's judgement of it, and the main chip's monitor; at the end the longest
+ * time each raw number stayed the same (against FPVOS_HEAT_STILL_MS). 0: live and valid all the time. */
+static int tx_heat_watch(uint32_t freq_khz, uint32_t seconds) {
+    static const char *const k_name[FPVOS_HEAT_SENSORS] = { "PA0", "PA1", "chip0", "chip1", "chip2", "chip3" }; /* the fifth is not in the box */
+    enum { WATCHED = FPVOS_HEAT_SENSORS - 1, STEP_MS = 100 };
+    uint32_t old_pa[2] = { 0u, 0u }, old_die = 0u, still[WATCHED] = { 0u }, most[WATCHED] = { 0u }, seq[3] = { 0u }, bad = 0u, looks = 0u;
+    uint16_t raw[WATCHED] = { 0u }, low[WATCHED], high[WATCHED] = { 0u };
+    s2_rx_stats rst;
+    for (int i = 0; i < WATCHED; i++) low[i] = 0xffffu;
+    if (s2_bridge_tune_5g(freq_khz / 1000u, 0x04u, &rst, 5000) != 0) {
+        fprintf(stderr, "tx-safe: tune failed\n");
+        return 1;
+    }
+    if (s2_bridge_read_shm(FPVOS_TX_SCP_TEMP_PA0, old_pa, sizeof old_pa, 1000) == 0 && s2_bridge_read_shm(FPVOS_TX_SCP_TEMP_DIE, &old_die, 4u, 1000) == 0)
+        printf("heat: DJI's program left PA0=%dC PA1=%dC chip=%.1fC\n", (int16_t)old_pa[0], (int16_t)old_pa[1], 0.1 * (int16_t)old_die);
+    for (uint32_t n = 0u; n < seconds * 1000u / STEP_MS && !g_stop; n++) {
+        struct fpvos_l1c_temp t;
+        struct fpvos_l1c_tx_tlm tlm;
+        memset(&tlm, 0, sizeof tlm);
+        if (s2_bridge_read_shm(FPVOS_L1C_TEMP_GLOBAL, &t, sizeof t, 1000) != 0) {
+            fprintf(stderr, "tx-safe: the box cannot be read\n");
+            return 1;
+        }
+        const uint16_t now[WATCHED] = { t.adc_raw[FPVOS_SARADC_CH_PA0], t.adc_raw[FPVOS_SARADC_CH_PA1], t.tsen_raw[0], t.tsen_raw[1], t.tsen_raw[2], t.tsen_raw[3] };
+        for (int i = 0; i < WATCHED; i++) {
+            still[i] = n && now[i] == raw[i] ? still[i] + STEP_MS : 0u;
+            if (still[i] > most[i]) most[i] = still[i];
+            if (now[i] < low[i]) low[i] = now[i];
+            if (now[i] > high[i]) high[i] = now[i];
+            raw[i] = now[i];
+        }
+        if (n % (5000u / STEP_MS) == 0u) {
+            const int told = s2_bridge_tx_pwr_query(&tlm, 1000) == 0;
+            const long soc = fpvos_soc_hottest(TG_PATH_SOC_MONITOR);
+            const int live = t.magic == FPVOS_L1C_TEMP_MAGIC && t.pa0_seq != seq[0] && t.pa1_seq != seq[1] && t.die_seq != seq[2];
+            looks += n != 0u;
+            if (n && (!live || !told || (tlm.temp_flags & 0xdu) != 1u)) bad++; /* valid, no cutoff, seen to be live */
+            printf("heat: %4us PA0=%dC PA1=%dC chip=%.1fC counts=(%u,%u,%u) %s radio core: flags=0x%x main chip=%.1fC raw=[%u,%u|%u,%u,%u,%u]\n", n * STEP_MS / 1000u,
+                   t.pa_ch0_c, t.pa_ch1_c, 0.1 * t.soc_die_d10, t.pa0_seq, t.pa1_seq, t.die_seq, !n ? "start" : live ? "live" : "NOT LIVE",
+                   tlm.temp_flags & 0xffu, soc == FPVOS_SOC_NONE ? 0.0 : 1e-3 * (double)soc, now[0], now[1], now[2], now[3], now[4], now[5]);
+            fflush(stdout);
+            seq[0] = t.pa0_seq, seq[1] = t.pa1_seq, seq[2] = t.die_seq;
+        }
+        usleep(STEP_MS * 1000u);
+    }
+    for (int i = 0; i < WATCHED; i++) printf("heat: %s: raw %u to %u, the same for up to %.1f s\n", k_name[i], low[i], high[i], 1e-3 * most[i]);
+    printf("tx-safe: === HEAT %s (%u of %u looks bad) ===\n", bad || !looks ? "FAIL" : "PASS", bad, looks);
+    return bad || !looks ? 1 : 0;
 }
 
 int cmd_tx_safe(int argc, char **argv) {
@@ -369,6 +424,7 @@ int cmd_tx_safe(int argc, char **argv) {
     uint32_t freq_khz = 5839000u;
     uint8_t ant = 2u, mode = 2u, mimo = 0u;
     int32_t rx_gain = 0;
+    uint32_t seconds = 120u;
 
     for (int i = 2; i < argc; i++) {
         if (!strncmp(argv[i], "--region=", 9)) reg_str = argv[i] + 9;
@@ -379,6 +435,7 @@ int cmd_tx_safe(int argc, char **argv) {
         else if (!strncmp(argv[i], "--mode=", 7)) mode = (uint8_t)strtoul(argv[i] + 7, NULL, 0);
         else if (!strcmp(argv[i], "--mimo")) mimo = 1u;
         else if (!strncmp(argv[i], "--rx-gain=", 10)) rx_gain = atoi(argv[i] + 10);
+        else if (!strncmp(argv[i], "--seconds=", 10)) seconds = (uint32_t)strtoul(argv[i] + 10, NULL, 0);
     }
 
     uint32_t reg_blk = FPVOS_TX_REGION_CE;
@@ -399,6 +456,10 @@ int cmd_tx_safe(int argc, char **argv) {
     const s2_load_plan plan = { .ap = ap, .ap_len = ap_len, .l1c = l1c, .l1c_len = l1c_len };
     int rc = 1;
     if (fpvos_radio_load(&plan, &g_stop) != 0) goto out;
+    if (!strcmp(sub, "heat")) {
+        rc = tx_heat_watch(freq_khz, seconds);
+        goto restore;
+    }
 
     /* Stage explicitly requested region if not auto-detected at boot. */
     if (!reg_auto && s2_bridge_tx_pwr_stage_region(reg_blk, 3000) != 0) {
@@ -434,8 +495,17 @@ int cmd_tx_safe(int argc, char **argv) {
         int8_t pa1 = (int8_t)((tlm.temps_word >> 8) & 0xffu);
         int16_t die = (int16_t)((tlm.temps_word >> 16) & 0xffffu);
         int ok1 = (tlm.valid_mask == 0x07u && (tlm.temp_flags & 1u) != 0u && (tlm.temp_flags & 4u) == 0u);
-        printf("[audit 1/5] %s blobs=0x%x crc=0x%08x SCP(PA0=%dC PA1=%dC Die=%.1fC valid=%u)\n",
+        printf("[audit 1/5] %s blobs=0x%x crc=0x%08x SARADC(PA0=%dC PA1=%dC Die=%.1fC valid=%u)\n",
                ok1 ? "PASS" : "FAIL", tlm.valid_mask, tlm.blob_crc, pa0, pa1, 0.1 * die, tlm.temp_flags & 1u);
+        struct fpvos_l1c_temp tmbox;
+        if (s2_bridge_read_shm(FPVOS_L1C_TEMP_GLOBAL, &tmbox, sizeof tmbox, 1000) == 0) {
+            printf("  mbox: magic=0x%08x seq=(%u,%u,%u) stat=0x%08x ch0..11(raw)=[%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u] tsen=[%u,%u,%u,%u]\n",
+                   tmbox.magic, tmbox.pa0_seq, tmbox.pa1_seq, tmbox.die_seq, tmbox.saradc_stat,
+                   tmbox.adc_raw[0], tmbox.adc_raw[1], tmbox.adc_raw[2], tmbox.adc_raw[3],
+                   tmbox.adc_raw[4], tmbox.adc_raw[5], tmbox.adc_raw[6], tmbox.adc_raw[7],
+                   tmbox.adc_raw[8], tmbox.adc_raw[9], tmbox.adc_raw[10], tmbox.adc_raw[11],
+                   tmbox.tsen_raw[0], tmbox.tsen_raw[1], tmbox.tsen_raw[2], tmbox.tsen_raw[3]);
+        }
         if (!ok1) errs++;
 
         /* Forbidden-channel 0x9c lockout */

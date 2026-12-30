@@ -3,6 +3,7 @@
 mod display;
 pub mod jpeg;
 mod picture;
+pub mod video;
 
 use std::fs::{self, File};
 use std::io;

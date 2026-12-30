@@ -1,5 +1,5 @@
 //! The network side: a port on the network's address alone, and answers to a PC that looks for the goggles there. There is
-//! no password: whoever is on that network can watch.
+//! no password in it: who may watch says the sharing service (`plugins/share`).
 
 use std::io;
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};

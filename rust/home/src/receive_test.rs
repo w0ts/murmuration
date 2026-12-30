@@ -18,11 +18,13 @@ use crate::testing::{Folder, Held};
 const FREE: &str = "boot=b1\npid=1\nlinked=0\nlost=0\nheard=1\n";
 const LINKED: &str = "boot=b1\npid=1\nlinked=1\nlost=0\naircraft=Avata 2\n";
 const LOST: &str = "boot=b1\npid=1\nlinked=0\nlost=1\n";
-const R5: &str = "craft=analog|R5|quad\ncraft=fpvos|CH 15|crux\ncraft=none||mini\n";
+const R5: &str = "craft=analog|R5|quad\ncraft=fpvos|CH 15|Merlin\ncraft=none||mini\n";
 
 mod crash;
 mod guard;
 mod last_picture;
+
+const UP: i64 = 50_000;
 
 struct World {
     d: Folder,
@@ -30,6 +32,8 @@ struct World {
     r: Receive,
     s: Search,
     now: i64,
+    /// Since power-on, ms: as old as DJI's word while its user interface lives
+    up: i64,
     place: Place,
     fleet: Fleet,
     said: String,
@@ -47,7 +51,7 @@ impl World {
             fs::create_dir_all(d.path(dir)).unwrap();
         }
         d.put("boot", "b1\n", 1);
-        d.put("run/radio/dji", FREE, 1);
+        d.put("run/radio/dji", &format!("{FREE}at={UP}\n"), 1);
         let link = Link { connected: Sure::No, losses: Some(0) };
         let radio = Radio::open(d.as_ref(), &d.path("boot"), &PLACES, link, 0).unwrap();
         let r = Receive::new(d.path(""));
@@ -57,6 +61,7 @@ impl World {
             r,
             s: Search::new(true),
             now: 0,
+            up: UP,
             place: Place::Home,
             fleet: fleet::parse(R5),
             said: String::new(),
@@ -78,6 +83,7 @@ impl World {
             installed: &installed,
             refusal: &|_, _, label| (label == "R9").then(|| "no such channel".into()),
             lives: &|_| true,
+            up: &|| Some(self.up),
         };
         let mut t = Turn::new(around, &mut self.radio);
         let out = act(&mut self.r, &mut self.s, &mut t, &mut self.sel);
@@ -149,8 +155,9 @@ impl World {
         assert_eq!((self.r.doing, self.place), (Doing::Running, Place::Live));
     }
 
+    /// By a user interface that goes on saying so
     fn dji(&self, text: &str) {
-        self.d.put("run/radio/dji", text, 1);
+        self.d.put("run/radio/dji", &format!("{text}at={UP}\n"), 1);
     }
 
     fn wants(&self) -> String {
@@ -238,6 +245,30 @@ fn another_channel_over_the_picture() {
     w.d.put("run/radio/status", "source=analog\nchannel=R1\nvideo=1\n", 1);
     w.wait(5_000);
     assert_eq!((&*w.r.running.channel, &*w.fleet.last.as_ref().unwrap().channel), ("R1", "R1"));
+}
+
+/// DJI's user interface hangs, and its process is still there. A receiver in flight goes on, whatever becomes of that word; only
+/// something new is asked about
+#[test]
+fn an_old_word_ends_no_flight_and_begins_none() {
+    let mut w = World::new("rx-old-word");
+    w.analog_runs();
+    let wants = w.wants();
+    w.up = UP + 7_300;
+    w.wait(5_000);
+    assert_eq!(w.turn(|r, _, t, _| r.ground(t)), Ground::Free, "slow for 5 s");
+    w.up = UP + 60_000;
+    w.wait(20_000);
+    assert_eq!((w.r.doing, w.r.receives(), w.wants()), (Doing::Running, true, wants), "it goes on");
+
+    let mut w = World::new("rx-old-start");
+    w.up = UP + 10_001;
+    assert!(!w.turn(|r, _, t, _| r.surely_nobody(t)));
+    w.start(0);
+    assert_eq!((w.place, w.wants()), (Place::Ground, "  ".into()), "the user is asked");
+    // it goes round again: a word of this moment
+    w.up = UP;
+    assert!(w.turn(|r, _, t, _| r.surely_nobody(t)));
 }
 
 #[test]
@@ -971,4 +1002,18 @@ fn it_ended_while_the_question_was_there() {
     w.key(Key::Ok);
     may(0o755);
     assert_eq!(&*w.said, "quad has stopped");
+}
+
+/// A search had DJI's radio a moment ago, which says nothing about its link yet. That excuses the radio, not a user interface that hangs
+#[test]
+fn after_a_search_an_old_word_still_clears_nobody() {
+    let mut w = World::new("rx-search-old");
+    let now = |w: &mut World| w.turn(|r, _, t, _| r.dji_now(t));
+    w.r.listened = Some(0);
+    w.dji("boot=b1\npid=7\nlinked=-1\narmed=-1\nlost=0\nlosses=0\n");
+    assert_eq!(now(&mut w).linked, Some(false));
+    w.up = UP + 11_000;
+    assert_eq!((now(&mut w).linked, now(&mut w).ground(0)), (None, Ground::Unknown));
+    w.dji("boot=b1\npid=7\nlinked=-1\narmed=-1\nlost=3\nlosses=3\n");
+    assert_eq!(now(&mut w).ground(3), Ground::Unknown, "an answered loss does not count for what came since");
 }

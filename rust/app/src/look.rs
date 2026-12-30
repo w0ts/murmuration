@@ -38,6 +38,7 @@ impl App {
             self.log_tick();
         }
         self.receiver_tick();
+        self.all_drones_tick();
         self.auto_record_tick();
         self.calls_tick();
         self.radio_wish_tick();

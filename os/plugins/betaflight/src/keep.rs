@@ -55,6 +55,19 @@ fn file(folder: &Path, craft: &Identity) -> PathBuf {
     folder.join(text.chars().map(safe).collect::<String>() + ".txt")
 }
 
+/// In the goggles' own storage. Whole or not at all, also when the power goes.
+pub fn store(folder: &Path, whole: &Path, text: &str) -> io::Result<()> {
+    let mut part = whole.as_os_str().to_owned();
+    part.push(".part");
+    spare::save(whole, text.len(), || {
+        let mut out = fs::File::create(&part)?;
+        out.write_all(text.as_bytes())?;
+        out.sync_all()?;
+        fs::rename(&part, whole)?;
+        fs::File::open(folder)?.sync_all()
+    })
+}
+
 impl Kept {
     /// A copy that cannot be read is none.
     pub fn load(folder: &Path, craft: &Identity) -> Option<Self> {
@@ -77,19 +90,8 @@ impl Kept {
         file(folder, craft).exists()
     }
 
-    /// Whole or not at all, also when the power goes.
     pub fn store(&self, folder: &Path, craft: &Identity) -> io::Result<()> {
-        let whole = file(folder, craft);
-        let mut part = whole.clone().into_os_string();
-        part.push(".part");
-        let text = record::write(self);
-        spare::save(&whole, text.len(), || {
-            let mut out = fs::File::create(&part)?;
-            out.write_all(text.as_bytes())?;
-            out.sync_all()?;
-            fs::rename(&part, &whole)?;
-            fs::File::open(folder)?.sync_all()
-        })
+        store(folder, &file(folder, craft), &record::write(self))
     }
 
     pub fn forget(folder: &Path, craft: &Identity) -> io::Result<()> {

@@ -25,7 +25,7 @@ const BACK: &str = "begun back";
 const MOST: usize = 255;
 
 /// FNV-1a: finds a file that is damaged, no more.
-fn sum(text: &str) -> u32 {
+pub fn sum(text: &str) -> u32 {
     let step = |sum: u32, b: u8| (sum ^ u32::from(b)).wrapping_mul(0x0100_0193);
     text.bytes().fold(0x811c_9dc5, step)
 }

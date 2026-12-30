@@ -114,7 +114,7 @@ pub fn draw(c: &mut impl Canvas, h: &Home, sel: usize, notice: &str) {
     for i in first..n.min(first + SHOWN) {
         let b = tile(i, first);
         match crafts(h).nth(i) {
-            Some(craft) => draw_craft(c, h, craft, b, sel == i),
+            Some(craft) => draw_craft(c, h, craft, false, b, sel == i),
             None => {
                 kit::tile(c, b, 24, sel == i);
                 kit::center(c, Font::Strong, b, "Pair a drone", TEXT);

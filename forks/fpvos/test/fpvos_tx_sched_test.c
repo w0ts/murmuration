@@ -354,6 +354,24 @@ static void test_schedule_nonidle(double period_ticks, uint32_t lat_total) {
            period_ticks, fires, expect, late);
 }
 
+/* What a dry run may play: nothing that switches an amplifier */
+static void test_quiet(void) {
+    const ar8030_s2_rfc_tx_fe_opts fe = { .fem_bank1_en = 1u, .fem_bank1_tx = 0x57u, .fem_bank1_rx = 0x4bu };
+    ar8030_s2_rfc_tx_prog p;
+    CHECK(ar8030_s2_build_rfc_tx_prog_ex(AR8030_S2_TX_5G_SPI_PORT, 1u, AR8030_S2_TX_GAIN_SAFE_MIN, 0x20u, 8192u, &fe, &p) == 0);
+    CHECK(!fpvos_sched_n3_quiet(p.spi_words, p.spi_count, p.desc_words, p.desc_count, 0u));
+    const uint32_t spi[2] = { 0x0780u, 0x7c00u };
+    uint32_t q[7] = { 0x383c0028u, 0x27u, 0x90000000u, 0xau, 0x10000000u, 1u, 1u };
+    CHECK(fpvos_sched_n3_quiet(spi, 2u, q, 7u, 0u));
+    CHECK(!fpvos_sched_n3_quiet(spi, 2u, q, 4u, 0u));                   /* no end: it would run on into an older program */
+    CHECK(!fpvos_sched_n3_quiet(spi, 2u, q, 7u, FPVOS_SCHED_F_WAIT));   /* the wait is written over the end */
+    const uint32_t waits[11] = { 0x383c0028u, 0x27u, 1u, 1u, 1u, 1u, 0x90000000u, 0xau, 0x10000000u, 1u, 1u };
+    CHECK(fpvos_sched_n3_quiet(spi, 2u, waits, 11u, FPVOS_SCHED_F_WAIT));
+    q[3] = 0x29570001u; /* the amplifier's pins */
+    CHECK(!fpvos_sched_n3_quiet(spi, 2u, q, 7u, 0u));
+    CHECK(!fpvos_sched_n3_quiet(p.spi_words, p.spi_count, q, 3u, 0u));
+}
+
 int main(void) {
     {   /* anchor word carries the measured period; 0 keeps it, implausible values are ignored */
         const uint32_t nom = 177230321u, meas = 177229146u; /* 5634.000 us, 5633.9626 us */
@@ -376,6 +394,7 @@ int main(void) {
     test_gates();
     test_spi0_free();
     test_pause();
+    test_quiet();
     if (g_fail) {
         fprintf(stderr, "fpvos_tx_sched_test: %d failure(s)\n", g_fail);
         return 1;

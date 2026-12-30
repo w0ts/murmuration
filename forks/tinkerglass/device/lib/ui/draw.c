@@ -3,10 +3,14 @@
  * rectangles, text and console panes. Pure CPU on the BGRA canvas.
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+#include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "ui_internal.h"
 
@@ -79,18 +83,19 @@ static int corner(tg_ui *ui, int r) {
 
 static const char *const FONT_FILES[TG_FONT_COUNT] = { "body.tgf", "strong.tgf", "small.tgf", "title.tgf", "mono.tgf" };
 
+/* Mapped, not copied: all programs share one, and it goes and comes as the memory needs it. Nothing writes into an installed font, a new
+ * version has files of its own */
 static int load_font(ui_font *f, const char *path) {
-    FILE *fp = fopen(path, "rb");
-    if (!fp) return -1;
-    fseek(fp, 0, SEEK_END);
-    long n = ftell(fp);
-    rewind(fp);
-    if (n < 16 || n > (4 << 20)) { fclose(fp); return -1; }
-    uint8_t *b = malloc((size_t)n);
-    if (!b || fread(b, 1, (size_t)n, fp) != (size_t)n) { fclose(fp); free(b); return -1; }
-    fclose(fp);
+    struct stat st;
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    uint8_t *b = MAP_FAILED;
+    if (fstat(fd, &st) == 0 && st.st_size >= 16 && st.st_size <= (4 << 20)) b = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (b == MAP_FAILED) return -1;
+    const long n = (long)st.st_size;
     int count = b[10] | b[11] << 8;
-    if (memcmp(b, "TGF1", 4) || count > (n - 16) / 20) { free(b); return -1; }
+    if (memcmp(b, "TGF1", 4) || count > (n - 16) / 20) { munmap(b, (size_t)n); return -1; }
     f->blob = b;
     f->size = (size_t)n;
     f->line_h = b[6] | b[7] << 8;
@@ -110,7 +115,10 @@ int ui_fonts_load(tg_ui *ui, const char *dir) {
 }
 
 void ui_fonts_free(tg_ui *ui) {
-    for (int i = 0; i < TG_FONT_COUNT; i++) { free(ui->font[i].blob); ui->font[i].blob = NULL; }
+    for (int i = 0; i < TG_FONT_COUNT; i++) {
+        if (ui->font[i].blob) munmap(ui->font[i].blob, ui->font[i].size);
+        ui->font[i].blob = NULL;
+    }
 }
 
 typedef struct { uint16_t w, h; int16_t xo, yo; uint16_t adv; uint32_t off; } glyph_t;

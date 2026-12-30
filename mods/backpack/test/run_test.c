@@ -159,7 +159,7 @@ static void dji(const char *state) {
     mkdir(p, 0755);
     snprintf(p, sizeof p, "%s/../radio/dji", g_run);
     owner_boot_id(boot, sizeof boot);
-    snprintf(text, sizeof text, "boot=%spid=%d\n%s\n", boot, (int)getppid(), state);
+    snprintf(text, sizeof text, "boot=%spid=%d\n%s\nat=%lld\n", boot, (int)getppid(), state, (long long)tg_dji_now_ms());
     put(p, text);
 }
 

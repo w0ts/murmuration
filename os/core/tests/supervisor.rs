@@ -25,7 +25,7 @@ impl Bench {
         fs::create_dir_all(&plugins).unwrap();
         std::os::unix::fs::symlink(PACK, dir.join("pack")).unwrap();
         for id in [
-            "good", "refuses", "stays", "net", "drop", "tv", "share", "first",
+            "good", "refuses", "stays", "net", "drop", "tv", "share", "first", "helper", "feed",
         ] {
             let info = Command::new(PACK).args([id, "--info"]).output().unwrap();
             assert!(info.status.success());
@@ -326,6 +326,23 @@ fn one_that_does_not_stop_is_ended() {
     b.until("off", |b| b.phase("stays") == Phase::Off);
 }
 
+/// A hard end in the middle of DJI's encoder library is worse than waiting.
+#[test]
+fn the_feed_has_longer_to_end_but_not_when_all_ends() {
+    let mut b = Bench::new("slow-end");
+    b.on("feed");
+    b.core.switch("feed", false);
+    let begun = Instant::now();
+    while begun.elapsed() < LIMITS.stop * 3 {
+        b.core.step();
+        assert_eq!(b.phase("feed"), Phase::Stopping);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let begun = Instant::now();
+    b.core.shut_down(Duration::from_secs(1));
+    assert!(begun.elapsed() < Duration::from_secs(4));
+}
+
 #[test]
 fn a_flood_does_not_stop_the_core() {
     let mut b = Bench::new("flood");
@@ -612,4 +629,25 @@ fn the_login_goes_only_to_those_that_ask() {
     b.core = Bench::open(&b.dir);
     assert_eq!(b.core.login(), ("goggles".into(), false));
     assert!(b.core.settings("good").keys().all(|k| !k.contains("login")));
+}
+
+#[test]
+fn one_that_works_for_others_is_on_with_them() {
+    let mut b = Bench::new("follows");
+    b.until("off", |b| b.phase("helper") == Phase::Off);
+    b.core.switch("good", true);
+    b.until("on with it", |b| b.phase("helper") == Phase::On);
+    b.on("stays");
+    b.core.switch("good", false);
+    b.until("off", |b| b.phase("good") == Phase::Off);
+    assert_eq!(b.phase("helper"), Phase::On, "the other one still needs it");
+    b.core.switch("stays", false);
+    b.until("off after the last", |b| b.phase("helper") == Phase::Off);
+
+    b.on("good");
+    b.until("on again", |b| b.phase("helper") == Phase::On);
+    assert!(b.core.press("helper", "crash"));
+    b.until("crashed", |b| matches!(b.phase("helper"), Phase::Failed(_)));
+    b.until("back by itself", |b| b.phase("helper") == Phase::On);
+    assert!(b.core.follows("helper") && !b.core.follows("good"));
 }

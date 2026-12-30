@@ -16,6 +16,7 @@ impl Bench {
     fn new() -> Self {
         let goggles = Folder::new("work");
         goggles.nothing_in_the_air();
+        goggles.card();
         let work = Work::start(goggles.0.clone(), goggles.0.clone()).unwrap();
         let fc = Betaflight::new();
         fc.plug(&goggles);
@@ -73,6 +74,7 @@ impl Bench {
         until("gone", || !connected(&self.work));
         let mut state = self.fc.state();
         state.now = state.saved.clone();
+        state.cli.power_off();
         state.silent = false;
         drop(state);
         self.fc.plug(&self.goggles);

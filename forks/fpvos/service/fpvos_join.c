@@ -25,6 +25,7 @@
 #include "fpvos_tx_sched.h"
 #include "ar8030_burst.h"
 #include "ar8030_tx.h"
+#include "fpvos_goggles_heat.h"
 #include "fpvos_ground.h"
 #include "fpvos_home.h"
 #include "fpvos_latency.h"
@@ -226,6 +227,11 @@ typedef struct {
     int              wide_req;      /* under a_mu: 2 = tell the bridge to take 22.4 MS/s, 3 = 44.8, 1 = back */
     int              width;         /* the DSP's other program is there: for links of up to so many MHz; 0: 5 MHz as ever */
     fpvos_width      widths;        /* --width=auto:MHZ, or --width=5, 10, 20 or 40 for that one and no other */
+    uint32_t         own_temps, own_flags; /* the goggles' transmitter, S2_FIQ_TXTEMP_OFF; __atomic */
+    int              own_cut;       /* cut off for heat, as it was noted last */
+    fpvos_goggles_heat own;         /* what of it was said */
+    int              soc_told;      /* that the main chip's monitor says nothing */
+    fpvos_soc_watch  soc;           /* and what was said of that chip */
     fpvos_air        air;           /* its power, as the settings want it, and what the goggles say of it */
     uint32_t         aus_seen;      /* pictures at the last change, and when that was */
     uint64_t         aus_us;
@@ -1479,6 +1485,10 @@ static int join_fiq_cb(const uint8_t *slot, void *ctx) {
     __atomic_store_n(&c->width_report, say, __ATOMIC_RELAXED);
     memcpy(&say, slot + S2_FIQ_PWR_OFF, sizeof say);
     __atomic_store_n(&c->pwr_report, say, __ATOMIC_RELAXED);
+    memcpy(&say, slot + S2_FIQ_TXTEMP_OFF, sizeof say);
+    __atomic_store_n(&c->own_temps, say, __ATOMIC_RELAXED);
+    memcpy(&say, slot + S2_FIQ_TXFLAG_OFF, sizeof say);
+    __atomic_store_n(&c->own_flags, say, __ATOMIC_RELAXED);
     memcpy(c->correct, slot + S2_FIQ_CORRECT_OFF, sizeof c->correct);
     memcpy(c->hurt, slot + S2_FIQ_HURT_OFF, sizeof c->hurt);
     memcpy(&say, slot + S2_FIQ_KEYS_OFF, sizeof say);
@@ -1984,6 +1994,62 @@ static void join_say_lost(join_ctx *c, int64_t lost, int away, int64_t now) {
     }
 }
 
+#ifndef FPVOS_SOC_DIR
+#define FPVOS_SOC_DIR TG_PATH_SOC_MONITOR
+#endif
+/* The second stop: the main chip's monitor. 1: nothing may be sent */
+static long join_soc_look(join_ctx *c) {
+    const long hottest = fpvos_soc_hottest(FPVOS_SOC_DIR);
+    if (hottest == FPVOS_SOC_NONE && !c->soc_told++) printf("join: the main chip's temperature cannot be read: no second stop\n");
+    return hottest;
+}
+static int join_soc_refuses(join_ctx *c) {
+    const long hottest = join_soc_look(c);
+    if (!fpvos_soc_stops(hottest, 0)) return 0;
+    printf("join: the goggles' main chip has %.1f C: no transmitting\n", 1e-3 * (double)hottest);
+    return 1;
+}
+static int join_soc_ends(join_ctx *c) {
+    int say;
+    const int end = fpvos_soc_step(&c->soc, join_soc_look(c), &say);
+    if (say != FPVOS_AIR_SAY_NONE) {
+        printf("join: the goggles' main chip has %d C%s\n", c->soc.value, end ? ": no transmitting" : "");
+        (void)fpvos_osd_link_say(&c->osd, say, c->soc.value);
+    }
+    return end;
+}
+
+/* Once a second while transmitting: what the pilot is told. 1: the end */
+static int join_own_heat(join_ctx *c) {
+    const uint32_t temps = __atomic_load_n(&c->own_temps, __ATOMIC_RELAXED), flags = __atomic_load_n(&c->own_flags, __ATOMIC_RELAXED);
+    const int say = fpvos_goggles_heat_step(&c->own, temps, flags);
+    if (say != FPVOS_AIR_SAY_NONE) {
+        char text[64];
+        (void)fpvos_air_text(say, c->own.value, text, sizeof text);
+        printf("join: %s (temps 0x%08x flags 0x%08x)\n", text, temps, flags);
+        (void)fpvos_osd_link_say(&c->osd, say, c->own.value);
+    }
+    /* Noted at once: a crash asks nobody. It sends again: that is below the throttle, so there is nothing to tell any more */
+    const int cut = fpvos_goggles_cut_off(flags);
+    if (cut != c->own_cut && (cut || (flags & 1u))) {
+        c->own_cut = cut;
+        (void)fpvos_hot_note(cut);
+    }
+    if (!join_soc_ends(c)) return 0;
+    c->end = FPVOS_END_HOT;
+    return 1;
+}
+
+/* It ended while it was cut off, for whatever reason: the next receiver's radio core knows nothing of it, so it is told. Most endings keep their
+ * own reason, but a link that is lost and a missing mode would tell the session that it had cooled down */
+static void join_heat_end(join_ctx *c) {
+    const uint32_t flags = __atomic_load_n(&c->own_flags, __ATOMIC_RELAXED);
+    if (!c->live_tx || (c->end != FPVOS_END_HOT && !fpvos_goggles_cut_off(flags))) return;
+    const int noted = fpvos_hot_note(1) == 0;
+    if (c->end == FPVOS_END_HOT || (noted && c->end != FPVOS_END_LOST && c->end != FPVOS_END_NO_MODE)) return;
+    c->end = !noted || (flags & 1u) ? FPVOS_END_HOT : FPVOS_END_BLIND;
+}
+
 static void join_signs(join_ctx *c, join_ctl *k, uint64_t now_us) {
     static radio_signs_said was;
     static int told;
@@ -2008,6 +2074,9 @@ static void join_signs(join_ctx *c, join_ctl *k, uint64_t now_us) {
     s.heat = c->sign.heat;
     s.loss = c->sign.loss;
     s.away = away;
+    char own[64];
+    if (c->live_tx && (fpvos_goggles_heat_text(&c->own, own, sizeof own) || (c->soc.warm && fpvos_air_text(FPVOS_AIR_SAY_OWN_WARM, c->soc.value, own, sizeof own))))
+        s.warn[0] = own;
     s.lost = join_lost(c, channel, now);
     if (radio_signs_say(&was, &s, now) < 0 && !told++) printf("join: the home screen's strip cannot be told: %s\n", strerror(errno));
     join_say_lost(c, s.lost, away, now);
@@ -2371,6 +2440,11 @@ static void *join_ctl_worker(void *arg) {
             const size_t noted = fpvos_rx_order_notes(c->rx, &k->notes, notes, sizeof notes);
             pthread_mutex_unlock(&c->rx_mu);
             if (noted) printf("join: blocks (number/half):%s\n", notes);
+            if (c->live_tx && join_own_heat(c)) {
+                fflush(stdout);
+                g_stop = 1;
+                break;
+            }
             join_ring_when_bad(c, &st, k->last_coded);
             /* Never keep transmitting blind: stop once no bursts arrive on the air unit's rhythm.
              * Decoded blocks are not required (the air unit may send something we cannot read). Our
@@ -2381,7 +2455,7 @@ static void *join_ctl_worker(void *arg) {
             } else if (c->live_tx && !c->free_run && now - c->heard_us > JOIN_LOST_US) {
                 printf("join: air unit lost for %u s, stopping TX\n", (unsigned)(JOIN_LOST_US / 1000000u));
                 fflush(stdout);
-                c->end = unpaired ? FPVOS_END_NO_AIR_UNIT : FPVOS_END_LOST; /* the session goes on pairing until it was taken */
+                c->end = c->own.is == FPVOS_GH_BLIND ? FPVOS_END_BLIND : c->own.is == FPVOS_GH_HOT ? FPVOS_END_HOT : unpaired ? FPVOS_END_NO_AIR_UNIT : FPVOS_END_LOST; /* the session goes on pairing until it was taken */
                 g_stop = 1;
                 break;
             }
@@ -2808,7 +2882,10 @@ int cmd_join(int argc, char **argv) {
     s2_rx_stats rst;
     memset(&rst, 0, sizeof rst);
     if ((tuned = loaded && s2_bridge_tune_5g(freq_mhz, 0x104u, &rst, 5000) == 0)) {
-        if (live) {
+        if (live && join_soc_refuses(c)) {
+            c->end = FPVOS_END_HOT;
+            tuned = 0;
+        } else if (live) {
             if (!reg_auto && s2_bridge_tx_pwr_stage_region(reg_blk, 3000) != 0) {
                 fprintf(stderr, "join: refusing --live-tx: failed to stage pwr.bin region=%u\n", reg_blk);
                 tuned = 0;
@@ -2845,6 +2922,11 @@ int cmd_join(int argc, char **argv) {
                     char rbuf[128];
                     fpvos_tx_fmt_reject(tx_tlm.reject_mask, rbuf, sizeof rbuf);
                     fprintf(stderr, "join: refusing --live-tx: stock TX power solver rejected (%s)\n", rbuf);
+                    if (tx_tlm.reject_mask == FPVOS_TX_REJ_THERMAL_TRIP) c->end = (tx_tlm.temp_flags & 1u) ? FPVOS_END_HOT : FPVOS_END_BLIND;
+                    tuned = 0;
+                } else if (fpvos_goggles_still_hot(fpvos_was_hot(), tx_tlm.temp_flags)) {
+                    printf("join: still too hot to transmit again (temps 0x%08x)\n", tx_tlm.temps_word);
+                    c->end = FPVOS_END_HOT;
                     tuned = 0;
                 } else {
                     printf("join: TX power solved region=%u(%s) ant=%u req=%+.1fdBm cap=%+.1fdBm -> "
@@ -2987,8 +3069,9 @@ int cmd_join(int argc, char **argv) {
 
     /* 2. Configure the L1C scheduler. */
     int cfg_ok = 0;
-    if (c->free_run && !locked) printf("join: --free-run: synthetic %.1f us cycle (DRYRUN scheduler test)\n", AR8030_TDD_CYCLE_5M_US);
-    if (!bind_mode && (locked || c->free_run)) {
+    const int bench = c->free_run && (tuned || !live); /* what refused to transmit above counts here too: the heat, the power */
+    if (bench && !locked) printf("join: --free-run: synthetic %.1f us cycle (DRYRUN scheduler test)\n", AR8030_TDD_CYCLE_5M_US);
+    if (!bind_mode && (locked || bench)) {
         double cyc = AR8030_TDD_CYCLE_5M_US * JOIN_TICKS_PER_US;
         pthread_mutex_lock(&c->rx_mu);
         if (locked) cyc = fpvos_rx_rhythm(c->rx)->cycle_ticks;
@@ -3160,6 +3243,7 @@ int cmd_join(int argc, char **argv) {
         if (live) {
             struct fpvos_l1c_tx_tlm tx_fin;
             if (s2_bridge_tx_pwr_query(&tx_fin, 1000) == 0 && tx_fin.magic == FPVOS_L1C_TX_TLM_MAGIC) {
+                __atomic_store_n(&c->own_flags, tx_fin.temp_flags, __ATOMIC_RELAXED); /* newer than the last slot's */
                 printf("join: tx-safety final PA=%d/%dC Die=%.1fC tflags=0x%x duty_rej=%u duty_ticks=%u idx=%u rfic=0x%02x dig=0x%02x\n",
                        (int8_t)(tx_fin.temps_word & 0xffu), (int8_t)((tx_fin.temps_word >> 8) & 0xffu),
                        0.1 * (int16_t)((tx_fin.temps_word >> 16) & 0xffffu),
@@ -3190,6 +3274,7 @@ int cmd_join(int argc, char **argv) {
 
     if (c->session) osd_say_clear(c->say_path);
     if (c->session && c->end == FPVOS_END_STOPPED) fpvos_session_picture_ended(); /* the session may be gone */
+    join_heat_end(c);
     if (rx_thr_ok) {
         pthread_mutex_lock(&c->q_mu);
         c->rx_done = 1;

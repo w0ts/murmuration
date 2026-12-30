@@ -284,6 +284,9 @@ help	home	goggles_font	Voltage, battery, timer, bit rate
 bool	home	radio_call	0	Linked drone on Home
 live	home	radio_call
 help	home	radio_call	Replaced by ELRS Backpack
+bool	home	find_drones	0	Search for all drones
+live	home	find_drones
+help	home	find_drones	No drone connected, receiver off
 open	home	home.0	Home
 mod	pcdisplay	PC Display
 home	pcdisplay	30	display	status	PC Display	Idle	connect over USB

@@ -39,8 +39,8 @@ const NOT_HERE: [&str; 7] = ["core.settings.0", "home.0", "analog.0", "twotoz_an
 const DETAIL: &str = "ui_mode";
 /// Settings that no page has, by part. They stay what they are, and `tg config` changes them
 const LEFT_OUT: [(&str, &[&str]); 4] = [
-    // the last: ELRS Backpack is that switch now
-    ("home", &["dji_at_start", "radio_call"]),
+    // the second: ELRS Backpack is that switch now. The last: until it was tried with drones (all_drones.rs)
+    ("home", &["dji_at_start", "radio_call", crate::all_drones::SETTING]),
     (DISPLAY_PART, &["log_debug"]),
     // where its own strip is, and what its own list of channels does: Home has both. The last is for developers
     ("analog", &["hud_side", "hud_vpos", "hud_size", "search_on_open", "cp_offload"]),

@@ -76,6 +76,7 @@ const spot = (e) => looks.contains("turned") ? { x: e.clientY, y: root.clientWid
 const sizeOf = (picture) => ({ left: picture.offsetLeft, width: picture.offsetWidth, height: picture.offsetHeight });
 const scaleOf = (box) => Math.min(box.width / WIDE, box.height / HIGH);
 function place(e) {
+  if (isAlone) return null;
   const picture = pictures.find((p) => !p.hidden), box = sizeOf(picture), size = scaleOf(box), on = spot(e);
   const x = Math.floor((on.x - box.left - (box.width - WIDE * size) / 2) / size);
   const y = Math.floor((on.y - (box.height - HIGH * size) / 2) / size);
@@ -373,7 +374,21 @@ remote(pad);
 // ---- the picture: DJI's video, or the goggles' small pictures while there is none ----
 
 const cinema = document.querySelector("video");
-let film = null, plays = Film.canPlay(), page = "";
+let film = null, plays = Film.canPlay(), page = "", size = [1920, 1080];
+/** The receiver's picture alone: there is nothing of Home to click. */
+let isAlone = false;
+/** Why there are only small pictures. */
+const small = document.getElementById("small"), feed = document.getElementById("feed");
+let isFeed = false;
+try { isFeed = Boolean(feed) && localStorage.getItem("feed") === "only"; } catch { /* all of it */ }
+feed?.setAttribute("aria-pressed", isFeed);
+feed?.addEventListener("click", () => {
+  isFeed = !isFeed;
+  feed.setAttribute("aria-pressed", isFeed);
+  feed.blur();
+  try { localStorage.setItem("feed", isFeed ? "only" : ""); } catch { /* all of it next time */ }
+  again();
+});
 /** The number of Home's page that is in the picture now. Empty: not known. */
 function pageSeen() { return cinema.hidden || !film ? page : film.page(); }
 
@@ -390,7 +405,7 @@ const STARTS = 4000;
 /** Its first picture covers the last small one. */
 function project(record) {
   if (!film) {
-    const mine = film = new Film(cinema);
+    const mine = film = new Film(cinema, size);
     cinema.addEventListener("timeupdate", () => { if (film === mine) { cinema.hidden = false; looks.add("live"); say(""); } }, { once: true });
     if (!self.MediaSource) setTimeout(() => { if (film === mine && (cinema.hidden || cinema.paused)) { plays = false; stop?.abort(); } }, STARTS);
   }
@@ -404,6 +419,8 @@ function project(record) {
 async function take(record) {
   if (record[0] === 84) return say(new TextDecoder().decode(record.subarray(1)));
   if (record[0] === 86) return project(record);
+  if (record[0] === 83) { noFilm(); size = [1, 3].map((i) => record[i] | record[i + 1] << 8); isAlone = record[5] === 1; return; }
+  if (record[0] === 87) { small.textContent = new TextDecoder().decode(record.subarray(1)); small.hidden = !small.textContent; return; }
   if (record[0] === 78) {
     const now = new TextDecoder().decode(record.subarray(1));
     if (film) film.turn(now); else page = now;
@@ -420,7 +437,8 @@ async function take(record) {
 }
 
 async function watch(signal) {
-  const answer = await fetch(plays ? "/screen/film" : "/screen/live", { headers: { "X-Goggles": "1" }, cache: "no-store", signal });
+  [size, isAlone] = [[1920, 1080], false];
+  const answer = await fetch(isFeed && plays ? "/screen/feed" : plays ? "/screen/film" : "/screen/live", { headers: { "X-Goggles": "1" }, cache: "no-store", signal });
   if (!answer.ok) throw new Error(await answer.text());
   const reader = answer.body.getReader();
   let have = new Uint8Array(0);
@@ -449,10 +467,12 @@ async function run() {
   try { await watch(mine.signal); } catch (e) {
     if (!mine.signal.aborted) say(e instanceof TypeError ? "Goggles not responding. Reconnecting." : e.message);
   }
-  if (stop === mine) { noFilm(); stop = null; setTimeout(run, 2000); }
+  if (stop === mine) { noFilm(); small.hidden = true; stop = null; setTimeout(run, 2000); }
 }
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) return run();
+function leave() {
+  small.hidden = true;
   if (stop) { stop.abort(); stop = null; noFilm(); }
-});
+}
+function again() { leave(); run(); }
+document.addEventListener("visibilitychange", () => { if (document.hidden) leave(); else run(); });
 run();

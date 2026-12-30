@@ -455,9 +455,11 @@ mod tests {
         };
         put("proc/sys/kernel/random/boot_id", "this-start\n");
         put("proc/5/stat", "");
+        put("proc/uptime", "100.00 1.00\n");
         put("vendor/tinkerglass/current/mods/home/mod.json", "");
         let count = |linked: &str| {
-            let dji = format!("boot=this-start\npid=5\narmed=0\nlost=0\nlosses=0\n{linked}\n");
+            let dji =
+                format!("boot=this-start\npid=5\narmed=0\nlost=0\nlosses=0\n{linked}\nat=100000\n");
             put("data/tinkerglass/run/radio/dji", &dji);
             let sockets = Sockets::open(home, nowhere()).unwrap();
             let near = Subnet::of(home, Path::new("/nowhere"));

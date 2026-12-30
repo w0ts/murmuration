@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::process::{Child, Command};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -96,15 +97,44 @@ impl Ports {
     }
 }
 
+/// Everybody may watch.
 fn new(name: &str) -> (Bench, Ports) {
+    let (mut b, ports) = as_delivered(name);
+    b.core.set("share", "view", "Open").unwrap();
+    (b, ports)
+}
+
+/// Home says that there is no aircraft.
+fn no_drone(dir: &Path) {
+    for (file, text) in [
+        ("proc/sys/kernel/random/boot_id", "this-start\n"),
+        ("proc/5/stat", ""),
+        ("proc/uptime", "100.00 1.00\n"),
+        ("vendor/tinkerglass/current/mods/home/mod.json", ""),
+        (
+            "data/tinkerglass/run/radio/dji",
+            "boot=this-start\npid=5\nlinked=0\narmed=0\nlost=0\nat=100000\n",
+        ),
+    ] {
+        fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+        fs::write(dir.join(file), text).unwrap();
+    }
+}
+
+fn shares(b: &mut Bench) {
+    b.until("sharing", |b| b.phase("share") == Phase::On);
+}
+
+fn as_delivered(name: &str) -> (Bench, Ports) {
     let ports = Ports {
         stream: free_port(),
         discovery: free_port(),
     };
     let written = format!("{} {}", ports.stream, ports.discovery);
     (
-        Bench::new(name, &["net", ID], |dir| {
-            fs::write(dir.join("ports"), &written).unwrap()
+        Bench::new(name, &["net", ID, "share"], |dir| {
+            fs::write(dir.join("ports"), &written).unwrap();
+            no_drone(dir);
         }),
         ports,
     )
@@ -115,6 +145,7 @@ fn on(name: &str) -> (Bench, Ports) {
     let (mut b, ports) = new(name);
     b.on("net");
     b.on(ID);
+    shares(&mut b);
     waits_at(&mut b, &ports.at());
     (b, ports)
 }
@@ -146,6 +177,7 @@ fn find(port: u16, question: &[u8]) -> Option<String> {
 fn over_usb_it_needs_no_network_and_serves_one_pc_after_the_other() {
     let (mut b, _) = new("cast-usb");
     b.on(ID);
+    shares(&mut b);
     waits_on_usb_alone(&mut b);
     assert_eq!(b.phase("net"), Phase::Off);
     assert!(fs::read_to_string(b.dir.join("run/screencast/ready"))
@@ -179,6 +211,44 @@ fn over_usb_it_needs_no_network_and_serves_one_pc_after_the_other() {
         0,
         "nothing stays"
     );
+}
+
+/// The sharing service works for it, and says who may watch.
+#[test]
+fn a_pc_on_the_network_watches_only_when_it_is_open() {
+    let (mut b, ports) = as_delivered("cast-may");
+    b.on("net");
+    assert_eq!(b.phase("share"), Phase::Off);
+    b.on(ID);
+    shares(&mut b);
+    let ask = |format, scale| {
+        let mut pc = network(&ports.at()).unwrap();
+        pc.hello(1, format, scale);
+        pc
+    };
+    for (format, scale) in [(H264, 0), (NV12, 4)] {
+        assert_eq!(
+            ask(format, scale).why(),
+            "Password required. Use USB, trusted Wi-Fi or the web page"
+        );
+    }
+    if cfg!(feature = "feed") {
+        b.core.set("share", "feed", "Off").unwrap();
+    }
+    let mut near = usb(&b).unwrap();
+    near.hello(2, H264, 0);
+    near.sees_frames();
+    near.quits();
+    b.core.set("share", "view", "Open").unwrap();
+    b.until("open", |b| b.status("share").text == "Open");
+    waits_at(&mut b, &ports.at());
+    let mut far = ask(H264, 0);
+    far.sees_frames();
+    b.core.set("share", "view", "Off").unwrap();
+    b.until("off", |b| b.status("share").text == "Off");
+    assert_eq!(far.why(), "Whole goggles view is off");
+    b.off(ID);
+    b.until("over", |b| b.phase("share") == Phase::Off);
 }
 
 #[test]
@@ -290,6 +360,7 @@ fn a_taken_port_is_told() {
     let taken = TcpListener::bind(ports.at()).unwrap();
     b.on("net");
     b.on(ID);
+    shares(&mut b);
     b.until("told", |b| b.status(ID).tone == Tone::Warning);
     assert!(b
         .status(ID)
@@ -304,6 +375,7 @@ fn a_taken_port_is_told() {
 fn killed_while_a_pc_watches_it_can_start_again() {
     let (mut b, _) = new("cast-killed");
     b.on(ID);
+    shares(&mut b);
     let mut pc = usb(&b).unwrap();
     pc.hello(1, H264, 0);
     pc.sees_frames();
@@ -317,6 +389,7 @@ fn killed_while_a_pc_watches_it_can_start_again() {
     while pc.next().is_some() {}
     b.core.switch(ID, true);
     b.until("on again", |b| b.phase(ID) == Phase::On);
+    shares(&mut b);
     assert_ne!(
         fs::read_to_string(b.dir.join("run/screencast/ready")).unwrap(),
         pid

@@ -12,8 +12,11 @@
 #include <unistd.h>
 
 #include "tg_contract.h"
+#include "tg_popvideo.h"
 
 typedef int (*ui_sound_player)(unsigned int, const char *, bool, unsigned int);
+
+static tg_popvideo g_popvideo = { -1, 0, 0 };   /* the open popup's frames, when they lie in video memory */
 
 static int ui_sound_open(const char *path) {
     struct sockaddr_un a = { .sun_family = AF_UNIX };
@@ -39,13 +42,14 @@ static int ui_sound_open(const char *path) {
 static int ui_sound_poll(int fd, ui_sound_player play) {
     int invalid = 0;
     for (int i = 0; i < TG_LIMIT_UI_SOUND_BATCH; i++) {
-        char b[2];
-        ssize_t n = recv(fd, b, sizeof b, 0);
+        char b[sizeof(tg_popvideo_word) + 1];
+        ssize_t n = tg_popvideo_recv(fd, b, sizeof b, &g_popvideo);
         if (n < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) return invalid;
             if (errno == EINTR) continue;
             return -1;
         }
+        if (n == (ssize_t)sizeof(tg_popvideo_word) && b[0] == 'v') continue;      /* wakes the worker, too */
         if (n != 1) { invalid++; continue; }
         if (b[0] == 'f') continue;   /* a popup frame, or its end: the datagram only wakes the worker */
         const char *wav = b[0] == 'm' ? "15-MoveFocus.wav" :

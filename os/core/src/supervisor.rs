@@ -1,14 +1,18 @@
 //! Starts plugins, watches them and stops them. Nothing else does.
 
+mod rest;
+
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use tg_plugin::wire::{self, ToCore, ToPlugin};
 use tg_plugin::{login, Info, Kind, Need, Network, Page, Setting, Settings, Status, INTERFACE};
 
+use crate::before_share;
 use crate::clearing::{self, Clearing};
 use crate::device_login;
 use crate::family;
@@ -17,12 +21,18 @@ use crate::memory::Memory;
 use crate::needs::{Needs, CARD_GOES, LOOKS_EVERY};
 use crate::running::{Errors, Heard, Program, Running};
 use crate::store::Store;
+use rest::Rest;
 
 /// Messages that may wait for the core; a plugin that says more has to wait itself.
 const QUEUE: usize = 256;
 
 /// The network makes room once in this time for one that comes before it, unless the user presses for it.
 const AGAIN: Duration = Duration::from_secs(600);
+/// The program of the video feed (not in this source) gets so much longer to end: DJI's encoder may take 20 s to open or close, and a hard end in between can
+/// leave it unusable until the goggles start again. Not when the goggles go off.
+const ENDS_SLOWLY: (&str, Duration) = ("feed", Duration::from_secs(10));
+/// One that works for others and failed is started again after this.
+const FOLLOWS_AGAIN: Duration = Duration::from_secs(10);
 /// How long the network waits for one that comes before it. More than such a plugin takes at power-on.
 const FIRST: Duration = Duration::from_secs(20);
 
@@ -103,6 +113,11 @@ struct Entry {
     due: bool,
     /// What it asked us to log.
     said: Limit,
+    rest: Rest,
+    /// When it was last started for those that it follows.
+    begun: Option<Instant>,
+    /// The one of an earlier core still ends in order.
+    earlier: Option<JoinHandle<()>>,
 }
 
 /// What a page can show of a plugin.
@@ -120,6 +135,8 @@ pub struct Supervisor {
     places: Places,
     store: Store,
     limits: Limits,
+    /// All of it ends now.
+    hurries: bool,
     memory: Option<Memory>,
     needs: Option<Needs>,
     looked: Instant,
@@ -145,7 +162,12 @@ impl Supervisor {
             }
             match load(&places, &item) {
                 Ok(mut entry) => {
-                    family::end(&entry.program.mark);
+                    if entry.id == ENDS_SLOWLY.0 {
+                        let longest = limits.stop + ENDS_SLOWLY.1;
+                        entry.earlier = family::end_later(&entry.program.mark, longest);
+                    } else {
+                        family::end(&entry.program.mark);
+                    }
                     entry.due = clearing::is_due(&places.folders.join(&entry.id));
                     plugins.push(entry);
                 }
@@ -162,11 +184,28 @@ impl Supervisor {
                 Err(e) => eprintln!("the login is not taken over yet: {e}"),
             }
         }
+        let shares = |key: &str| {
+            let mut all = plugins.iter().filter(|p| p.id == before_share::ID);
+            all.any(|p| p.info.settings.iter().any(|s| s.key == key))
+        };
+        let noted =
+            before_share::noted(&store.now, store.was_read).filter(|_| shares(before_share::KEY));
+        let feed = before_share::feed_noted(noted.as_ref().unwrap_or(&store.now))
+            .filter(|_| shares(before_share::FEED));
+        if let Some(new) = feed.or(noted) {
+            if !store.was_read {
+                // written with the first that is kept, and never over a file that only could not be read now
+                store.now = new;
+            } else if let Err(e) = store.keep(new) {
+                eprintln!("who may see the screen is not noted yet: {e}");
+            }
+        }
         Ok(Supervisor {
             plugins,
             places,
             store,
             limits,
+            hurries: false,
             memory: None,
             needs: None,
             looked: Instant::now(),
@@ -235,6 +274,7 @@ impl Supervisor {
     pub fn shut_down(&mut self, within: Duration) {
         let by = Instant::now() + within;
         self.limits.stop = self.limits.stop.min(within);
+        self.hurries = true;
         for i in 0..self.plugins.len() {
             self.plugins[i].again = false;
             self.stop(i, false);
@@ -388,8 +428,13 @@ impl Supervisor {
         else {
             return false;
         };
-        self.plugins[i].send(&ToPlugin::Pressed(row.into()));
-        true
+        self.press_one(i, row)
+    }
+
+    /// Whether it has no switch: it is on with others.
+    pub fn follows(&self, id: &str) -> bool {
+        let found = self.find(id).map(|i| &self.plugins[i].info.follows);
+        found.is_some_and(|others| !others.is_empty())
     }
 
     pub fn has(&self, id: &str) -> bool {
@@ -510,6 +555,7 @@ impl Supervisor {
                 self.look(i);
             }
             changed |= self.follow_needs(i);
+            self.follow_others(i);
             self.watch(i);
             self.follow_network(i);
             changed |= self.plugins[i].phase != was;
@@ -526,6 +572,10 @@ impl Supervisor {
         match message {
             None => self.gone(i),
             Some(ToCore::Started) if p.phase == Phase::Starting => p.phase = Phase::On,
+            Some(ToCore::Started) if p.phase == Phase::On => {
+                p.is_awake();
+                return false;
+            }
             Some(ToCore::Started | ToCore::Alive) => return false,
             Some(ToCore::Failed(why)) => self.failed(i, why),
             Some(ToCore::NotGivenBack(why)) => {
@@ -558,6 +608,10 @@ impl Supervisor {
                 self.network_again();
             }
             Some(ToCore::Again { .. }) => return false,
+            Some(ToCore::Rest { pressed }) => {
+                self.rest(i, pressed);
+                return false;
+            }
             Some(ToCore::Close) => self.stop(i, false),
         }
         true
@@ -565,7 +619,7 @@ impl Supervisor {
 
     /// It said so itself, and has the time of a stop to give everything back.
     fn failed(&mut self, i: usize, why: String) {
-        let by = Instant::now() + self.limits.stop;
+        let by = Instant::now() + self.time_to_end(i);
         let p = &mut self.plugins[i];
         if p.phase == Phase::Stopping {
             return;
@@ -581,8 +635,16 @@ impl Supervisor {
         let Some(running) = p.running.take() else {
             return;
         };
-        let killed = running.killed;
+        let (killed, was_told) = (running.killed, running.stop_by.is_some());
         let well = running.end() && !killed;
+        if well {
+            clearing::unmark(&self.places.folders.join(&p.id));
+            if was_told && self.rested(i) {
+                return;
+            }
+        }
+        let p = &mut self.plugins[i];
+        p.rest = Rest::default();
         p.page = Page::default();
         p.status = Status::default();
         p.phase = match std::mem::replace(&mut p.phase, Phase::Off) {
@@ -595,9 +657,7 @@ impl Supervisor {
                 Phase::Failed("Crashed".into())
             }
         };
-        if well {
-            clearing::unmark(&self.places.folders.join(&p.id));
-        } else if p.info.clears {
+        if !well && p.info.clears {
             p.due = true;
         }
         if p.info.gives.contains(&Need::Network) {
@@ -653,6 +713,31 @@ impl Supervisor {
         }
     }
 
+    /// It is on while one of them is that it works for.
+    fn follow_others(&mut self, i: usize) {
+        let p = &self.plugins[i];
+        if p.info.follows.is_empty() {
+            return;
+        }
+        let runs = |p: &Entry| matches!(p.phase, Phase::Starting | Phase::On);
+        let is_wanted = |p: &&Entry| self.plugins[i].info.follows.contains(&p.id) && runs(p);
+        let is_wanted = self.plugins.iter().any(|p| is_wanted(&p));
+        let may_again = p.begun.is_none_or(|at| at.elapsed() >= FOLLOWS_AGAIN);
+        match p.phase {
+            Phase::Off if is_wanted => {}
+            Phase::Stopping if is_wanted && !p.again => {}
+            Phase::Failed(_) if is_wanted && may_again && p.running.is_none() => {}
+            Phase::Failed(_) if !is_wanted && p.running.is_none() => {
+                self.plugins[i].phase = Phase::Off;
+                return;
+            }
+            _ if !is_wanted && (p.phase.is_on() || p.again) => return self.switch_one(i, false),
+            _ => return,
+        }
+        self.plugins[i].begun = Some(Instant::now());
+        self.switch_one(i, true);
+    }
+
     /// Time that ran out, and a start that can go ahead
     fn watch(&mut self, i: usize) {
         let (now, limits) = (Instant::now(), self.limits);
@@ -676,6 +761,7 @@ impl Supervisor {
         } else if p.phase == Phase::Waiting
             && p.clearing.is_none()
             && p.missing.is_none()
+            && p.earlier.as_ref().is_none_or(JoinHandle::is_finished)
             && has_turn
             && (network || !p.info.needs.contains(&Need::Network))
         {
@@ -705,6 +791,11 @@ impl Supervisor {
             self.plugins[i].phase = Phase::Failed(why);
             return;
         }
+        self.launch_now(i);
+    }
+
+    /// However little memory is left.
+    fn launch_now(&mut self, i: usize) {
         self.runs += 1;
         let id = &self.plugins[i].id;
         let folder = self.places.folders.join(id);
@@ -744,15 +835,27 @@ impl Supervisor {
         }
     }
 
+    fn time_to_end(&self, i: usize) -> Duration {
+        let is_slow = self.plugins[i].id == ENDS_SLOWLY.0 && !self.hurries;
+        self.limits.stop
+            + if is_slow {
+                ENDS_SLOWLY.1
+            } else {
+                Duration::ZERO
+            }
+    }
+
     fn stop(&mut self, i: usize, again: bool) {
-        let by = Instant::now() + self.limits.stop;
+        let by = Instant::now() + self.time_to_end(i);
         let p = &mut self.plugins[i];
         if !p.phase.is_on() {
             return;
         }
+        p.rest = Rest::default();
         let Some(running) = &mut p.running else {
-            p.phase = Phase::Off;
+            p.phase = if again { Phase::Waiting } else { Phase::Off };
             p.status = Status::default();
+            p.page = Page::default();
             return;
         };
         running.stop_by = Some(by);
@@ -865,5 +968,8 @@ fn load(places: &Places, item: &Path) -> Result<Entry, Box<dyn std::error::Error
         clearing: None,
         due: false,
         said: Limit::new(Instant::now()),
+        begun: None,
+        earlier: None,
+        rest: Rest::default(),
     })
 }

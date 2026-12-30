@@ -34,7 +34,8 @@ typedef struct {
 
 enum { FPVOS_AIR_ASK_POWER = 1, FPVOS_AIR_ASK_LOW = 2 };                     /* bits */
 enum { FPVOS_AIR_SAY_NONE = 0, FPVOS_AIR_SAY_LOW, FPVOS_AIR_SAY_HOT, FPVOS_AIR_SAY_FULL, FPVOS_AIR_SAY_WARM,
-       FPVOS_AIR_SAY_LOST, FPVOS_AIR_SAY_BACK /* takes LOST away */ }; /* also on the wire to the preload */
+       FPVOS_AIR_SAY_LOST, FPVOS_AIR_SAY_BACK /* takes LOST away */,
+       FPVOS_AIR_SAY_OWN_WARM, FPVOS_AIR_SAY_OWN_LOW, FPVOS_AIR_SAY_OWN_STOP, FPVOS_AIR_SAY_OWN_BLIND /* the goggles': fpvos_goggles_heat.h */ }; /* also on the wire to the preload */
 
 typedef struct {
     fpvos_air_want want;
@@ -219,6 +220,10 @@ static inline int fpvos_air_text(int say, int value, char *out, size_t cap) {
         return snprintf(out, cap, "Air unit: full power, %s%d mW", most ? "up to " : "", value - most) > 0;
     }
     case FPVOS_AIR_SAY_LOST: return snprintf(out, cap, "Signal lost") > 0;
+    case FPVOS_AIR_SAY_OWN_WARM: return snprintf(out, cap, "Goggles hot (%d C): video may stop", value) > 0;
+    case FPVOS_AIR_SAY_OWN_LOW: return snprintf(out, cap, "Goggles hot (%d C): low power", value) > 0;
+    case FPVOS_AIR_SAY_OWN_STOP: return snprintf(out, cap, "Goggles too hot (%d C): video stops", value) > 0;
+    case FPVOS_AIR_SAY_OWN_BLIND: return snprintf(out, cap, "Goggles: no temperature, video stops") > 0;
     default: return 0;
     }
 }

@@ -265,7 +265,7 @@ impl Room {
             }
             self.tries += 1;
             self.next = now + PROGRAM_AGAIN_MS;
-            match child::start_with_us(Command::new(program).stderr(Stdio::piped())) {
+            match child::start_with_us(child::give_picture(Command::new(program).stderr(Stdio::piped()))) {
                 Ok(started) => (self.program, self.started) = (Some(started), now),
                 Err(why) => tg::log('E', &format!("{}: {why}", program.display())),
             }

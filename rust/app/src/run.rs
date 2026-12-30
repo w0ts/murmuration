@@ -20,7 +20,7 @@ use home_ui::{child, tg, Key};
 
 use crate::receiver::NO_SWITCH;
 use crate::screen::SHOW_SETTINGS;
-use crate::{strip, web, App, Over, Places, SHOW_MS};
+use crate::{all_drones, strip, web, App, Over, Places, SHOW_MS};
 
 const TICK_MS: i32 = 100;
 /// While Back is held: its bar should not jump, and only what was seen counts
@@ -250,6 +250,9 @@ impl App {
 }
 
 pub fn run() -> ExitCode {
+    if let Some(code) = all_drones::is_ear() {
+        return code;
+    }
     let args: Vec<_> = std::env::args_os().take(2).collect();
     let start = match args.get(1).and_then(|a| a.to_str()) {
         Some(SETTINGS_ARG) => Start::Settings,
@@ -287,6 +290,7 @@ pub fn run() -> ExitCode {
         app.round();
     }
     app.screen = None;
+    app.all_drones.end();
     app.calls.close(&app.places, app.now);
     app.djis_own_end();
     app.life.done();

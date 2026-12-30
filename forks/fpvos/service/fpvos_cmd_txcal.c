@@ -37,6 +37,7 @@
 #include <unistd.h>
 
 #include "ar8030_tx.h"
+#include "fpvos_goggles_heat.h"
 #include "fpvos_link.h"
 #include "fpvos_reply.h"
 #include "fpvos_rx.h"
@@ -46,7 +47,12 @@
 #include "fpvos_view_internal.h"
 #include "open8030_mac.h"
 #include "s2_loader.h"
+#include "tg_contract.h"
 #include "tg_fpvos_contract.h"
+
+#ifndef FPVOS_SOC_DIR
+#define FPVOS_SOC_DIR TG_PATH_SOC_MONITOR
+#endif
 
 #define TXCAL_SPLICE_ASYNC     0x40000000u /* AP flag: arm and return (status 2) */
 #define TXCAL_RFC_CMD_BASE     ((uint32_t)TG_S2DSP_L1C_RFC_CMD_BASE)
@@ -478,6 +484,11 @@ int cmd_tx_cal(int argc, char **argv) {
     }
 
     if (live_tx) {
+        /* the second stop, as before a receiver (join_soc_refuses()) */
+        if (fpvos_soc_stops(fpvos_soc_hottest(FPVOS_SOC_DIR), 0)) {
+            fprintf(stderr, "tx-cal: refusing --live-tx: the goggles' main chip is too hot\n");
+            goto restore;
+        }
         if (!reg_auto && s2_bridge_tx_pwr_stage_region(reg_blk, 3000) != 0) {
             fprintf(stderr, "tx-cal: failed to stage pwr.bin region=%u\n", reg_blk);
             goto restore;
@@ -502,6 +513,10 @@ int cmd_tx_cal(int argc, char **argv) {
             char rbuf[128];
             fpvos_tx_fmt_reject(tx_tlm.reject_mask, rbuf, sizeof rbuf);
             fprintf(stderr, "tx-cal: refusing --live-tx: stock TX power solver rejected (%s)\n", rbuf);
+            goto restore;
+        }
+        if (fpvos_goggles_still_hot(fpvos_was_hot(), tx_tlm.temp_flags)) { /* the same */
+            fprintf(stderr, "tx-cal: refusing --live-tx: still too hot to transmit again (temps 0x%08x)\n", tx_tlm.temps_word);
             goto restore;
         }
         printf("tx-cal: TX power solved region=%u(%s) ant=%u req=%+.1fdBm -> eff=%+.1fdBm idx=%u rfic=0x%02x dig=0x%02x PA=%d/%dC Die=%.1fC\n",
@@ -795,6 +810,10 @@ int cmd_tx_cal(int argc, char **argv) {
 unlock:
     if (rx) fpvos_rx_destroy(rx);
 restore:
+    if (live_tx) { /* cut off by these shots: the next receiver is told */
+        struct fpvos_l1c_tx_tlm last;
+        if (s2_bridge_tx_pwr_query(&last, 1000) == 0 && last.magic == FPVOS_L1C_TX_TLM_MAGIC && fpvos_goggles_cut_off(last.temp_flags)) (void)fpvos_hot_note(1);
+    }
     fprintf(stderr, "fpvos_view: restoring stock O4 radio...\n");
     (void)fpvos_radio_stock();
     fprintf(stderr, "fpvos_view: stock O4 radio restored\n");

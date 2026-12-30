@@ -24,6 +24,7 @@ fn card(dir: &Path) {
     for (file, text) in [
         ("proc/sys/kernel/random/boot_id", "this-start\n"),
         ("proc/5/stat", ""),
+        ("proc/uptime", "100.00 1.00\n"),
         ("vendor/tinkerglass/current/mods/home/mod.json", ""),
     ] {
         fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
@@ -47,16 +48,18 @@ fn dji(dir: &Path, says: &str) {
     fs::create_dir_all(&folder).unwrap();
     fs::write(
         folder.join("dji"),
-        format!("boot=this-start\npid=5\n{says}\n"),
+        format!("boot=this-start\npid=5\n{says}\nat=100000\n"),
     )
     .unwrap();
 }
 
 fn on(name: &str) -> Bench {
-    let mut b = Bench::new(name, &["net", "airdrop"], card);
+    let mut b = Bench::new(name, &["net", "airdrop", "share"], card);
     b.core.set_login(login::PASSWORD, FIRST).unwrap();
     b.on("airdrop");
     b.until("served", served);
+    // it follows: before that the screen is closed
+    b.until("shared", |b| b.phase("share") == Phase::On);
     b
 }
 
@@ -144,7 +147,7 @@ fn it_brings_the_network_up_and_serves_until_it_is_off() {
 fn a_port_that_is_taken_is_said() {
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = taken.local_addr().unwrap();
-    let mut b = Bench::new("air-port", &["net", "airdrop"], card);
+    let mut b = Bench::new("air-port", &["net", "airdrop", "share"], card);
     fs::write(b.dir.join("web"), address.port().to_string()).unwrap();
     b.core.set_login(login::PASSWORD, FIRST).unwrap();
     b.core.switch("airdrop", true);
@@ -155,7 +158,7 @@ fn a_port_that_is_taken_is_said() {
 
 #[test]
 fn nobody_gets_in_without_a_password() {
-    let mut b = Bench::new("air-none", &["net", "airdrop"], card);
+    let mut b = Bench::new("air-none", &["net", "airdrop", "share"], card);
     b.on("airdrop");
     let asks = |b: &Bench| b.status("airdrop").text == login::MISSING.0;
     b.until("asks for one", asks);
@@ -182,7 +185,32 @@ fn a_new_password_counts_at_once() {
     assert!(rest(new).ends_with("0123456789"));
 }
 
-/// The page for who has no login comes and goes with its switch, which is off at first.
+/// The settings and the links of the feed are there only with the program that makes it.
+#[test]
+fn the_feed_is_a_word_only_where_there_is_one() {
+    let mut b = on("air-feed");
+    let rows = |b: &Bench| -> Vec<String> {
+        let page = &b.core.view().find(|p| p.id == "share").unwrap().page;
+        page.rows.iter().map(|r| r.id.clone()).collect()
+    };
+    let has = |b: &Bench, id: &str| rows(b).iter().any(|r| r == id);
+    b.until("its link", |b| has(b, "link"));
+    let is_set = b.core.set("share", "feed", "Off").is_ok();
+    assert_eq!(is_set, cfg!(feature = "feed"));
+    if !is_set {
+        assert!(!has(&b, "link-feed"));
+        return;
+    }
+    b.until("no link of the feed", |b| !has(b, "link-feed"));
+    b.core.set("share", "feed", "With password").unwrap();
+    b.until("both links", |b| has(b, "link-feed") && has(b, "link"));
+    b.core.set("share", "view", "Off").unwrap();
+    b.until("one link", |b| has(b, "link-feed") && !has(b, "link"));
+    let refused = get(&address(&b), "/live.mp4").unwrap();
+    assert!(refused.ends_with("Whole goggles view is off"), "{refused}");
+}
+
+/// The page for who has no login comes and goes with its switch, which is off at first: with the feed that is Sharing's setting.
 #[test]
 fn a_video_without_login_only_when_it_is_switched_on() {
     let mut b = on("airdrop-video");
@@ -194,8 +222,14 @@ fn a_video_without_login_only_when_it_is_switched_on() {
         rest(line).split(' ').nth(1).map(String::from)
     };
     assert_eq!(first(&b).as_deref(), Some("401"));
-    for (value, status) in [("on", "200"), ("off", "401")] {
-        b.core.set("airdrop", "video", value).unwrap();
+    let (id, key, off) = if plugin_share::HAS_FEED {
+        ("share", "feed", "With password")
+    } else {
+        ("airdrop", "video", "off")
+    };
+    let on = if off == "off" { "on" } else { "Open" };
+    for (value, status) in [(on, "200"), (off, "401")] {
+        b.core.set(id, key, value).unwrap();
         b.until("its first page", |b| {
             served(b) && first(b).as_deref() == Some(status)
         });

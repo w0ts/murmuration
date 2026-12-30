@@ -2,9 +2,9 @@
 
 use crate::Key;
 
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(target_os = "android")]
 pub use device::Arrows;
-#[cfg(not(any(target_os = "android", target_os = "linux")))]
+#[cfg(not(target_os = "android"))]
 pub use simulator::Arrows;
 
 /// As the kernel numbers them on the goggles (TG_KEY_*_CODE in tinkerglass's contract)
@@ -12,7 +12,7 @@ pub const UP: u16 = 108;
 pub const DOWN: u16 = 103;
 pub const RIGHT: u16 = 105;
 
-#[cfg(any(target_os = "android", target_os = "linux"))]
+#[cfg(target_os = "android")]
 mod device {
     use std::fs::{File, OpenOptions};
     use std::io;
@@ -124,7 +124,7 @@ mod device {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "linux")))]
+#[cfg(not(target_os = "android"))]
 mod simulator {
     use std::path::PathBuf;
     use std::thread::sleep;

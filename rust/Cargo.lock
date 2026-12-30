@@ -76,6 +76,7 @@ version = "0.1.0"
 dependencies = [
  "hmac",
  "home-disk",
+ "home-ear",
  "home-pages",
  "home-radio",
  "home-ui",
@@ -88,6 +89,10 @@ version = "0.1.0"
 dependencies = [
  "home-radio",
 ]
+
+[[package]]
+name = "home-ear"
+version = "0.1.0"
 
 [[package]]
 name = "home-flock"
@@ -105,6 +110,21 @@ dependencies = [
  "libc",
  "sha2",
  "tg-sys",
+]
+
+[[package]]
+name = "home-player"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "home-player-edge"
+version = "0.1.0"
+dependencies = [
+ "home-player",
+ "libc",
 ]
 
 [[package]]

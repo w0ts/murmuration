@@ -64,6 +64,10 @@ pub enum ToCore {
         pressed: bool,
     },
     Close,
+    /// It needs no process until somebody presses. `pressed`: of how many presses it has heard.
+    Rest {
+        pressed: u32,
+    },
 }
 
 pub fn write<T: Serialize>(to: &mut UnixStream, message: &T) -> io::Result<()> {

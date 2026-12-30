@@ -287,6 +287,40 @@ fn the_password_once_more() {
     assert!(typed(&h, May::Sure, Place::System, 0, seen, &"a".repeat(64)).is_err());
 }
 
+/// The link opens the video without a password: only the web server gives it out, to who has logged in
+#[test]
+fn the_link_of_sharing() {
+    let mut h = home();
+    let view = choice("view", "With password", &["Off", "With password", "Open"]);
+    let link = format!("http://attic.local/live/{SECRET}.mp4");
+    h.services.list.push(Service { follows: true, power_on: None, ..of_core("share", vec![view], &[("link", "VLC, OBS", &link), ("new", "New link", "")]) });
+    let seen = show(&h, Place::Service, 4, "");
+    assert!(!seen.contains(SECRET) && seen.contains("\"from\":\"/live/link\"") && seen.contains("\"press\":\"Create\""), "{seen}");
+    assert!(!show(&h, Place::Service, 0, "").contains("\"from\""));
+    for label in ["view", "New link"] {
+        assert_eq!(ask(&h, May::Change, Place::Service, 4, label, Key::Ok), Err("Password required"));
+        assert!(ask(&h, May::Sure, Place::Service, 4, label, Key::Ok).is_ok(), "{label}");
+    }
+    assert_eq!(ask(&h, May::Sure, Place::Service, 4, "VLC, OBS", Key::Ok), Err(NOT_HERE));
+}
+
+#[test]
+fn both_links_of_sharing() {
+    let mut h = home();
+    let link = |n: u32| format!("http://attic.local/live/{SECRET}{n}.mp4");
+    let rows = [("link", "Link", &*link(1)), ("new", "New link", ""), ("link-feed", "Link: feed", &*link(2)), ("new-feed", "New link: feed", "")];
+    h.services.list.push(Service { follows: true, power_on: None, ..of_core("share", vec![], &rows) });
+    let seen = show(&h, Place::Service, 4, "");
+    assert!(!seen.contains(SECRET), "{seen}");
+    for (_, from) in LINKS {
+        assert!(seen.contains(&format!("\"from\":\"{from}\"")), "{seen}");
+    }
+    for label in ["New link", "New link: feed"] {
+        assert_eq!(ask(&h, May::Change, Place::Service, 4, label, Key::Ok), Err("Password required"));
+        assert!(ask(&h, May::Sure, Place::Service, 4, label, Key::Ok).is_ok(), "{label}");
+    }
+}
+
 #[test]
 fn what_a_browser_gets() {
     let h = home();

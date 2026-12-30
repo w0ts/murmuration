@@ -13,7 +13,7 @@ pub const ASK: &str = "/settings/ask";
 /// A condition that nothing meets.
 const NEVER: &[u8] = b"?";
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Request {
     /// Answer without a body.
     pub head: bool,

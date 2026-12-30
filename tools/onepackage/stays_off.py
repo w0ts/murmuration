@@ -10,15 +10,15 @@ import json
 import sys
 import zipfile
 
-OFF = {"dji_settings": False, "dji_camera": False, "dji_link": False, "see_through": False, "radio_call": False}
+OFF = {"dji_settings": False, "dji_camera": False, "dji_link": False, "see_through": False, "radio_call": False, "find_drones": False}
 SCANNERS = {
     "Analog's TG_SCAN_DIRECT": ("analog/bin/analog_view", b"scan: a radio chip may not be back"),
     "Analog's TG_SCAN_BESIDE": ("analog/bin/analog_view", b"scan beside the picture"),
 }
 HOME = "files/mods/home/bin/home"
 BEFORE_THE_TILE = {b"nothing over DJI's picture before its tile": True, b"ours over DJI's picture from power-on": False}
-# start_fast, start_settle, start_keys, start_held: home.conf; receiver_guard: a file of that name in config; early_start: Analog's settings.conf; snr_bars, scan_beside, engine_scan: HDZero's dev.conf; quick_change: a file of that name in run/radio
-BENCH = ("start_fast", "start_settle", "start_keys", "start_held", "receiver_guard", "early_start", "snr_bars", "scan_beside", "engine_scan", "quick_change")
+# start_fast, start_settle, start_keys, start_held: home.conf; receiver_guard: a file of that name in config; early_start, scan_beside, scan_direct: Analog's analog.conf (the last two start analog_view_side, which has the scanners in it); snr_bars, scan_beside, engine_scan: HDZero's dev.conf; quick_change: a file of that name in run/radio
+BENCH = ("start_fast", "start_settle", "start_keys", "start_held", "receiver_guard", "early_start", "snr_bars", "scan_beside", "scan_direct", "engine_scan", "quick_change")
 
 with zipfile.ZipFile(sys.argv[1]) as z:
     home = json.loads(z.read("files/mods/home/release.json"))["mod"]["manifest"]

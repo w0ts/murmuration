@@ -149,6 +149,23 @@ fn tops<'t>(h: &Home) -> Vec<&'t Top> {
         .collect()
 }
 
+/// Those of the list, and behind them those that are only heard
+fn drones(h: &Home) -> usize {
+    h.fleet.crafts.len() + h.found.tiles.len()
+}
+
+fn drone<'h>(h: &'h Home<'_>, i: usize) -> Option<&'h Craft> {
+    h.fleet.crafts.get(i).or_else(|| h.found.tiles.get(i.checked_sub(h.fleet.crafts.len())?))
+}
+
+/// Tiles of drones that are only heard have come or gone, from `was` to `now`, behind `own` others: what was in focus still is. The
+/// place of one that has gone is the plus
+pub fn stays(f: Focus, own: usize, was: &[Craft], now: &[Craft]) -> Focus {
+    let Some(i) = f.at.checked_sub(own).filter(|_| f.line == Line::Craft) else { return f };
+    let there = was.get(i).and_then(|c| now.iter().position(|n| n.is_same(c)));
+    Focus { at: own + there.unwrap_or(now.len()), ..f }
+}
+
 fn clips_shown(h: &Home) -> usize {
     h.card.clips.len().min(CLIPS_SHOWN)
 }
@@ -173,10 +190,10 @@ impl Cells {
         Self {
             tops: tops(h).len(),
             clips: clips_shown(h),
-            crafts: h.fleet.crafts.len(),
+            crafts: drones(h),
             receivers: h.receivers().len() + usize::from(dji_page::is_on(h)),
             step: if h.receivers().len() + usize::from(dji_page::is_on(h)) > CRAFT_SHOWN { 353 } else { 441 },
-            craft_step: if h.fleet.crafts.len() < CRAFT_SHOWN { 441 } else { 416 },
+            craft_step: if drones(h) < CRAFT_SHOWN { 441 } else { 416 },
             first: f.first,
             replay: f.line == Line::Clip && f.at == 0,
         }
@@ -273,12 +290,14 @@ fn draw_top(c: &mut impl Canvas, h: &Home, f: Focus, cells: &Cells) {
     }
 }
 
-/// One aircraft: the drawing, with its name
-pub fn draw_craft(c: &mut impl Canvas, h: &Home, craft: &Craft, b: Area, focus: bool) {
+/// One aircraft: the drawing, with its name. `heard`: there is a signal on its channel
+pub fn draw_craft(c: &mut impl Canvas, h: &Home, craft: &Craft, heard: bool, b: Area, focus: bool) {
     let is_on = h.is_on(craft);
     let (sub, color) = match () {
         _ if h.runs(craft) => ("Running".into(), GOOD),
         _ if is_on => (format!("On, {}", craft.sub()), GOOD),
+        _ if heard && craft.name.is_empty() => (format!("Signal, {}", craft.channel), GOOD),
+        _ if heard => (format!("Signal, {}", craft.sub()), GOOD),
         _ => (craft.sub(), DIM),
     };
     kit::tile(c, b, 24, focus);
@@ -286,7 +305,7 @@ pub fn draw_craft(c: &mut impl Canvas, h: &Home, craft: &Craft, b: Area, focus: 
     if is_on && !focus {
         c.outline(b.x, b.y, b.w, b.h, Edge { radius: 24, width: 4 }, GOOD);
     }
-    kit::text(c, Font::Strong, b.x + 29, b.y + 182, b.w - 58, &craft.name, TEXT);
+    kit::text(c, Font::Strong, b.x + 29, b.y + 182, b.w - 58, craft.said(), TEXT);
     kit::text(c, Font::Small, b.x + 29, b.y + 229, b.w - 58, &sub, color);
 }
 
@@ -322,12 +341,14 @@ fn draw_crafts(c: &mut impl Canvas, h: &Home, f: Focus, cells: &Cells) {
     c.text(Font::Small, LEFT, 150, "My drones", HEADING);
     let from = c.text_width(Font::Small, "My drones") + 32;
     kit::text(c, Font::Small, LEFT + from, 150, WIDE - from, &who_is_on(h), GOOD);
-    let n = h.fleet.crafts.len();
+    let n = drones(h);
     for i in f.first..n.min(f.first + CRAFT_SHOWN) {
         let focus = f.line == Line::Craft && f.at == i;
         let b = lifted(c, f, focus, cells.place(Line::Craft, i));
-        if let Some(craft) = h.fleet.crafts.get(f.under(Line::Craft, i)) {
-            draw_craft(c, h, craft, b, focus);
+        let at = f.under(Line::Craft, i);
+        if let Some(craft) = drone(h, at) {
+            let heard = at >= h.fleet.crafts.len() || h.found.own.contains(&at);
+            draw_craft(c, h, craft, heard, b, focus);
         }
     }
     draw_plus(c, cells.place(Line::Craft, n), f.line == Line::Craft && f.at == n, n == 0);
@@ -544,6 +565,7 @@ pub fn draw(c: &mut impl Canvas, h: &Home, f: Focus, notice: &str, fills: i32) {
         _ if !notice.is_empty() => (notice.into(), TEXT),
         _ if on.is_some() => (format!("Press: start {}. Hold: edit or move. Back: return.", on.unwrap_or_default()), DIM),
         _ if h.search.looking => ("Searching for fpvOS drone".into(), DIM),
+        _ if h.found.listening => ("Searching for drones".into(), DIM),
         _ if at_once.is_some() => {
             let on = &h.fleet.receivers[at_once.unwrap_or_default() as usize];
             (format!("Press: start on {on}. Hold: channels, edit or move. Back: return."), DIM)
@@ -582,9 +604,9 @@ pub fn open(h: &Home, f: Focus) -> Wish {
             Some(t) if !t.service.is_empty() => Wish::Service(t.service),
             _ => Wish::Settings,
         },
-        Line::Craft => match h.fleet.crafts.get(i) {
+        Line::Craft => match drone(h, i) {
             Some(craft) => Wish::Start(craft.clone()),
-            None if i == h.fleet.crafts.len() => Wish::Go(Place::New, 0),
+            None if i == drones(h) => Wish::Go(Place::New, 0),
             None => Wish::Redraw, // it went in this moment
         },
         Line::Receiver if is_legacy(h, i) => Wish::DjiLegacy,
@@ -608,7 +630,7 @@ pub enum Tile {
 
 pub fn tile(h: &Home, f: Focus) -> Option<Tile> {
     match f.line {
-        Line::Craft => h.fleet.crafts.get(f.at).cloned().map(Tile::Craft),
+        Line::Craft => drone(h, f.at).cloned().map(Tile::Craft),
         Line::Receiver if is_legacy(h, f.at) => Some(Tile::Legacy),
         Line::Receiver => h.receivers().get(f.at).copied().map(Tile::Receiver),
         _ => None,
@@ -667,7 +689,7 @@ fn move_key(h: &Home, f: &mut Focus, Lift { from, of }: Lift, key: Key) -> Optio
 
 impl Focus {
     fn follow(&mut self, h: &Home) {
-        self.show(self.at.min(h.fleet.crafts.len().saturating_sub(1)));
+        self.show(self.at.min(drones(h).saturating_sub(1)));
     }
 
     /// The nth drone is on the screen
@@ -690,7 +712,7 @@ impl Focus {
         self.lifted = self.lifted.filter(|l| l.of == movable(h, self.line));
         self.at = self.at.min(Cells::new(h, self).count(self.line) - 1);
         // no empty places at the right while there are drones left of the first one
-        self.first = self.first.min(h.fleet.crafts.len().saturating_sub(CRAFT_SHOWN));
+        self.first = self.first.min(drones(h).saturating_sub(CRAFT_SHOWN));
         self.follow(h);
         self
     }
@@ -700,7 +722,7 @@ impl Focus {
 pub fn tells(h: &Home, f: Focus) -> (String, usize) {
     let label = match f.line {
         Line::Top => tops(h).get(f.at).map_or("", |t| t.name),
-        Line::Craft => h.fleet.crafts.get(f.at).map_or(ADD, |c| &c.name),
+        Line::Craft => drone(h, f.at).map_or(ADD, |c| c.said()),
         Line::Receiver => h.receivers().get(f.at).map_or(LEGACY, |s| s.about().name),
         Line::Clip if f.at == 0 => "Last 15 s",
         Line::Clip if f.at > clips_shown(h) => "All recordings",
@@ -825,6 +847,29 @@ mod tests {
         assert_eq!((was.fits(&with(5)).at, was.fits(&with(5)).first), (5, 1));
         assert_eq!(Focus { line: Line::Receiver, at: 1, ..was }.fits(&with(3)), Focus { line: Line::Receiver, at: 1, ..Focus::default() });
         assert_eq!(open(&with(2), Focus { at: 3, ..Focus::default() }), Wish::Redraw);
+    }
+
+    #[test]
+    fn drones_that_are_only_heard() {
+        let heard = |source, channel: &str| Craft { source, channel: channel.into(), ..Craft::default() };
+        let (r5, r1) = (heard(Source::Analog, "R5"), heard(Source::Hdzero, "R1"));
+        let mut h = with(2);
+        h.found.tiles = vec![r5.clone(), r1.clone()];
+        let on = |at| Focus { at, ..Focus::default() };
+        assert_eq!((tells(&h, on(2)), tells(&h, on(4))), (("Analog".into(), 5), (ADD.into(), 5)));
+        assert_eq!((open(&h, on(3)), open(&h, on(4))), (Wish::Start(r1.clone()), Wish::Go(Place::New, 0)));
+        // they are not in the list: nothing to edit, and not to be moved, nor another one among them
+        assert_eq!((held(&h, on(2)), held(&h, on(1))), (None, Some(Wish::Enter(Place::Tile, 1))));
+        assert_eq!((movable(&h, Line::Craft), on(9).fits(&h).at), (2, 4));
+        draw(&mut Nothing, &h, on(2), "", 0);
+        // what is in focus stays the same one when they come and go
+        let stay = |at, was: &[Craft], now: &[Craft]| stays(on(at), 2, was, now).at;
+        let both = [r5.clone(), r1.clone()];
+        assert_eq!((stay(1, &[], &both), stay(2, &[], &both)), (1, 4), "a drone of the list; the plus");
+        assert_eq!((stay(3, &both, &[r1.clone()]), stay(2, &both, &[r1])), (2, 3), "it moved up; it has gone");
+        assert_eq!((stay(4, &both, &[]), stay(3, &both, &[])), (2, 2));
+        let top = Focus { line: Line::Top, at: 5, ..Focus::default() };
+        assert_eq!(stays(top, 2, &both, &[]), top);
     }
 
     fn cells_nearest(h: &Home, f: Focus, x: i32) -> usize {

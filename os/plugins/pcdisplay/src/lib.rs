@@ -1,6 +1,7 @@
 //! The goggles as a computer's screen, over USB. This is the owner of PC Display's program: it starts it when a PC asks
 //! or the user wants the waiting picture, and ends it when an aircraft needs the screen. The program itself talks to the PC.
-//! How a PC's request comes here: `os/plugins/PCDISPLAY.md`.
+//! How a PC's request comes here: `os/plugins/PCDISPLAY.md`. While nothing is shown and nothing is in the way it has no process
+//! ([`Core::rest`]); each start looks at all that may be in the way anew.
 
 mod request;
 mod turn;
@@ -27,6 +28,8 @@ pub const READY: &str = "Ready";
 pub const STARTING: &str = "Starting";
 const TICK: Duration = Duration::from_millis(200);
 const LOOKS_EVERY: Duration = Duration::from_secs(1);
+/// Without anything to do before it rests: the next request often comes at once.
+const RESTS_AFTER: Duration = Duration::from_secs(3);
 
 /// Where things are. Only the tests have others than [`Goggles`].
 pub struct Places {
@@ -61,6 +64,8 @@ pub struct PcDisplay<P = Goggles> {
     why: Option<String>,
     /// What the user sees already.
     said: Option<Said>,
+    /// Since when there is nothing to do.
+    idle: Option<Instant>,
     place: PhantomData<P>,
 }
 
@@ -85,6 +90,7 @@ impl<P: Place> Plugin for PcDisplay<P> {
             looks: Instant::now() + LOOKS_EVERY,
             why: None,
             said: None,
+            idle: None,
             place: PhantomData,
         };
         this.show(core);
@@ -92,14 +98,12 @@ impl<P: Place> Plugin for PcDisplay<P> {
     }
 
     fn tick(&mut self, core: &mut Core) {
-        if let Some(why) = self.turn.step(NAME) {
-            core.log(&why);
-            self.why = Some(why);
-        }
+        self.go_on(core);
         if Instant::now() >= self.looks {
             self.look(core);
         }
         self.show(core);
+        self.rest(core);
     }
 
     fn pressed(&mut self, core: &mut Core, row: &str) {
@@ -113,6 +117,10 @@ impl<P: Place> Plugin for PcDisplay<P> {
             if self.blocked.why.is_none() {
                 self.why = None;
                 self.turn.want(request);
+                self.show(core);
+                self.go_on(core);
+                // who asked for it goes by "Starting": when its program cannot be started, too, the next tick says why
+                return;
             }
         }
         self.show(core);
@@ -125,6 +133,25 @@ impl<P: Place> Plugin for PcDisplay<P> {
 }
 
 impl<P: Place> PcDisplay<P> {
+    fn go_on(&mut self, core: &mut Core) {
+        if let Some(why) = self.turn.step(NAME) {
+            core.log(&why);
+            self.why = Some(why);
+        }
+    }
+
+    /// What is in the way goes without a press, and the user's answer would be forgotten.
+    fn rest(&mut self, core: &mut Core) {
+        let busy = self.turn.has_screen() || self.blocked.why.is_some() || self.guard.has_answer();
+        self.idle = (!busy).then(|| self.idle.unwrap_or_else(Instant::now));
+        if self
+            .idle
+            .is_some_and(|since| since.elapsed() >= RESTS_AFTER)
+        {
+            core.rest();
+        }
+    }
+
     /// Ends the picture when there may be none.
     fn look(&mut self, core: &mut Core) {
         self.looks = Instant::now() + LOOKS_EVERY;

@@ -12,7 +12,8 @@ use crate::http::{self, Parsed, Range, Request};
 use crate::may::May;
 use crate::page::{
     self, ABOUT, FILES, FILM_PROGRAM, HOME_PROGRAM, ICONS_PROGRAM, LETTERS, LOGS, MAC_APP, PLAY,
-    PLAY_PROGRAM, PRIVATE_PROGRAM, PROGRAM, RECORDINGS, SCREEN, SETTINGS, SMALL, VIDEO_PROGRAM,
+    PLAY_PROGRAM, PRIVATE_PROGRAM, PROGRAM, RECORDINGS, SCREEN, SETTINGS, SMALL, VIDEO,
+    VIDEO_PROGRAM,
 };
 use crate::{date, path};
 
@@ -66,15 +67,17 @@ pub struct Site<'a> {
     pub token: &'a str,
     /// Whether the page "Screen" gets the buttons.
     pub remote: bool,
+    /// There is a choice between the whole view and the feed.
+    pub feed: bool,
 }
 
 impl Answer {
-    /// `look`: whether the card may be read now.
-    pub fn new(request: &Request, site: &Site, look: &mut dyn FnMut() -> May) -> Self {
+    /// `card`: whether it may be read now.
+    pub fn new(request: &Request, site: &Site, card: &May) -> Self {
         let head = request.head;
         let page = |page| whole(head, "200 OK", POLICY, HTML, page);
         if request.path == SCREEN.as_bytes() {
-            return page(page::screen(site.name, site.token, site.remote));
+            return page(page::screen(site.name, site.token, site.remote, site.feed));
         }
         if let Some(path) = [RECORDINGS, SETTINGS, LOGS]
             .into_iter()
@@ -122,7 +125,7 @@ impl Answer {
             None => (site.folder.to_owned(), file),
         };
         match path::open_folder(&folder) {
-            Some(folder) => download(request, file, plays, &folder, site, look),
+            Some(folder) => download(request, file, plays, &folder, site, card),
             None => not_found(head),
         }
     }
@@ -212,7 +215,7 @@ fn login(head: bool, status: &str, more: &str, why: &str, to: &str) -> Answer {
 pub fn visitor(request: &Request) -> Option<Answer> {
     let head = request.head;
     if request.path == RECORDINGS.as_bytes() {
-        return Some(whole(head, "200 OK", POLICY, HTML, page::video()));
+        return Some(whole(head, "200 OK", POLICY, HTML, page::video(false)));
     }
     // browsers ask for it by themselves, and are not to open their login for it
     if request.path == b"/favicon.ico" {
@@ -220,6 +223,62 @@ pub fn visitor(request: &Request) -> Option<Answer> {
     }
     let program = || include_bytes!("video.js").into();
     (request.path == VIDEO_PROGRAM.as_bytes()).then(|| whole(head, "200 OK", "", SCRIPT, program()))
+}
+
+/// The same while the whole view is open to everybody.
+pub fn open_visitor(request: &Request) -> Option<Answer> {
+    let (head, path) = (request.head, &request.path[..]);
+    if path == RECORDINGS.as_bytes() {
+        return Some(whole(head, "200 OK", POLICY, HTML, page::video(true)));
+    }
+    if path == VIDEO.as_bytes() {
+        return Some(busy(head, "No video"));
+    }
+    if path == FILM_PROGRAM.as_bytes() {
+        return Some(whole(
+            head,
+            "200 OK",
+            "",
+            SCRIPT,
+            include_bytes!("film.js").into(),
+        ));
+    }
+    visitor(request)
+}
+
+/// For Settings. `None`: there is none, or not for this one.
+pub fn link(head: bool, link: Option<String>) -> Answer {
+    match link {
+        Some(link) => text(head, "200 OK", "", &link),
+        None => not_found(head),
+    }
+}
+
+pub fn wrong_link(head: bool) -> Answer {
+    text(
+        head,
+        "403 Forbidden",
+        "",
+        "Wrong or old link. See goggles: Settings, Network, Sharing\n",
+    )
+}
+
+pub fn wait(head: bool, seconds: u64) -> Answer {
+    let more = format!("Retry-After: {seconds}\r\n");
+    text(
+        head,
+        "429 Too Many Requests",
+        &more,
+        &format!("Too many attempts. Wait {seconds} s\n"),
+    )
+}
+
+/// What comes before the video as a file, which goes on until one of both ends it.
+pub fn file_head() -> Answer {
+    Answer {
+        bytes: header("200 OK", "", "video/mp4", None),
+        ..live_head()
+    }
 }
 
 /// To who has just logged in: the whole page.
@@ -325,7 +384,7 @@ fn download(
     plays: bool,
     folder: &OwnedFd,
     site: &Site,
-    look: &mut dyn FnMut() -> May,
+    card: &May,
 ) -> Answer {
     let Some(name) = path::decode(sent) else {
         return not_found(r.head);
@@ -338,8 +397,8 @@ fn download(
     let Some(kind) = kind else {
         return not_found(r.head);
     };
-    if let May::Not(why) = look() {
-        return busy(r.head, &format!("{}\n", page::paused(&why)));
+    if let May::Not(why) = card {
+        return busy(r.head, &format!("{}\n", page::paused(why)));
     }
     let Some((file, stat)) =
         path::open_file(folder, &name).and_then(|f| f.metadata().ok().map(|m| (f, m)))

@@ -72,6 +72,7 @@ figcaption { margin-top: var(--sp-1); font-size: 13px; color: var(--dim); }
     <ul>
       <li><b>Goggles 3 only</b> (<code>zv902</code>), firmware <code>01.00.1600</code>. No other goggles and no other firmware.</li>
       <li><b>For the bench, propellers off, at your own risk.</b> It takes the radio from DJI's software, and fpvOS transmits on 5.8 GHz. There is no warranty.</li>
+      <li><b>Do not transmit with fpvOS yet.</b> Its heat protection read old temperature values in all versions up to load-eighteen. This is fixed in load-nineteen, but not yet proven on the goggles. Until that is done, do not transmit with fpvOS, with any version.</li>
       <li><b>Mended on 2026-12-29:</b> with the front camera behind Home, the goggles could crash and restart (seen twice, each time after more than an hour).</li>
       <li><b>No package to download.</b> There is only the source; its README says how to build it.</li>
     </ul>
@@ -79,7 +80,8 @@ figcaption { margin-top: var(--sp-1); font-size: 13px; color: var(--dim); }
     <ul>
       <li>HDZero is not in the published source.</li>
       <li>No Walksnail, Ascent or OpenIPC.</li>
-      <li>Home does not find Analog drones by itself. It looks for paired fpvOS drones and uses DJI's own link.</li>
+      <li>Video sharing is locked while a receiver runs, until it has been tested on the goggles.</li>
+      <li>Home does not find Analog drones by itself: the search for all drones and Analog's scanner are off, not tested on the goggles yet. The search's radio part is not in the published source. It looks for paired fpvOS drones and uses DJI's own link.</li>
       <li>Betaflight setup has never been tried with a real flight controller, only with Betaflight's simulator.</li>
       <li>Our panels over DJI's picture have not been tried with a DJI drone.</li>
       <li>No sound in recordings, and no AirPlay from an iPhone.</li>

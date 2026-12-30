@@ -21,8 +21,18 @@ before(() => {
     "-O1", "-Wall", "-Wextra", "-std=gnu11", "-I", join(DIR, "../../../device/sdk"),
     "-o", join(BIN, p), join(DIR, "screen_test.c"), "-ldl", "-lm", "-lpthread",
   ], { stdio: "inherit" });
+  execFileSync("cc", [
+    "-include", contractOf(BIN, "zv902"), "-D_GNU_SOURCE",
+    "-O1", "-Wall", "-Wextra", "-std=gnu11", "-I", join(DIR, "../../../device/sdk"),
+    "-o", join(BIN, "places"), join(DIR, "screen_places_test.c"), "-ldl", "-lm", "-lpthread",
+  ], { stdio: "inherit" });
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
+
+test("it notes where its pictures are, and takes that back before the plane goes", () => {
+  const r = spawnSync(join(BIN, "places"), { encoding: "utf8" });
+  assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
+});
 
 for (const p of PLATFORMS) test(`${p}: a picture begins with DJI's timing, whatever was left`, () => {
   const r = spawnSync(join(BIN, p), { encoding: "utf8" });

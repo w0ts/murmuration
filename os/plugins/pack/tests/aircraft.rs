@@ -34,7 +34,7 @@ fn knows(name: &str, band: &str) -> Bench {
 }
 /// What Home says of DJI's link.
 fn aircraft(b: &Bench, linked: i32, armed: i32, lost: i32) {
-    let text = format!("boot=abc\npid=5\nlinked={linked}\narmed={armed}\nlost={lost}\n");
+    let text = format!("boot=abc\npid=5\nlinked={linked}\narmed={armed}\nlost={lost}\nat=100000\n");
     fs::write(b.dir.join("new"), text).unwrap();
     fs::rename(b.dir.join("new"), b.dir.join("run/radio/dji")).unwrap();
 }
@@ -272,9 +272,18 @@ fn the_last_words_of_djis_program_count() {
         // Home has spoken, and does not know whether one is connected
         "pid=5\nlinked=-1\narmed=-1\nlost=0\n",
     ];
-    for (n, said) in all.iter().enumerate() {
+    // it has spoken, but the word is of no use: empty, cut off, or its program hangs since long
+    let useless = [
+        "",
+        "boot=ab",
+        "boot=abc\npid=5\nlinked=0\narmed=0\nlost=0\nat=50000\n",
+    ];
+    let all = all
+        .iter()
+        .map(|said| format!("boot=abc\n{said}at=100000\n"));
+    for (n, said) in all.chain(useless.map(String::from)).enumerate() {
         let mut b = knows(&format!("a-last-{n}"), "5 GHz");
-        fs::write(b.dir.join("run/radio/dji"), format!("boot=abc\n{said}")).unwrap();
+        fs::write(b.dir.join("run/radio/dji"), &said).unwrap();
         b.on("network");
         b.until("told", |b| note(b) == WAITS);
         some_time(&mut b, 600);
@@ -286,11 +295,10 @@ fn the_last_words_of_djis_program_count() {
 #[test]
 fn not_known_is_as_before() {
     let all = [
-        "",
         "boot=old\npid=5\nlinked=1\narmed=1\nlost=0\n",
         "boot=old\npid=5\nlinked=0\narmed=-1\nlost=1\n",
-        "boot=abc\npid=6\nlinked=0\narmed=0\nlost=0\n",
-        "boot=abc\npid=5\nlinked=0\narmed=-1\nlost=0\n",
+        "boot=abc\npid=6\nlinked=0\narmed=0\nlost=0\nat=100000\n",
+        "boot=abc\npid=5\nlinked=0\narmed=-1\nlost=0\nat=100000\n",
     ];
     for (n, said) in all.iter().enumerate() {
         let mut b = knows(&format!("a-unknown-{n}"), "5 GHz");

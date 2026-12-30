@@ -17,8 +17,8 @@ const HOME_SPEAKS_WITHIN: f64 = 60.0;
 /// is up: without Home there would never be 5 GHz.
 pub fn is_near(home: &Path, proc: &Path) -> bool {
     let boot = this_start(proc);
-    // DJI's screen may start again while it flies: its last words count, too
-    let dji = Dji::said(home, &boot).map_or_else(
+    // DJI's screen may start again while it flies: its last words count, too. Old ones only when they warn, else nobody knows
+    let dji = Dji::said(home, proc, &boot).map_or_else(
         || is_starting(proc),
         |d| d.linked != Some(0) || d.armed == Some(1) || d.may_be_flying(),
     );
@@ -66,10 +66,26 @@ mod tests {
         ] {
             fs::write(
                 home.join("run/radio/dji"),
-                format!("boot=abc\npid=5\n{said}\n"),
+                format!("boot=abc\npid=5\n{said}\nat=7000\n"),
             )
             .unwrap();
             assert_eq!(is_near(&home, &proc), near, "{said}");
+        }
+        // Home hangs or was killed. In the first minute or long after: what it said last does not clear the way for 5 GHz
+        let free = "boot=abc\npid=5\nlinked=0\narmed=0\nlost=0\nat=7000\n";
+        fs::write(home.join("run/radio/dji"), free).unwrap();
+        for (uptime, near) in [
+            ("14.30 1.0\n", false),
+            ("17.01 1.0\n", true),
+            ("3600.00 1.0\n", true),
+        ] {
+            fs::write(proc.join("uptime"), uptime).unwrap();
+            assert_eq!(is_near(&home, &proc), near, "{uptime}");
+        }
+        fs::write(proc.join("uptime"), "7.31 20.02\n").unwrap();
+        for cut in 0..free.len() {
+            fs::write(home.join("run/radio/dji"), &free[..cut]).unwrap();
+            assert!(is_near(&home, &proc), "cut after {cut}");
         }
         fs::remove_dir_all(root).unwrap();
     }

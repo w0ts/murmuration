@@ -33,7 +33,7 @@ drive() {
 is() { grep -qx "$3" "$dir/$1/root/$2" || { echo "$1: $2 has no line $3:"; cat "$dir/$1/root/$2"; return 1; }; }
 isnt() { ! grep -qx "$3" "$dir/$1/root/$2" 2>/dev/null || { echo "$1: $2 has the line $3"; return 1; }; }
 conf() { is "$1" "data/tinkerglass/config/$2.conf" "$3"; }
-analog='craft=analog|R5|robin 65'; hdzero='craft=open_ofdm|R1|robin'; fpvos='craft=fpvos|CH 15|finch'
+analog='craft=analog|R5|Swift 75'; hdzero='craft=open_ofdm|R1|robin'; fpvos='craft=fpvos|CH 15|Martin'
 
 records() { craft=$analog; drive records OK,WAIT,PUSH_UP,OK,WAIT; is records run/radio/record on=1; is records run/radio/record source=analog; is records run/radio/recording on=1; }
 stops_rec() { craft=$analog; drive stops_rec OK,WAIT,PUSH_UP,OK,WAIT,OK,WAIT; is stops_rec run/radio/recording on=0; is stops_rec run/radio/record seq=2; }
@@ -43,7 +43,7 @@ auto() {        # "Auto-record", the tile beside Record: it begins at once, for 
 closes() { craft=$analog; drive closes OK,WAIT,PUSH_UP,BACK,PUSH_UP,OK,WAIT; is closes run/radio/recording on=1; is closes run/radio/want source=analog; }      # Back: the picture, not Home
 tunes_bar() {      # no other channel with one press while there is a picture
     craft=$analog; drive once_only OK,WAIT,PUSH_RIGHT,DOWN,OK,WAIT; is once_only run/radio/want channel=R5
-    drive tunes_bar OK,WAIT,PUSH_RIGHT,DOWN,OK,OK,WAIT; is tunes_bar run/radio/want channel=R6; is tunes_bar run/radio/want up=1; is tunes_bar data/home/aircraft 'craft=analog|R5|robin 65'
+    drive tunes_bar OK,WAIT,PUSH_RIGHT,DOWN,OK,OK,WAIT; is tunes_bar run/radio/want channel=R6; is tunes_bar run/radio/want up=1; is tunes_bar data/home/aircraft 'craft=analog|R5|Swift 75'
 }
 band() { craft=$analog; drive band OK,WAIT,PUSH_RIGHT,LEFT,OK,OK,WAIT; is band run/radio/want channel=F5; is band run/radio/want source=analog; is band run/radio/want up=1; }
 armed_no() {
@@ -52,7 +52,7 @@ armed_no() {
 }
 # The scan starts by itself in the open panel: only without a picture, and when Home knows that there was none lately. Back brings the receiver again
 scans_bar() {
-    export HOME_JUST_ON=1; craft='craft=analog|R1|robin 65'
+    export HOME_JUST_ON=1; craft='craft=analog|R1|Swift 75'
     drive scans_bar OK,WAIT,PUSH_RIGHT,WAIT,KEEP; is scans_bar run/radio/want.kept channel=scan; is scans_bar run/radio/want.kept source=analog; [ -s "$dir/scans_bar/root/run/radio/levels" ]
     drive scan_back OK,WAIT,PUSH_RIGHT,WAIT,KEEP,BACK,WAIT; is scan_back run/radio/want.kept channel=scan; is scan_back run/radio/want channel=R1; is scan_back run/radio/want up=1
     craft=$analog; drive scan_not OK,WAIT,PUSH_RIGHT,WAIT; is scan_not run/radio/want channel=R5; is scan_not run/radio/want up=1       # R5 has a picture

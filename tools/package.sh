@@ -11,7 +11,7 @@ cd "$here/forks/tinkerglass"
 node --input-type=module -e 'import { gen } from "./host/cli/src/gen.ts"; for (const g of gen(process.cwd(), false)) if (g.changed) console.log("updated " + g.path)'
 sh "$here/tools/home.sh" goggles
 mkdir -p "$here/mods/home/out"
-cp "$here/out/home/goggles/home" "$here/mods/home/out/home"
+cp "$here/out/home/goggles/home" "$here/out/home/goggles/home_player" "$here/mods/home/out/"
 rm -rf out/whole
 node bin/tg.js dev pack-all --jobs "$JOBS"
 python3 "$here/tools/onepackage/stays_off.py" out/whole/*.zip

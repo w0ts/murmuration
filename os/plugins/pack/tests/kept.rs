@@ -50,6 +50,7 @@ fn the_simulator_says_the_same() {
         "network",
         "airdrop",
         "screencast",
+        "share",
         "smbshare",
         "airplay",
         "airplaytv",

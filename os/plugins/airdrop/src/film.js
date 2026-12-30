@@ -66,8 +66,10 @@ const SOURCE = self.MediaSource ?? self.ManagedMediaSource;
 class Film {
   static canPlay(kind = "avc1.640034") { return Boolean(SOURCE?.isTypeSupported(`video/mp4; codecs="${kind}"`)); }
 
-  constructor(video) {
+  /** `size`: of its pictures. */
+  constructor(video, size) {
     this.video = video;
+    this.size = size;
     this.waiting = [];
     /** Which page is seen from when on, in ms. */
     this.pages = [];
@@ -92,7 +94,7 @@ class Film {
       if (!sps || !pps) return true;
       this.kind = "avc1." + [...sps.subarray(1, 4)].map((b) => b.toString(16).padStart(2, "0")).join("");
       if (!Film.canPlay(this.kind)) return false;
-      this.first = beginning(sps, pps, 1920, 1080);
+      this.first = beginning(sps, pps, ...this.size);
       this.waiting.push(this.first);
     }
     if (!this.first) return true;

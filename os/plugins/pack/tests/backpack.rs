@@ -46,7 +46,7 @@ impl Radio {
             fs::write(dir.join("proc/5/stat"), "").unwrap();
             let radio = dir.join("data/tinkerglass/run/radio");
             fs::create_dir_all(&radio).unwrap();
-            let nothing = "boot=abc\npid=5\nlinked=0\narmed=0\nlost=0\n";
+            let nothing = "boot=abc\npid=5\nlinked=0\narmed=0\nlost=0\nat=100000\n";
             fs::write(radio.join("dji"), nothing).unwrap();
         });
         b.core.set("backpack", "bind_phrase", "made up").unwrap();

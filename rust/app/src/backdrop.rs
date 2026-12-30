@@ -7,7 +7,7 @@ use std::time::Instant;
 use home_pages::backdrop::{self, Backdrop, RATE};
 use home_pages::flock::{Flock, Habits};
 use home_pages::home::Place;
-use home_pages::readings;
+use home_pages::readings::{self, Heat};
 use home_pages::rhythm::Rhythm;
 use home_pages::scan::number;
 use home_pages::sky::{Bounds, Painter, HEIGHT, WIDTH};
@@ -239,7 +239,8 @@ impl App {
     fn is_too_hot(&mut self) -> bool {
         if self.now >= self.sky.heat_at {
             self.sky.heat_at = self.now + HEAT_MS;
-            if readings::is_hot() {
+            // also when nobody knows: it is only for the eyes
+            if readings::heat() != Heat::Fine {
                 self.sky.hot_until = self.now + COOL_MS;
             }
         }

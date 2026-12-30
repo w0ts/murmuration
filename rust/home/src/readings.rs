@@ -172,21 +172,35 @@ fn degrees(tenths: i64) -> i64 {
 
 /// The processor's sensors, in 1/1000 degree, the coldest first; empty: nobody knows.
 /// DJI starts the monitor; a stopped one keeps its last values, so they are not shown
-fn heat() -> Vec<i64> {
+fn sensors() -> Vec<i64> {
     let on = read_number(&format!("{PATH_SOC_MONITOR}/start")).is_some_and(|on| on != 0);
-    let mut heat: Vec<i64> = (0..8).take_while(|_| on).map_while(|n| read_number(&format!("{PATH_SOC_MONITOR}/temp{n}"))).collect();
+    let one = |n| read_number(&format!("{PATH_SOC_MONITOR}/temp{n}")).filter(|t| (1..150_000).contains(t));
+    let mut heat: Vec<i64> = (0..8).take_while(|_| on).filter_map(one).collect();
     heat.sort_unstable();
     heat
 }
 
-/// Nothing that can wait should make it hotter. As HDZero's program has it (GUARD_HOT)
-pub fn is_hot() -> bool {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Heat {
+    #[default]
+    Fine,
+    Hot,
+    /// No sensor can be read. Not to be taken for cool
+    Unknown,
+}
+
+/// Unless it is fine, nothing that can wait should make it hotter. As HDZero's program has it (GUARD_HOT)
+pub fn heat() -> Heat {
     const HOT: i64 = 80_000;
-    heat().last().is_some_and(|t| *t >= HOT)
+    match sensors().last() {
+        None => Heat::Unknown,
+        Some(HOT..) => Heat::Hot,
+        Some(_) => Heat::Fine,
+    }
 }
 
 fn processor_heat() -> Option<Reading> {
-    let heat = heat();
+    let heat = sensors();
     let (n, whole) = (heat.len(), |t: i64| (t + 500) / 1000);
     let (first, last) = (*heat.first()?, *heat.last()?);
     let middle = if n % 2 == 1 { heat[n / 2] } else { (heat[n / 2 - 1] + heat[n / 2]) / 2 };

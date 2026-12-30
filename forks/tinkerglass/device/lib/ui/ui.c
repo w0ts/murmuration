@@ -39,6 +39,7 @@
 
 #include "tgc.h"
 #include "ui_internal.h"
+#include "tg_popvideo.h"
 
 static volatile sig_atomic_t g_stop;
 static void on_stop(int sig) { (void)sig; g_stop = 1; }
@@ -55,7 +56,7 @@ int tg_ui_present_lines(tg_ui *ui, const uint64_t lines[TG_UI_LINES]) {
     enum { ACROSS = TG_UI_W / 16, ALL = ACROSS * TG_UI_H };
     const tg_popup_hdr *h = ui->popup_map;
     /* only then a line of the canvas is one of the card, and nothing else was drawn */
-    const int exact = !ui->ndamage && ui->popup && h->w == TG_UI_W && h->h == TG_UI_H;
+    const int exact = !ui->ndamage && ui->popup && h && h->w == TG_UI_W && h->h == TG_UI_H;
     int first = ALL, last = -1;
     for (int i = 0; i < TG_UI_LINES; i++) {
         if (!lines[i]) continue;
@@ -391,13 +392,13 @@ static int lock_file(const char *path) {
 
 /* ---- core.display's socket ------------------------------------------------ */
 
-/* One datagram to core.display's worker: a button sound, or 'f' (popup frame). 1 sent, else 0 with errno. */
-static int display_send(tg_ui *ui, unsigned char what) {
-    struct sockaddr_un a = { .sun_family = AF_UNIX };
+/* ui->sound_fd, and where to send to. -1: errno */
+static int display_socket(tg_ui *ui, struct sockaddr_un *a) {
     char path[TGC_PATH_MAX];
+    *a = (struct sockaddr_un){ .sun_family = AF_UNIX };
     tgc_join(path, sizeof path, TG_PATH_RUN, TG_FILE_UI_SOUND_SOCKET);
-    if (strlen(path) >= sizeof a.sun_path) { errno = ENAMETOOLONG; return 0; }
-    strcpy(a.sun_path, path);
+    if (strlen(path) >= sizeof a->sun_path) { errno = ENAMETOOLONG; return -1; }
+    strcpy(a->sun_path, path);
     if (ui->sound_fd < 0) {
         ui->sound_fd = socket(AF_UNIX, SOCK_DGRAM, 0);
         if (ui->sound_fd >= 0 &&
@@ -413,10 +414,31 @@ static int display_send(tg_ui *ui, unsigned char what) {
             errno = e;
         }
     }
-    return ui->sound_fd >= 0 && sendto(ui->sound_fd, &what, 1, 0, (struct sockaddr *)&a, sizeof a) == 1;
+    return ui->sound_fd < 0 ? -1 : 0;
+}
+
+/* One datagram to core.display's worker: a button sound, or 'f' (popup frame). 1 sent, else 0 with errno. */
+static int display_send(tg_ui *ui, unsigned char what) {
+    struct sockaddr_un a;
+    if (display_socket(ui, &a) < 0) return 0;
+    return sendto(ui->sound_fd, &what, 1, 0, (struct sockaddr *)&a, sizeof a) == 1;
 }
 
 /* ---- popup mode: frames for core.display ---------------------------------- */
+
+/* video memory for `size` bytes that others can be given, zeroed, and its descriptor. mem NULL: none, or it is switched off */
+static ui_canvas video_take(tg_ui *ui, size_t size, int *fd);
+static int video_give(ui_canvas *mem);
+
+static int g_popup_video = -1;
+int tg_ui_popup_video(void) { return g_popup_video; }
+
+/* core.display's answer: it showed the first frame */
+static int popup_shown(void) {
+    char p[TGC_PATH_MAX];
+    tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_POPUP ".shown");
+    return access(p, F_OK) == 0;
+}
 
 #ifndef __linux__   /* the mods' host tests on macOS */
 #define fallocate(fd, mode, off, len) ftruncate(fd, (off) + (len))
@@ -425,20 +447,27 @@ static int display_send(tg_ui *ui, unsigned char what) {
 /* The frame file: in RAM behind a link at the path core.display reads, since on /data a write can
  * wait for the flash (330 ms seen). Room is reserved, as a full tmpfs is a SIGBUS at the first write
  * otherwise; without room it is on /data. The lock tells core.display that the file is in use: it
- * empties the one a crashed app left. -1: neither. */
-static int popup_file(const char *p, off_t len) {
+ * empties the one a crashed app left. -1: neither. `life`, for frames in video memory: only the first page and those from there on
+ * get room, the pixels' place stays empty. */
+static int popup_room(int fd, off_t len, off_t life) {
+    const off_t page = sysconf(_SC_PAGESIZE), from = life / page * page;
+    if (!life) return fallocate(fd, 0, 0, len);
+    return ftruncate(fd, len) || fallocate(fd, 0, 0, page) || fallocate(fd, 0, from, len - from) ? -1 : 0;
+}
+
+static int popup_file(const char *p, off_t len, off_t life) {
     char ram[TGC_PATH_MAX];
     tgc_join(ram, sizeof ram, TG_PATH_RAM_TMP, TG_FILE_POPUP_FRAME);
     unlink(p);
     unlink(ram);
     int fd = open(ram, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
     if (fd >= 0) {
-        if (flock(fd, LOCK_SH) == 0 && fallocate(fd, 0, 0, len) == 0 && symlink(ram, p) == 0) return fd;
+        if (flock(fd, LOCK_SH) == 0 && popup_room(fd, len, life) == 0 && symlink(ram, p) == 0) return fd;
         close(fd);
         unlink(ram);
     }
     fd = open(p, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-    if (fd >= 0 && fallocate(fd, 0, 0, len) == 0) return fd;
+    if (fd >= 0 && popup_room(fd, len, life) == 0) return fd;
     ui_log(NULL, 'W', "popup: no room for its picture: %s", strerror(errno));
     if (fd >= 0) { close(fd); unlink(p); }
     return -1;
@@ -510,9 +539,114 @@ static void first_counts(tg_ui *ui) {
     life_beat(ui->life);
 }
 
-static int popup_open(tg_ui *ui) {
-    char p[TGC_PATH_MAX], l[TGC_PATH_MAX];
+/* The file, mapped, or NULL */
+static void *popup_file_map(tg_ui *ui, off_t life) {
+    char p[TGC_PATH_MAX];
     tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_POPUP);
+    ui->popup_fd = popup_file(p, (off_t)ui->popup_len, life);
+    if (ui->popup_fd < 0) return NULL;
+    void *m = mmap(NULL, ui->popup_len, PROT_READ | PROT_WRITE, MAP_SHARED, ui->popup_fd, 0);
+    return m == MAP_FAILED ? NULL : m;
+}
+
+/* What belongs to the frames and to the sign of life, whichever memory they lie in. The memory of one that is still shown is
+ * core.display's until it has unmapped it */
+static void popup_unmap(tg_ui *ui) {
+    void *file = ui->popup_file ? ui->popup_file : ui->popup_map;
+    if (file) munmap(file, ui->popup_len);
+    if (ui->popup_mem.mem && video_give(&ui->popup_mem) < 0) ui_log(ui, 'E', "popup: its video memory could not be given back: it is ours until the end");
+    ui->popup_map = NULL;
+    ui->popup_file = NULL;
+    ui->popup_mem_fd = g_popup_video = -1;
+    if (ui->popup_fd < 0) return;
+    char p[TGC_PATH_MAX];
+    unlink(tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_POPUP));
+    unlink(tgc_join(p, sizeof p, TG_PATH_RAM_TMP, TG_FILE_POPUP_FRAME));
+    close(ui->popup_fd);
+    ui->popup_fd = -1;
+}
+
+static tg_popup_hdr popup_head(const tg_ui *ui, uint32_t magic) {
+    return (tg_popup_hdr){ .magic = magic, .x = ui->pop_x, .y = ui->pop_y, .w = ui->pop_w, .h = ui->pop_h };
+}
+
+static int popup_in_file(tg_ui *ui) {
+    ui->popup_map = popup_file_map(ui, 0);
+    if (!ui->popup_map) return -1;
+    *ui->popup_map = popup_head(ui, TG_POPUP_MAGIC);
+    return 0;
+}
+
+static int popup_hand_over(tg_ui *ui) {
+    struct sockaddr_un a;
+    struct stat st;
+    return fstat(ui->popup_fd, &st) == 0 && display_socket(ui, &a) == 0 && tg_popvideo_send(ui->sound_fd, &a, ui->popup_mem_fd, &st) ? 0 : -1;
+}
+
+static int g_popup_no_video;        /* it was tried in vain: not again in this program, each try holds a page up */
+
+/* A whole page only: a small card costs little. -1: as if nobody had tried, and it is to be a file */
+static int popup_in_video(tg_ui *ui) {
+    if (g_popup_no_video || ui->pop_w != TG_UI_W || ui->pop_h != TG_UI_H) return -1;
+    const size_t life = tg_popup_life_at(ui->pop_w, ui->pop_h);
+    ui->popup_mem = video_take(ui, life, &ui->popup_mem_fd);
+    if (!ui->popup_mem.mem) return -1;
+    ui->popup_file = popup_file_map(ui, (off_t)life);
+    if (ui->popup_file) {
+        ui->popup_map = (tg_popup_hdr *)(void *)ui->popup_mem.px;
+        *ui->popup_map = popup_head(ui, TG_POPUP_MAGIC);
+        *(tg_popup_hdr *)ui->popup_file = popup_head(ui, TG_POPUP_MAGIC_VIDEO);
+        ui->looked_ms = tgc_mono_ms();
+        ui->unseen_ms = 0;
+        ui->was_seen = 0;
+        g_popup_video = ui->popup_mem_fd;
+        if (popup_hand_over(ui) == 0) { ui_log(ui, 'I', "popup: its picture is in video memory"); return 0; }
+    }
+    ui_log(ui, 'W', "popup: its picture cannot be handed over: %s", strerror(errno));
+    g_popup_no_video = 1;
+    popup_unmap(ui);
+    return -1;
+}
+
+/* The sign of life is in the file in both cases */
+static void popup_live(tg_ui *ui, uint32_t how) {
+    void *file = ui->popup_file ? ui->popup_file : ui->popup_map;
+    ui->life = (tg_life *)(void *)((char *)file + tg_popup_life_at(ui->pop_w, ui->pop_h));
+    life_begin(ui->life);
+    ui->life->how = how;
+    ui->life->spare = ui->wish;      /* before the first picture: core.display goes by it */
+    aside_begin(ui);
+}
+
+/* Nobody shows what is in the video memory: into a file, as ever. Without room for one there is no popup any more, and the app hears
+ * that it is to end */
+static void popup_to_file(tg_ui *ui) {
+    const uint32_t how = ui->life->how;
+    ui_log(ui, 'W', "popup: core.display does not show it from video memory: a file from now on");
+    if (!ui->was_seen) g_popup_no_video = 1;
+    aside_end(ui);
+    ui->life = NULL;
+    __atomic_store_n(&ui->popup_map->magic, 0, __ATOMIC_RELEASE);       /* for a program that has it from us */
+    popup_unmap(ui);
+    if (popup_in_file(ui) < 0) { popup_unmap(ui); return; }
+    popup_live(ui, how);
+}
+
+/* Frames in video memory: whether core.display shows them, from the first one on. After a restart of the UI it needs them again, and
+ * it takes a popup off by itself, too: one that was seen has more time. 1: they are in a file now, and there is no frame in it yet */
+static int popup_look(tg_ui *ui) {
+    const int64_t now = tgc_mono_ms();
+    if (!ui->popup_mem.mem || !ui->popup_map->seq || now - ui->looked_ms < TG_POPVIDEO_LOOK_MS) return 0;
+    ui->looked_ms = now;
+    if (popup_shown()) { ui->unseen_ms = 0; ui->was_seen = 1; return 0; }
+    if (!ui->unseen_ms) ui->unseen_ms = now;
+    if (now - ui->unseen_ms < (ui->was_seen ? TG_POPVIDEO_AGAIN_MS : TG_POPVIDEO_ANSWER_MS)) { (void)popup_hand_over(ui); return 0; }
+    popup_to_file(ui);
+    return ui->popup_map != NULL;
+}
+
+static int popup_open(tg_ui *ui) {
+    char l[TGC_PATH_MAX];
     tgc_join(l, sizeof l, TG_PATH_RUN, TG_FILE_POPUP_LOCK);
     ui->popup_lock = lock_file(l);
     if (ui->popup_lock < 0) {
@@ -528,18 +662,10 @@ static int popup_open(tg_ui *ui) {
     char ack[TGC_PATH_MAX];
     tgc_join(ack, sizeof ack, TG_PATH_RUN, TG_FILE_POPUP ".shown");
     unlink(ack);
-    ui->popup_fd = popup_file(p, (off_t)ui->popup_len);
-    if (ui->popup_fd < 0) return -1;
-    void *m = mmap(NULL, ui->popup_len, PROT_READ | PROT_WRITE, MAP_SHARED, ui->popup_fd, 0);
-    if (m == MAP_FAILED) return -1;
-    ui->popup_map = m;
-    *ui->popup_map = (tg_popup_hdr){ .magic = TG_POPUP_MAGIC, .x = ui->pop_x, .y = ui->pop_y, .w = ui->pop_w, .h = ui->pop_h };
-    ui->life = (tg_life *)(void *)((char *)m + tg_popup_life_at(ui->pop_w, ui->pop_h));
-    life_begin(ui->life);
-    ui->life->spare = ui->wish;      /* before the first picture: core.display goes by it */
+    if (popup_in_video(ui) < 0 && popup_in_file(ui) < 0) return -1;
     ui->waited_ms = ui->counted_ms = tgc_mono_ms();
     ui->popup = 1;
-    aside_begin(ui);
+    popup_live(ui, 0);
     (void)display_send(ui, 'f');   /* core.display prepares the slide while the app draws */
     return 0;
 }
@@ -547,21 +673,12 @@ static int popup_open(tg_ui *ui) {
 static void popup_close(tg_ui *ui) {
     aside_end(ui);
     ui->life = NULL;
-    if (ui->popup_map) munmap(ui->popup_map, ui->popup_len);
-    ui->popup_map = NULL;
-    if (ui->popup_fd >= 0) {
-        char p[TGC_PATH_MAX];
-        tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_POPUP);
-        unlink(p);
-        tgc_join(p, sizeof p, TG_PATH_RAM_TMP, TG_FILE_POPUP_FRAME);
-        unlink(p);
-        close(ui->popup_fd);
-    }
+    popup_unmap(ui);
     if (ui->popup_lock >= 0) {
         close(ui->popup_lock);
         (void)display_send(ui, 'f');   /* the card goes now */
     }
-    ui->popup_fd = ui->popup_lock = -1;
+    ui->popup_lock = -1;
     ui->popup = 0;
 }
 
@@ -569,7 +686,9 @@ static void popup_close(tg_ui *ui) {
  * area so core.display copies and redraws only that (tg_popup.h) */
 static int popup_present(tg_ui *ui) {
     if (tgc_mono_ms() - ui->waited_ms < UI_DRAWS_MS) first_counts(ui);   /* one that only draws takes no button */
+    (void)popup_look(ui);
     tg_popup_hdr *h = ui->popup_map;
+    if (!h) return -1;               /* popup_to_file found no room */
     tg_popup_rect a[UI_DAMAGE] = { { 0, 0, h->w, h->h } };
     int n = 1;
     if (h->seq && !ui->direct)
@@ -578,16 +697,17 @@ static int popup_present(tg_ui *ui) {
     ui->ndamage = 0;
     /* a frame that was drawn whole is compared whole */
     if (!tg_popup_write_lines(h, ui->px + (size_t)h->y * TG_UI_W + h->x, TG_UI_W, 0, a, n, h->seq && !ui->direct ? ui->lines : NULL)) return 0;
+    if (ui->popup_file) __atomic_store_n(&((tg_popup_hdr *)ui->popup_file)->seq, h->seq, __ATOMIC_RELEASE);   /* there is a picture */
     (void)display_send(ui, 'f');   /* not taken: core.display looks every 20 ms anyway */
     if (!ui->pushed++) ui_log(ui, 'I', "first popup frame");
     return 0;
 }
 
-/* core.display's answer: it showed the first frame */
-__attribute__((unused)) static int popup_shown(void) {
-    char p[TGC_PATH_MAX];
-    tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_POPUP ".shown");
-    return access(p, F_OK) == 0;
+
+/* While it waits for a button. 1: there is no popup any more, see popup_to_file */
+static int popup_gone(tg_ui *ui) {
+    if (popup_look(ui)) (void)popup_present(ui);
+    return ui->popup && !ui->popup_map;
 }
 
 enum { UI_KEY_BACK_HELD = TG_UI_CLICK + 1 };
@@ -651,6 +771,7 @@ static struct {
     int (*mem_map)(void *mem, void **va);
     int (*mem_sync)(void *mem, uint32_t to_device);     /* these two only for a canvas in video memory: NULL when there are none */
     int (*mem_free)(void *mem);
+    int (*mem_get_fd)(void *mem, int *fd);              /* only for a popup in video memory */
     int (*display_open)(void *dev, void **disp, uint8_t vop);
     int (*aquire_plane)(void *disp, uint8_t mode, int8_t *plane);
     int (*release_plane)(void *disp, int8_t plane);
@@ -688,6 +809,7 @@ static int hal_load(void) {
     L(mem_map, "duss_hal_mem_map");
     *(void **)&H.mem_sync = dlsym(h, "duss_hal_mem_sync");
     *(void **)&H.mem_free = dlsym(h, "duss_hal_mem_free");
+    *(void **)&H.mem_get_fd = dlsym(h, "duss_hal_mem_get_fd");
     L(display_open, "duss_hal_display_open");
     L(aquire_plane, "duss_hal_display_aquire_plane");
     L(release_plane, "duss_hal_display_release_plane");
@@ -856,6 +978,27 @@ static void canvas_close(tg_ui *ui) {
 }
 
 void tg_ui_canvas_video(int on) { g_canvas_video = on; }
+
+static int video_give(ui_canvas *mem) {
+    const ui_canvas_hal hal = { H.mem_alloc, H.mem_map, H.mem_sync, H.mem_free };
+    return ui_canvas_give(&hal, mem);
+}
+
+static ui_canvas video_take(tg_ui *ui, size_t size, int *fd) {
+    ui_canvas none = { NULL, NULL };
+    char p[TGC_PATH_MAX];
+    if (!g_canvas_video || access(tgc_join(p, sizeof p, TG_PATH_CONFIG, TG_POPVIDEO_SWITCH), F_OK) != 0) return none;
+    if (hal_load() < 0 || !H.mem_sync || !H.mem_free || !H.mem_get_fd || !ion_open()) return none;
+    const ui_canvas_hal hal = { H.mem_alloc, H.mem_map, H.mem_sync, H.mem_free };
+    ui_canvas c = ui_canvas_take(&hal, g_ion, UI_CANVAS_HEAP, size);
+    ion_fds_private();
+    /* its size is what core.display asks for, too */
+    if (c.mem && H.mem_get_fd(c.mem, fd) == 0 && *fd >= 0 && fcntl(*fd, F_SETFD, FD_CLOEXEC) == 0 && lseek(*fd, 0, SEEK_END) >= (off_t)size) return c;
+    ui_log(ui, 'W', "popup: not in video memory: %s", c.mem ? "it cannot be shared" : "too little is free");
+    (void)ui_canvas_give(&hal, &c);
+    *fd = -1;
+    return none;
+}
 
 /* ---- device: GUI-hide lease (core.display) ----------------------------- */
 
@@ -1079,6 +1222,7 @@ static int key_next(tg_ui *ui, int timeout_ms) {
     while (!g_stop) {
         int64_t now = ui->waited_ms = tgc_mono_ms();
         first_counts(ui);
+        if (popup_gone(ui)) return TG_UI_EXIT;
         if (now - ui->served_ms >= 50) {         /* not at the pointer's rate */
             answer_screencap(ui);
             ui_state_poll(ui);
@@ -1146,6 +1290,29 @@ static void screen_close(tg_ui *ui) { (void)ui; }
 static void canvas_open(tg_ui *ui) { ui->mem = ui_canvas_take(NULL, NULL, "", (size_t)TG_UI_W * TG_UI_H * 4); ui->px = ui->mem.px; }
 static void canvas_close(tg_ui *ui) { (void)ui_canvas_give(NULL, &ui->mem); ui->px = NULL; }
 void tg_ui_canvas_video(int on) { (void)on; }
+
+/* For tests: a file without a name in place of video memory. $TG_UI_VIDEO: how many bytes it has at most */
+static int video_give(ui_canvas *mem) {
+    const int fd = (int)(intptr_t)mem->mem - 1;
+    struct stat st;
+    const int r = fstat(fd, &st) == 0 && munmap(mem->px, (size_t)st.st_size) == 0 ? close(fd) : -1;
+    *mem = (ui_canvas){ NULL, NULL };
+    return r;
+}
+static ui_canvas video_take(tg_ui *ui, size_t size, int *fd) {
+    (void)ui;
+    const char *most = getenv("TG_UI_VIDEO");
+#ifdef __linux__
+    if (most && size <= strtoull(most, NULL, 10) && (*fd = (int)syscall(SYS_memfd_create, "video", 1u)) >= 0) {
+        void *m = ftruncate(*fd, (off_t)size) == 0 ? mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, *fd, 0) : MAP_FAILED;
+        if (m != MAP_FAILED) return (ui_canvas){ m, (void *)(intptr_t)(*fd + 1) };
+        close(*fd);
+    }
+#endif
+    (void)most; (void)size;
+    *fd = -1;
+    return (ui_canvas){ NULL, NULL };
+}
 static int lease_take(tg_ui *ui) { ui->lease_fd = -1; return 0; }
 static void lease_give(tg_ui *ui) { (void)ui; }
 static int keys_open(tg_ui *ui) { (void)ui; return 0; }
@@ -1188,6 +1355,7 @@ int tg_ui_present(tg_ui *ui) {
 /* TIMEOUT in $TG_UI_KEYS is a wait that ran out: TG_UI_NONE when the app waits with a timeout,
  * skipped when it waits forever (such a wait never runs out). */
 static int key_next(tg_ui *ui, int timeout_ms) {
+    if (popup_gone(ui)) return TG_UI_EXIT;
     static char *keys, *pos;
     answer_screencap(ui);
     if (!keys) { const char *k = getenv("TG_UI_KEYS"); keys = strdup(k ? k : ""); pos = keys; }
@@ -1306,7 +1474,11 @@ static tg_ui *open_common(const char *app, int popup, int x, int y, int w, int h
 #else
             int ok = 0;
             /* its answer is a file, and creating one has taken over 1 s with the storage busy (after an install) */
-            for (int i = 0; i < 1500 && !(ok = popup_shown()); i++) { life_beat(ui->life); usleep(2000); }
+            for (int i = 0; i < 1500 && !(ok = popup_shown()); i++) {
+                life_beat(ui->life);
+                if (popup_look(ui)) (void)popup_present(ui);
+                usleep(2000);
+            }
 #endif
             if (ok && keys_open(ui) == 0) {
                 ui_log(ui, 'I', "popup in front");

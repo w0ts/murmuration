@@ -105,7 +105,7 @@ impl Video {
 fn air(s: &System) -> Air {
     let (home, proc) = (s.home(), s.proc());
     let boot = this_start(&proc);
-    let dji = Dji::said(home, &boot);
+    let dji = Dji::said(home, &proc, &boot);
     let receives = || {
         let all = Receivers::installed(&s.root);
         all.any_armed(home, &boot) || all.radio(home, &boot) != Radio::Free

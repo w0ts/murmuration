@@ -18,7 +18,7 @@ use crate::logs::{Level, Line};
 use crate::movie::State;
 use crate::remote::Said;
 use crate::rows::{Page, Row};
-use crate::services::{Service, BROWSER, FOLDER, NETWORK};
+use crate::services::{Service, BROWSER, FOLDER, NETWORK, SHARE};
 use crate::settings::has_drone;
 use crate::{board, log_page, previews, receiver_pages, recordings, sections};
 
@@ -31,8 +31,8 @@ const CLOSED: [Place; 10] =
 const LOGS: &str = "/logs";
 /// Said of a row that does something, but not from a browser
 const NOT_HERE: &str = "On goggles only";
-/// With one of them off or changed the page may be gone
-const HOLDS: [&str; 3] = [NETWORK, BROWSER, "firewall"];
+/// With one of them off or changed the page may be gone, or others see the picture
+const HOLDS: [&str; 4] = [NETWORK, BROWSER, "firewall", SHARE];
 /// They work with a drone or its remote control: to be read only
 const DRONES: [&str; 2] = ["betaflight", "backpack"];
 /// Of Network's rows, those that are for pressing
@@ -40,6 +40,10 @@ const JOINS: &str = "use-";
 const MOVES: [(&str, &str); 2] = [("up", "Move"), ("down", "Move")];
 /// The hotspot's own password has a row there
 const HOTSPOT_PASSWORD: &str = "password";
+/// Of Sharing: the links that open the video, of the whole view and of the feed, and where the web server has them for who has logged in
+pub const LINKS: [(&str, &str); 2] = [("link", "/live/link"), ("link-feed", "/live/link-feed")];
+/// And the rows for others
+const NEW_LINKS: [&str; 2] = ["new", "new-feed"];
 const KEYS: [(&str, Key); 3] = [("left", Key::Left), ("right", Key::Right), ("ok", Key::Ok)];
 const CHANGED: &str = "Changed meanwhile. Try again";
 
@@ -183,9 +187,10 @@ fn is_allowed(h: &Home, place: Place, at: usize, wish: &Wish) -> bool {
         // on every other page it is about a drone: the one that was last opened on the goggles, and no link leads there
         Wish::Keep(_) => matches!(place, Place::Receivers | Place::Part | Place::Controls),
         Wish::Type { typed, .. } => !matches!(typed, Typed::Name | Typed::RadioName) && !of_drone,
-        Wish::Ask { what: "press", a, .. } => {
-            service(h, place, at).is_some_and(|s| s.id == NETWORK) && (a.starts_with(JOINS) || MOVES.iter().any(|(id, _)| id == a))
-        }
+        Wish::Ask { what: "press", a, .. } => service(h, place, at).is_some_and(|s| match &*s.id {
+            NETWORK => a.starts_with(JOINS) || MOVES.iter().any(|(id, _)| id == a),
+            id => id == SHARE && NEW_LINKS.contains(&&**a),
+        }),
         Wish::Ask { .. } => !of_drone,
         _ => false,
     }
@@ -225,6 +230,7 @@ enum Does {
 
 fn button(wishes: &[Wish]) -> &'static str {
     match wishes {
+        [Wish::Ask { what: "press", a, .. }] if NEW_LINKS.contains(&&**a) => "Create",
         [Wish::Ask { what: "press", a, .. }] => MOVES.iter().find(|(id, _)| id == a).map_or("Join", |(_, word)| word),
         _ => "Select",
     }
@@ -279,8 +285,9 @@ fn is_secret(h: &Home, place: Place, at: usize, key: &str) -> bool {
 /// has to know them. Status has lines of the logs
 fn page<'a>(h: &'a Home, place: Place, at: usize) -> Page<'a> {
     let mut page = crate::list::page(h, &nav(place, at));
-    if let Some(s) = service(h, place, at).filter(|s| s.id == NETWORK) {
-        let secret = |value: &str| s.rows.iter().any(|r| r.id == HOTSPOT_PASSWORD && !r.value.is_empty() && r.value == value);
+    let is_secret = |id: &str, row: &str| (id == NETWORK && row == HOTSPOT_PASSWORD) || (id == SHARE && LINKS.iter().any(|(link, _)| *link == row));
+    if let Some(s) = service(h, place, at) {
+        let secret = |value: &str| s.rows.iter().any(|r| is_secret(&s.id, &r.id) && !r.value.is_empty() && r.value == value);
         page.rows.iter_mut().filter(|r| secret(&r.value)).for_each(|r| r.value = "Set".into());
     }
     if place == Place::System {
@@ -408,6 +415,15 @@ fn put_board(out: &mut String, h: &Home) {
     out.push(',');
 }
 
+/// Where a browser gets the link that this row only calls "Set"
+fn link_from(h: &Home, place: Place, at: usize, row: &Row) -> Option<&'static str> {
+    service(h, place, at).filter(|s| s.id == SHARE)?;
+    match &crate::list::press(h, &nav(place, at), row.id, Key::Ok)[..] {
+        [Wish::Ask { what: "press", a, .. }] => LINKS.iter().find(|(id, _)| id == a).map(|(_, from)| *from),
+        _ => None,
+    }
+}
+
 fn put_row(out: &mut String, h: &Home, place: Place, at: usize, row: &Row) {
     let (does, sure) = does(h, place, at, row);
     out.push('{');
@@ -419,6 +435,9 @@ fn put_row(out: &mut String, h: &Home, place: Place, at: usize, row: &Row) {
         }
     }
     pair(out, "value", &row.value);
+    if let Some(from) = link_from(h, place, at, row) {
+        pair(out, "from", from);
+    }
     put_look(out, row.color, row.part);
     if let Some(bars) = row.bars {
         let _ = write!(out, "\"bars\":{bars},");

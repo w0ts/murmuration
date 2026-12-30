@@ -20,6 +20,7 @@ static _Atomic int g_arms;      /* an O4 aircraft is armed while a load fails */
 static void file(const char *name, const char *text);
 static _Atomic int g_linked;    /* the hook answers, but the radio went its own way */
 static _Atomic int g_hooked, g_loads, g_stocks, g_load_fails, g_load_ms = 5;
+static _Atomic int g_stop_at_end;       /* the signal comes with a load that succeeds */
 static _Atomic int g_holds, g_held, g_hold_fails, g_hold_tries;      /* the radio held in reset: no hook answers until a load or the stock restart */
 static volatile int g_quit;
 static char g_dir[64];
@@ -31,6 +32,7 @@ int radio_load(const char *hook, const volatile int *stop) {
     g_loads++; g_hooked = 0; g_held = 0;
     for (int i = 0; i < g_load_ms; i++) { usleep(1000); if (*stop) return -1; }
     if (g_load_fails) { g_load_fails--; g_hooked = g_linked; if (g_arms) file("flying", ""); return -1; }
+    if (g_stop_at_end) g_quit = 1;
     return g_hooked = 1, 0;
 }
 /* DJI's 2.4 GHz module */
@@ -120,7 +122,8 @@ static int child(int argc, char **argv) {
         const char *early = getenv("EARLY");
         FILE *f = fopen(early, "a"); fprintf(f, "%d\n", (int)getpid()); fclose(f);
         if (!strcmp(how, "falls-early")) return 1;
-        if (!ready_wait(atoi(argv[10]), &c_term)) return 0;
+        const int go = ready_wait(atoi(argv[10]), &c_term);
+        if (!go) { f = fopen(early, "a"); fprintf(f, "not now\n"); fclose(f); return 0; }
         f = fopen(early, "a"); fprintf(f, "go %d\n", (int)getpid()); fclose(f);
         argc = 9;
     }
@@ -370,6 +373,28 @@ static void a_stop_while_it_waits(void) {
     const int64_t at = mono_ms();
     end();
     CHECK(mono_ms() - at < 1000 && no_such(early_pid()) && !has("early", "go") && modes(0) && g_stocks == 1);
+}
+/* Told to end just as the load succeeds: no picture, not even for a moment */
+static void a_stop_as_the_load_ends(void) {
+    early_on(1);
+    g_stop_at_end = 1;
+    start(R5, "good");
+    g_load_ms = 200;
+    pthread_join(T, NULL);
+    CHECK(g_loads == 1 && no_such(early_pid()) && !has("early", "go") && has("early", "not now") && modes(0) && g_stocks == 1);
+    g_stop_at_end = 0;
+}
+/* What is not wanted any more is told so and ends by itself: it may be in the middle of a call to DJI's display library */
+static void it_is_told_before_it_is_killed(void) {
+    early_on(1);
+    g_load_fails = 1;
+    start(R5, "good");
+    g_load_ms = 200;
+    CHECK(until("analog.status", "name=R5"));
+    CHECK(has("early", "not now"));
+    end();
+    g_load_fails = 0;
+    early_on(0);
 }
 static void one_that_dies_early_is_replaced(void) {
     early_on(1);
@@ -1029,7 +1054,7 @@ int main(int argc, char **argv) {
     a_stop_while_parked_hands_the_radio_back(); an_armed_aircraft_is_never_parked_under(); an_aircraft_armed_while_the_picture_ends_is_not_parked_under();
     a_park_released_with_the_list_open_says_paused(); a_radio_that_cannot_be_held_keeps_its_picture();
     a_park_lowers_ddr_and_puts_it_back(); a_killed_service_s_ddr_goes_back();
-    a_program_waits_for_the_radio(); a_failed_load_ends_it(); an_armed_aircraft_never_meets_it(); a_stop_while_it_waits(); one_that_dies_early_is_replaced();
+    a_program_waits_for_the_radio(); a_failed_load_ends_it(); an_armed_aircraft_never_meets_it(); a_stop_while_it_waits(); a_stop_as_the_load_ends(); it_is_told_before_it_is_killed(); one_that_dies_early_is_replaced();
     CHECK(log_starts > 0 && log_starts == log_stops);
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);

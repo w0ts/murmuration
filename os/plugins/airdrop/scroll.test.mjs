@@ -12,7 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const file = (name) => readFileSync(new URL(`src/${name}`, import.meta.url), "utf8");
 const button = (id) => `<button id="${id}" data-icon="down"></button>`;
-const page = `${file("head.html")}<div class="tabs">${button("keys")}${button("full")}</div>${button("arrow")}${button("turn")}<main><p class="note" id="why"></p>
+const page = `${file("head.html")}<div class="tabs">${button("feed")}${button("keys")}${button("full")}</div>${button("arrow")}${button("turn")}<main><p class="note" id="why"></p><p id="small" hidden></p>
 <canvas width="960" height="540"></canvas><video muted playsinline disableremoteplayback hidden></video>${file("pad.html").replace("@token@", "1")}
 ${["icons", "film", "screen"].map((name) => `<script src="/${name}.js"></script>`).join("")}</main></body></html>`;
 
@@ -37,12 +37,13 @@ const shows = (number) => goggles.watcher.write(record("N", String(number)));
 const server = http.createServer(async (req, res) => {
   if (req.url === "/screen") return res.setHeader("Content-Type", "text/html").end(page);
   if (req.url.endsWith(".js")) return res.setHeader("Content-Type", "text/javascript").end(file(req.url.slice(1)));
-  if (req.url === "/screen/film" || req.url === "/screen/live") {
+  if (["/screen/film", "/screen/feed", "/screen/live"].includes(req.url)) {
     goggles.watcher = res;
     goggles.asked.push(req.url);
     res.write(record("T", ""));
-    if (goggles.runs && req.url === "/screen/film") {
+    if (goggles.runs && req.url !== "/screen/live") {
       let ms = 0;
+      if (req.url === "/screen/feed") res.write(record("S", Buffer.from([64, 0, 64, 0, 1])));
       res.write(video(ms));
       const timer = setInterval(() => res.write(video(ms += 33)), 33);
       res.once("close", () => clearInterval(timer));
@@ -730,5 +731,31 @@ test("an older iPhone asks for the small pictures, a computer for the video as b
     await open();
     await sleep(700);
     assert.deepEqual([goggles.asked[0], await isFilm(), await run("made.length")], ["/screen/film", true, 0]);
+  });
+});
+
+test("the feed alone on a press, where a click means nothing, and the page says why there is no video", async () => {
+  await withBrowser("", async () => {
+    await hold();
+    await sleep(700);
+    const press = () => run(`document.getElementById("feed").click()`), last = () => goggles.asked.at(-1);
+    await press();
+    await sleep(700);
+    assert.deepEqual([last(), await isFilm(), await run(`document.getElementById("feed").ariaPressed`)], ["/screen/feed", true, "true"]);
+    goggles.words = [];
+    await drag(at(1500, 200));
+    assert.deepEqual(goggles.words.filter((w) => w.includes("@")), []);
+    await press();
+    await sleep(700);
+    assert.equal(last(), "/screen/film");
+    await drag(at(1500, 200));
+    assert.ok(goggles.words.some((w) => w.includes("@")), `${goggles.words}`);
+    const note = () => run(`document.getElementById("small").hidden || document.getElementById("small").textContent`);
+    goggles.watcher.write(record("W", "Not tested beside Analog yet"));
+    await sleep(200);
+    assert.equal(await note(), "Not tested beside Analog yet");
+    goggles.watcher.write(record("W", ""));
+    await sleep(200);
+    assert.equal(await note(), true);
   });
 });

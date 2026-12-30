@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn an_aircraft_gets_its_channel() {
-        let h = Home { fleet: parse("craft=fpvos|CH 23|crux\npaired=1|0|b2\n"), craft: Some(0), ..Home::default() };
+        let h = Home { fleet: parse("craft=fpvos|CH 23|Merlin\npaired=1|0|b2\n"), craft: Some(0), ..Home::default() };
         // it does not pair
         assert_eq!(go(&h, &[Key::Right; 9]), "CH 15");
         let wishes = key(&h, &mut Some(1), Key::Ok);

@@ -247,6 +247,19 @@ static void ends(int quick, int how) {
     g_end = WELL;
 }
 
+/* The hook of the second build brings its own image for the second core, never the other one (side_switch.h) */
+static void pairs(void) {
+    static const volatile int stop = 0;
+    hook_file("radio_hook_side.bin", 4096, 512);
+    stock(); g_quick = 1; D.room = 1u << 20;
+    CHECK(radio_load("./radio_hook_side.bin", &stop) == 0 && *mem(TG_CP_IDLE_AT) == TG_CP_IDLE_ORIG);
+    hook_file("cp_hook_side.bin", 2048, 512);
+    CHECK(rename("cp_hook.bin", "cp_away") == 0);
+    stock(); g_quick = 1;
+    CHECK(radio_load("./radio_hook_side.bin", &stop) == 0 && *mem(TG_CP_IDLE_AT) == TG_CP_IDLE_OURS);
+    CHECK(rename("cp_away", "cp_hook.bin") == 0);
+}
+
 int main(void) {
     int master, slave;
     pthread_t t;
@@ -264,6 +277,7 @@ int main(void) {
     loads(1, 1u << 20, quick, 65536);
     loads(1, 20000, quick, 16384);              /* the kernel has no room for the large pieces */
     loads(0, 1u << 20, OLD, 16384);             /* the way of before */
+    pairs();
     /* a quick load that fails: the next one is the way of before */
     stock();
     g_quick = 1; D.room = 1u << 20; D.refuse = "modem-sparrow-cp";

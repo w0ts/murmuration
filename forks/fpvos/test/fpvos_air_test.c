@@ -241,7 +241,7 @@ static void test_most(void) {
 
 static void test_text(void) {
     char t[64];
-    assert(!fpvos_air_text(FPVOS_AIR_SAY_NONE, 0, t, sizeof t) && !t[0] && !fpvos_air_text(9, 0, t, sizeof t));
+    assert(!fpvos_air_text(FPVOS_AIR_SAY_NONE, 0, t, sizeof t) && !t[0] && !fpvos_air_text(99, 0, t, sizeof t));
     assert(fpvos_air_text(FPVOS_AIR_SAY_LOW, 0, t, sizeof t) && !strcmp(t, "Air unit: low power until armed"));
     assert(fpvos_air_text(FPVOS_AIR_SAY_HOT, 96, t, sizeof t) && !strcmp(t, "Air unit hot (96 C): low power"));
     assert(fpvos_air_text(FPVOS_AIR_SAY_FULL, 200, t, sizeof t) && !strcmp(t, "Air unit: full power, 200 mW"));

@@ -54,7 +54,7 @@ impl OverDji {
 impl App {
     fn dji_link(&self) -> DjiLink {
         let text = notes::read(&self.places.root.join("run/radio/dji"), LINK).unwrap_or_default();
-        self.radio.as_ref().map(|r| DjiLink::parse(&text, r.boot())).unwrap_or_default()
+        self.radio.as_ref().map(|r| DjiLink::parse(&text, r.boot(), Some(tg::since_power_on()))).unwrap_or_default()
     }
 
     fn with_sees<T>(&self, then: impl FnOnce(&Sees) -> T) -> T {

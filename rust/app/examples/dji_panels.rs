@@ -72,7 +72,7 @@ fn main() -> Result<(), Error> {
         put("dji_link", LINK)
     };
     let craft = |source, name: &str, channel: &str| Craft { source, name: name.into(), channel: channel.into(), ..Craft::default() };
-    let crafts = [craft(Source::Dji, "Heron", ""), craft(Source::Analog, "robin 65", "R5"), craft(Source::Fpvos, "finch", "CH 15")];
+    let crafts = [craft(Source::Dji, "Heron", ""), craft(Source::Analog, "Swift 75", "R5"), craft(Source::Fpvos, "Martin", "CH 15")];
     let mut screen = Screen::unseen(c"dji-panels").ok_or("no canvas")?;
     let scenes: [(&str, Side, bool, &[Key]); 7] = [
         ("1-down", Side::Down, true, &[]),

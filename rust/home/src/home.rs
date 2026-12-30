@@ -1,5 +1,6 @@
 //! What the pages know of Home, and what they may want of it.
 
+use crate::all_drones::Found;
 use crate::cable_card;
 use crate::channels::Source;
 use crate::clearing;
@@ -272,6 +273,8 @@ pub struct Home<'a> {
     pub cable_card: cable_card::Shown,
     pub receiver: Receiver,
     pub search: Search,
+    /// Heard while nothing is connected
+    pub found: Found,
     pub scan: Scan,
     /// The aircraft that is edited
     pub craft: Option<usize>,

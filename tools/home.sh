@@ -1,5 +1,5 @@
 #!/bin/sh
-# Home: tools/home.sh mac | goggles      into out/home/<which>/home. JOBS: 4
+# Home and its player: tools/home.sh mac | goggles      into out/home/<which>/home and home_player. JOBS: 4
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -eu
 case ${1:-} in mac | goggles) ;; *) echo "tools/home.sh mac | goggles" >&2; exit 2 ;; esac
@@ -29,9 +29,9 @@ for f in "$tg/device/lib/ui/ui.c" "$tg/device/lib/ui/draw.c" "$tg/device/runtime
 done
 "$ar" rc "$out/libtgui.a" "$out"/o/*.o
 # shellcheck disable=SC2086
-(cd "$here/rust"; HOME_TOOLKIT="$out" TG_SRC="$tg" cargo build --release --locked $target -p home-app)
-cp "$made/home" "$out/home"
-$strip "$out/home"
+(cd "$here/rust"; HOME_TOOLKIT="$out" TG_SRC="$tg" cargo build --release --locked $target -p home-app -p home-player-edge --bins)
+cp "$made/home" "$made/home_player" "$out/"
+$strip "$out/home" "$out/home_player"
 rm -rf "$out/o"
-[ "$1" = mac ] || ! strings "$out/home" | grep -F "$HOME" || { echo "a folder of this computer is in it" >&2; exit 1; }
-ls -l "$out/home"
+[ "$1" = mac ] || ! strings "$out/home" "$out/home_player" | grep -F "$HOME" || { echo "a folder of this computer is in it" >&2; exit 1; }
+ls -l "$out/home" "$out/home_player"

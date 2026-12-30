@@ -22,6 +22,9 @@ typedef struct {
     int hold_lost;      /* lines with nothing of the picture left show the frame before's (field_calm) */
     int cp_offload;     /* four antennas: run MRC on Sparrow2 CP core (IQP_F_CP_OFFLOAD) */
     int early_start;    /* the picture's program gets ready while the radio loads (ready.h). Off until it was tried; not in mod.json */
+    /* The scanners of side.h, for the Goggles 3: off until they were tried, not in mod.json. They count when the service starts (side_switch.h) */
+    int scan_beside;    /* 1: chip 0 looks at the other channels while a picture runs and the channel panel is open */
+    int scan_direct;    /* the search tunes the chips itself: 1 both on one channel, 2 each on its own */
     /* the reception HUD (hud.c), g3_analog_hud.h's G3H_* values */
     int hud_side, hud_vpos, hud_size;
 } analog_settings_t;

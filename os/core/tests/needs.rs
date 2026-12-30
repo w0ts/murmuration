@@ -195,8 +195,12 @@ fn the_screen_is_only_looked_at_before_the_start() {
     b.put("vendor/tinkerglass/current/mods/home/mod.json", "");
     b.put("proc/sys/kernel/random/boot_id", "now\n");
     b.put("proc/5/stat", "");
+    b.put("proc/uptime", "100.00 1.00\n");
     let dji = "data/tinkerglass/run/radio/dji";
-    b.put(dji, "boot=now\npid=5\nlinked=1\narmed=0\nlost=0\n");
+    b.put(
+        dji,
+        "boot=now\npid=5\nlinked=1\narmed=0\nlost=0\nat=100000\n",
+    );
     b.core.switch("screen", true);
     b.waits("screen", "Not available");
     let detail = b.core.view().next().unwrap().status.detail.clone();
@@ -207,7 +211,10 @@ fn the_screen_is_only_looked_at_before_the_start() {
     b.put(lock.to_str().unwrap(), "7\nAirPlay\n");
     let lock = File::open(lock).unwrap();
     flock(&lock, FlockOperation::LockExclusive).unwrap();
-    b.put(dji, "boot=now\npid=5\nlinked=0\narmed=0\nlost=0\n");
+    b.put(
+        dji,
+        "boot=now\npid=5\nlinked=0\narmed=0\nlost=0\nat=100000\n",
+    );
     b.until("told who has it", |b| {
         let view = b.core.view().next().unwrap();
         view.status.detail.starts_with("Screen in use by AirPlay")
@@ -227,11 +234,18 @@ fn a_question_about_an_aircraft_is_the_services_own() {
     b.put("vendor/tinkerglass/current/mods/home/mod.json", "");
     b.put("proc/sys/kernel/random/boot_id", "now\n");
     b.put("proc/5/stat", "");
+    b.put("proc/uptime", "100.00 1.00\n");
     let dji = "data/tinkerglass/run/radio/dji";
-    b.put(dji, "boot=now\npid=5\nlinked=1\narmed=0\nlost=0\n");
+    b.put(
+        dji,
+        "boot=now\npid=5\nlinked=1\narmed=0\nlost=0\nat=100000\n",
+    );
     b.core.switch("screen", true);
     b.waits("screen", "Not available");
-    b.put(dji, "boot=now\npid=5\nlinked=0\narmed=-1\nlost=1\n");
+    b.put(
+        dji,
+        "boot=now\npid=5\nlinked=0\narmed=-1\nlost=1\nat=100000\n",
+    );
     b.has("screen");
     // that it runs is no permission: its own guard refuses the picture until the user has answered
     let own = tg_screen::Guard::new(&b.dir);

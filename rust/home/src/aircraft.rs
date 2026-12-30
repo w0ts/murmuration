@@ -184,22 +184,23 @@ mod tests {
 
     #[test]
     fn its_name_on_the_radio() {
-        let mut h = Home { fleet: parse("craft=analog|R5|robin 655 HD\ncraft=fpvos|CH 15|crux\nradio=63727578000000000000\n"), craft: Some(0), ..installed() };
+        let mut h =
+            Home { fleet: parse("craft=analog|R5|Swift 750 HD\ncraft=fpvos|CH 15|Merlin\nradio=4d65726c696e00000000\n"), craft: Some(0), ..installed() };
         let rows = |h: &Home| craft(h).rows.iter().filter(|r| r.id >= RADIO).map(|r| r.value.to_string()).collect::<Vec<_>>();
         assert!(rows(&h).is_empty(), "nothing hears it");
         h.radios = vec![1];
         assert_eq!(rows(&h), ["Not set"], "paired, and the Backpack is off");
         h.radios.clear();
         h.services.list = vec![crate::services::Service { id: crate::services::BACKPACK.into(), phase: crate::services::Phase::On, ..Default::default() }];
-        assert_eq!((rows(&h), craft(&h).title), (vec!["Not set".into()], "robin 655 HD".into()));
+        assert_eq!((rows(&h), craft(&h).title), (vec!["Not set".into()], "Swift 750 HD".into()));
         // proposed, and not taken for it before the user says so
         let [Wish::Type { text, most: 10, typed: Typed::RadioName, .. }] = &press_craft(&h, RADIO, Key::Ok)[..] else { panic!() };
-        assert_eq!((&**text, h.fleet.crafts[0].radio), ("robin 655", None));
-        h.fleet = named_on_radio(&h, "crux").unwrap();
-        assert_eq!((h.fleet.crafts[0].radio, on_radio(&h, 0, &h.fleet.crafts[0])[0].state.as_ref()), (Some(*b"crux\0\0\0\0\0\0"), "Same name: crux"));
+        assert_eq!((&**text, h.fleet.crafts[0].radio), ("Swift 750", None));
+        h.fleet = named_on_radio(&h, "Merlin").unwrap();
+        assert_eq!((h.fleet.crafts[0].radio, on_radio(&h, 0, &h.fleet.crafts[0])[0].state.as_ref()), (Some(*b"Merlin\0\0\0\0"), "Same name: Merlin"));
         // with bytes that nobody can type
         h.calls.unknown = Some(*b"\x01\xffwhoop\0\0\0");
-        assert_eq!(rows(&h), ["crux", "??whoop"]);
+        assert_eq!(rows(&h), ["Merlin", "??whoop"]);
         h.fleet = kept(press_craft(&h, HEARD, Key::Ok));
         assert_eq!(h.fleet.crafts[0].radio, h.calls.unknown);
         // another receiver on the same drone: its radio stays. DJI's link tells which one it is
@@ -217,7 +218,7 @@ mod tests {
         h.fleet = kept(press_add(&h, 2, Key::Ok));
         h.craft = Some(0);
         assert_eq!(h.fleet.crafts[0].name, "Analog drone");
-        assert_eq!(named(&h, "robin 65").unwrap().crafts[0].name, "robin 65");
+        assert_eq!(named(&h, "Swift 75").unwrap().crafts[0].name, "Swift 75");
         assert_eq!(named(&h, "").unwrap().crafts[0].name, "Analog drone");
         assert_eq!(press_delete(&h, 2, Key::Ok).last(), Some(&Wish::Go(Place::Home, 0)));
         assert_eq!(press_craft(&h, REMOVE, Key::Left), []);

@@ -66,7 +66,7 @@ fn told(fault: Fault) -> String {
 }
 
 impl Change<'_> {
-    fn is_safe(&mut self) -> Result<Status, String> {
+    pub fn is_safe(&mut self) -> Result<Status, String> {
         let air = Air::look(self.root);
         if !air.allows(self.answered) {
             let question = air.question().map(Question::text);

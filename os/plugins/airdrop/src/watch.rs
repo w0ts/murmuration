@@ -4,6 +4,10 @@
 //! What a browser gets, again and again: the length of what follows (4 bytes, the lowest first), a letter, and
 //! - `P`: width, height and the strip's first row (2 bytes each, the lowest first), and the strip as a JPEG file;
 //! - `N`: the number of Home's page that is in the picture ([`crate::shown`]), as text. Empty: another one is on its way;
+//! - `S`: another video begins: its width and height (2 bytes each, the lowest first), and 1 when it is the receiver's picture alone,
+//!   where a click means nothing. Without it: 1920, 1080 and 0;
+//! - `V`: a picture of the video: 1 for a key picture, when it came in ms (4 bytes, the lowest first), and its data;
+//! - `W`: why there are only small pictures, for the user. Empty: no reason;
 //! - `T`: why there is no picture, for the user. Empty: there is one. It comes each second when nothing changes.
 
 use std::io::{ErrorKind, Write};
@@ -18,9 +22,12 @@ use rustix::time::{clock_gettime, ClockId};
 use tg_panel::jpeg::Jpeg;
 use tg_panel::{Panel, Picture, STRIP};
 
+use crate::checks;
 use crate::feed::{Feed, Is};
 use crate::film::Film;
+use crate::mp4::{self, Mp4};
 use crate::shown::Shown;
+use plugin_share::rules::Picture as Which;
 
 const QUALITY: u8 = 75;
 /// Pictures a second, at most.
@@ -57,6 +64,8 @@ struct Frame {
     strips: Vec<(u64, Vec<u8>)>,
     trouble: String,
     page: String,
+    /// Login data may be in it.
+    is_secret: bool,
 }
 
 struct Shared {
@@ -114,6 +123,7 @@ impl Show {
             panel: None,
             jpeg: Jpeg::new(QUALITY),
             before: Picture::default(),
+            is_secret: false,
         };
         let thread = thread::Builder::new()
             .name("screen".into())
@@ -154,6 +164,8 @@ struct Maker {
     panel: Option<Panel>,
     jpeg: Jpeg,
     before: Picture,
+    /// Login data may be in the last picture.
+    is_secret: bool,
 }
 
 impl Maker {
@@ -218,7 +230,9 @@ impl Maker {
             Some(panel) => panel,
             none => none.insert(Panel::open(&self.root)?),
         };
-        if !panel.is_drawn() {
+        // it is gone, and nothing was drawn since the last picture: who may not see that waits for this one
+        let is_over = self.is_secret && !checks::is_secret(&self.root);
+        if !panel.is_drawn() && !is_over {
             // so the last picture is still what is seen
             self.has_page(page);
             return Ok(None);
@@ -238,6 +252,8 @@ impl Maker {
                 now
             }
         };
+        // after it was read: Home says so before it draws it, and for a while afterwards
+        self.is_secret = self.feed.is_none() && checks::is_secret(&self.root);
         let is_new = self.publish(&now);
         if !self.has_page(page) && is_new {
             self.ring();
@@ -269,8 +285,9 @@ impl Maker {
         };
         let new: Vec<_> = (0..now.strips.len()).filter(is_new).map(file).collect();
         let mut frame = self.shared.frame();
+        let turned = std::mem::replace(&mut frame.is_secret, self.is_secret) != self.is_secret;
         if new.is_empty() && frame.trouble.is_empty() {
-            return false;
+            return turned;
         }
         frame.trouble.clear();
         frame.number += 1;
@@ -308,14 +325,63 @@ pub struct Viewer {
     seen: u64,
     /// The page that it was told.
     page: String,
+    /// It is a player, and gets the video as a file.
+    file: Option<Mp4>,
+    /// It has the login, so it may see login data.
+    pub is_known: bool,
+    /// It may not see what is there now.
+    pub is_out: bool,
+    /// Which video it wants. `None`: the best there is.
+    pub wants: Option<Which>,
+    /// The one that it may have now.
+    pub video: Option<Which>,
+    /// Without the video it gets small pictures: they are of all that is on the panel.
+    pub may_small: bool,
+    /// Said to the page: the size of the video, and whether it is the feed.
+    said: ([u16; 2], bool),
+    /// To say: why it gets no video.
+    pub note: String,
+    noted: String,
 }
 
 impl Viewer {
+    /// See [`crate::mp4`].
+    pub fn player(head: Vec<u8>) -> Self {
+        Viewer {
+            file: Some(Mp4::default()),
+            ..Viewer::new(head, true)
+        }
+    }
+
+    pub fn is_player(&self) -> bool {
+        self.file.is_some()
+    }
+
+    /// Whether it gets small pictures now.
+    pub fn is_small(&self) -> bool {
+        !self.is_film && !self.is_player() && self.may_small
+    }
+
+    /// It gets the video, or waits for it.
+    pub fn is_far(&self) -> bool {
+        self.is_film || self.is_player()
+    }
+
+    /// From now on it gets this one.
+    pub fn sees(&mut self, video: Option<Which>) {
+        if self.video != video {
+            self.video = video;
+            // the numbers of the other one say nothing here
+            self.seen = 0;
+        }
+    }
+
     /// `head`: what is sent first.
     pub fn new(head: Vec<u8>, plays: bool) -> Self {
         Viewer {
             bytes: head,
             plays,
+            said: (mp4::SIZE, false),
             ..Viewer::default()
         }
     }
@@ -335,7 +401,11 @@ impl Viewer {
         if is_film != self.is_film {
             self.is_film = is_film;
             // of the other kind it needs all, from a whole picture on
-            (self.has, self.seen) = (0, 0);
+            self.has = 0;
+            // but a player goes on where it was: what it had already would come at the wrong time
+            if !self.is_player() {
+                self.seen = 0;
+            }
             // what was wrong with the pictures is not wrong with the video
             self.trouble.clear();
             self.page.clear();
@@ -351,11 +421,32 @@ impl Viewer {
         }
         self.bytes.clear();
         self.sent = 0;
+        if self.note != self.noted {
+            self.noted.clone_from(&self.note);
+            put(&mut self.bytes, b'W', &[self.note.as_bytes()]);
+        }
         if self.is_film {
             if let Some(film) = film {
                 let bytes = &mut self.bytes;
-                self.seen = film.after(self.seen, |is_key, ms, data| {
-                    put(bytes, b'V', &[&[u8::from(is_key)], &ms.to_le_bytes(), data]);
+                if let Some(file) = &mut self.file {
+                    let is_out = &mut self.is_out;
+                    self.seen = film.after(self.seen, |unit| {
+                        *is_out |= unit.is_key && file.is_other(unit.size);
+                        if !*is_out {
+                            file.add(bytes, unit.ms, unit.is_key, &unit.data, &unit.parts);
+                        }
+                    });
+                    return;
+                }
+                let (said, is_feed) = (&mut self.said, self.video == Some(Which::Feed));
+                self.seen = film.after(self.seen, |unit| {
+                    if unit.is_key && *said != (unit.size, is_feed) {
+                        *said = (unit.size, is_feed);
+                        let size = unit.size.map(u16::to_le_bytes).concat();
+                        put(bytes, b'S', &[&size, &[is_feed.into()]]);
+                    }
+                    let head = [u8::from(unit.is_key)];
+                    put(bytes, b'V', &[&head, &unit.ms.to_le_bytes(), &unit.data]);
                 });
                 let page = page.unwrap_or("");
                 if self.seen > 0 && page != self.page {
@@ -365,8 +456,14 @@ impl Viewer {
             }
             return;
         }
-        let Some(show) = show else { return };
+        let Some(show) = show.filter(|_| self.is_small()) else {
+            return;
+        };
         let frame = show.shared.frame();
+        if frame.is_secret && !self.is_known {
+            self.is_out = true;
+            return;
+        }
         if frame.trouble != self.trouble {
             self.trouble.clone_from(&frame.trouble);
             put(&mut self.bytes, b'T', &[self.trouble.as_bytes()]);
@@ -389,7 +486,7 @@ impl Viewer {
 
     /// So that a browser that is gone is noticed, and the page knows that we are there.
     pub fn beat(&mut self) {
-        if self.rest().is_empty() {
+        if self.rest().is_empty() && self.file.is_none() {
             (self.bytes, self.sent) = (vec![], 0);
             put(&mut self.bytes, b'T', &[self.trouble.as_bytes()]);
         }

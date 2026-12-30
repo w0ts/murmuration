@@ -51,6 +51,7 @@
 #include "frame_ring.h"
 #include "scan.h"
 #include "side.h"
+#include "side_switch.h"
 #if TG_SCAN_BESIDE
 #include "../radio_obey.h"
 #include "../spectrum.h"
@@ -1251,6 +1252,12 @@ int main(int argc, char **argv) {
     struct sigaction sa = { .sa_handler = on_signal };
     sigaction(SIGINT, &sa, NULL); sigaction(SIGTERM, &sa, NULL); sigaction(SIGHUP, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
+#if !TG_SCAN_BESIDE && TG_TUNE_LAYOUT == 1
+    if (argc == 3 && !strcmp(argv[1], "serve") && (set.scan_beside || set.scan_direct)) side_become(argv[2]);
+#endif
+#if TG_SCAN_DIRECT
+    g_scan_direct = set.scan_direct;
+#endif
     if (argc == 3 && !strcmp(argv[1], "serve")) return service(TG_PATH_ANALOG_DIR, ANALOG_NOW_DIR, "/proc/self/exe", argv[2], &g_exit);
     if (argc == 3 && !strcmp(argv[1], "load")) return radio_load(argv[2], &g_exit) < 0 ? (radio_stock(1), 1) : 0;
     if (argc == 2 && !strcmp(argv[1], "stock")) return gfsk_back(), radio_stock(1) < 0;
@@ -1334,7 +1341,7 @@ int main(int argc, char **argv) {
         flight_log("antennas: %s combined%s", (flags & IQP_F_FOUR) ? "all four" : "the best two",
                    (flags & IQP_F_CP_OFFLOAD) ? " (CP offload)" : "");
 #if TG_SCAN_BESIDE
-    if (!file && g_status && (flags & IQP_F_CP_OFFLOAD) && (flags & IQP_F_FAST_GAIN)) {
+    if (set.scan_beside && !file && g_status && (flags & IQP_F_CP_OFFLOAD) && (flags & IQP_F_FAST_GAIN)) {
         analog_spec_t all;
         spec_build_table(&all, 0);
         side_begin(&g_beside, mhz, all.freq, all.count);

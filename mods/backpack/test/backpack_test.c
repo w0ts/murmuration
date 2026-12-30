@@ -561,6 +561,31 @@ static void patching(const char *dir) {
     unlink(dst);
 }
 
+/* It goes through in pieces of 65536 bytes: a word in two of them, one at the very end */
+static void patching_in_pieces(const char *dir) {
+    enum { SIZE = 65536 * 2 + 1000 };
+    static uint8_t data[SIZE], got[SIZE + 1];
+    char src[256], dst[256], err[256];
+    path_of(src, sizeof src, dir, "driver");
+    path_of(dst, sizeof dst, dir, "driver.changed");
+    for (size_t i = 0; i < SIZE; i++) data[i] = (uint8_t)(i * 7 + i / 256);
+    const driver_word_t w[] = { { 65534, 0, 0x04030201 }, { 131072, 0, 0x14131211 }, { SIZE - 4, 0, 0x24232221 } };
+    for (size_t i = 0; i < 3; i++) memset(data + w[i].offset, 0, 4);
+    const int fd0 = open(src, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    CHECK(fd0 >= 0 && write(fd0, data, SIZE) == SIZE, "a large driver");
+    if (fd0 >= 0) close(fd0);
+    CHECK(driver_patch(src, dst, SIZE, w, 3, err, sizeof err) == 0, "changed in pieces");
+    for (size_t i = 0; i < 3; i++) for (size_t b = 0; b < 4; b++) data[w[i].offset + b] = (uint8_t)(w[i].now >> (8 * b));
+    const int fd = open(dst, O_RDONLY);
+    CHECK(fd >= 0 && read(fd, got, sizeof got) == SIZE && !memcmp(got, data, SIZE), "each word whole, and nothing else");
+    if (fd >= 0) close(fd);
+    const int full = open(src, O_RDONLY);       // nothing can be written to it
+    CHECK(full >= 0 && driver_patch_fd(src, full, SIZE, w, 3, err, sizeof err) == -1 && strstr(err, "cannot write"), "a copy that cannot be written");
+    if (full >= 0) close(full);
+    CHECK(driver_patch(src, dst, SIZE + 1, w, 3, err, sizeof err) == -1 && access(dst, F_OK) && strstr(err, src), "another size: no copy");
+    unlink(dst);
+}
+
 static void write_text(const char *path, const char *text) {
     const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     CHECK(fd >= 0 && write(fd, text, strlen(text)) == (ssize_t)strlen(text), path);
@@ -585,21 +610,32 @@ static void in_the_air(const char *dir) {
         { "linked=0\narmed=1\nlost=0", "DJI drone armed" }, { "linked=0\narmed=-1\nlost=3", "DJI drone lost" }, { "linked=-1\narmed=0\nlost=0", "DJI link not known" },
         { "linked=0\narmed=-1\nlost=0", "DJI link not known" }, { "linked=0\narmed=0", "DJI link not known" }, { "", "DJI link not known" } };
     for (size_t i = 0; i < sizeof v / sizeof *v; i++) {
-        snprintf(text, sizeof text, "boot=%spid=%d\n%s\n", boot, (int)getppid(), v[i].said);
+        snprintf(text, sizeof text, "boot=%spid=%d\n%s\nat=%lld\n", boot, (int)getppid(), v[i].said, (long long)tg_dji_now_ms());
         write_text(dji, text);
         why = "";
         CHECK(air_dji_clear(&why) == !v[i].why && (!v[i].why || !strcmp(why, v[i].why)), v[i].said);
         CHECK(air_ground(&why) == !v[i].why, "the driver, too");
     }
-    snprintf(text, sizeof text, "boot=an earlier one\npid=%d\n%s\n", (int)getppid(), v[0].said);
+    snprintf(text, sizeof text, "boot=an earlier one\npid=%d\n%s\nat=%lld\n", (int)getppid(), v[0].said, (long long)tg_dji_now_ms());
     write_text(dji, text);
     CHECK(!air_dji_clear(&why), "from before a restart: not known");
-    snprintf(text, sizeof text, "boot=%spid=%d\n%s\n", boot, 0x3ffffff, v[0].said);
+    snprintf(text, sizeof text, "boot=%spid=%d\n%s\nat=%lld\n", boot, 0x3ffffff, v[0].said, (long long)tg_dji_now_ms());
     write_text(dji, text);
     CHECK(!air_dji_clear(&why), "who said it is gone: not known");
     int unknown = 0;
     CHECK(air_still_clear(&unknown, &why) && !air_still_clear(&unknown, &why) && !air_still_clear(&unknown, &why), "while listening: from the second look");
-    snprintf(text, sizeof text, "boot=%spid=%d\n%s\n", boot, (int)getppid(), v[0].said);
+    /* Home hangs, and its process is still there: slow for 5 s it may be, then nobody knows, also about what is not said any more */
+    static const struct { const char *said; int age, clear; const char *why; } old[] = {
+        { "linked=0\narmed=0\nlost=0", 7300, 1, "" }, { "linked=0\narmed=0\nlost=0", 11000, 0, "DJI link not known" },
+        { "linked=0\narmed=0\nlost=0", -60000, 0, "DJI link not known" }, { "linked=1\narmed=0\nlost=0", 11000, 0, "DJI drone connected" },
+        { "linked=1\narmed=1\nlost=0", 11000, 0, "DJI drone armed" } };
+    for (size_t i = 0; i < sizeof old / sizeof *old; i++) {
+        snprintf(text, sizeof text, "boot=%spid=%d\n%s\nat=%lld\n", boot, (int)getppid(), old[i].said, (long long)tg_dji_now_ms() - old[i].age);
+        write_text(dji, text);
+        why = "";
+        CHECK(air_dji_clear(&why) == old[i].clear && (old[i].clear || !strcmp(why, old[i].why)), "an old word warns, but does not clear");
+    }
+    snprintf(text, sizeof text, "boot=%spid=%d\n%s\nat=%lld\n", boot, (int)getppid(), v[0].said, (long long)tg_dji_now_ms());
     write_text(dji, text);
 
     path_of(p, sizeof p, root, "data/analog/flying");
@@ -906,6 +942,7 @@ int main(int argc, char **argv) {
     osd_messages(argv[1]);
     sharing(argv[1]);
     patching(argv[1]);
+    patching_in_pieces(argv[1]);
     for_home(argv[1]);
     in_the_air(argv[1]);
     sums(argv[1]);

@@ -31,6 +31,7 @@ typedef struct { int mhz, gain, tried; double level; } spot_t;
 #define side_read      radio_word
 #define side_sleep(us) usleep(us)
 #include "side_direct.h"
+int g_scan_direct;                      /* scan.h */
 static side_direct g_direct;
 static int g_direct_off;                /* it did not go once: DJI's search for the rest of this run */
 
@@ -43,13 +44,13 @@ static void direct_leave(void) {
 
 /* The levels of n channels on SCAN_GAIN's scale. 0, 1: told to stop, -1: not this way */
 static int direct_scan(const uint16_t *at, int n, const volatile int *stop, void (*heard)(void *, int, double), void *who) {
-    if (g_direct_off) return -1;
+    if (g_direct_off || !g_scan_direct) return -1;
     if (!g_direct.on) {
         radio_gain(SCAN_GAIN);
         if (radio_tune(DIRECT_MHZ) < 0) g_direct.why = "the radio does not tune";
         else if (direct_begin(&g_direct) == 0) g_direct.why = NULL;
     }
-    const int r = g_direct.on ? direct_sweep(&g_direct, at, n, TG_SCAN_DIRECT, stop, heard, who) : -1;
+    const int r = g_direct.on ? direct_sweep(&g_direct, at, n, g_scan_direct, stop, heard, who) : -1;
     if (r < 0) { g_direct_off = 1; fprintf(stderr, "scan: through DJI's search, %s\n", g_direct.why ? g_direct.why : "?"); }
     return r;
 }
@@ -289,12 +290,6 @@ int scan(const char *path, int common, const volatile int *stop) {
     return fclose(f) == 0 && ok && rename(tmp, path) == 0 ? 0 : -1;
 }
 
-static int64_t scan_mono_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
 /* Verify analog video on the strongest RF clusters of a completed live sweep
  * so a single VTX seen across neighboring 10 MHz channels is pinned to its true channel. */
 static void live_check_video(analog_spec_t *st, const double lin[SPEC_MAX], int *last_mhz, int *last_gain, const volatile int *stop) {
@@ -369,7 +364,7 @@ static void live_heard(void *who, int i, double level) {
     const int end = i + 1 < l->n ? l->first[i + 1] : l->st->count;
     if (level < 1) level = 1;
     for (int k = l->first[i]; k < end; k++) { l->lin[k] = level; spec_update_slot(l->st, k, level_to_dbm(level)); l->st->cursor = k; }
-    l->st->ts_ms = scan_mono_ms();
+    l->st->ts_ms = spec_now_ms();
     if (!l->gone && publish(l->tx, l->st, l->home) < 0) l->gone = 1;
 }
 /* Is there something to look for a picture on? What was heard before and has gone silent is none any more */
@@ -424,11 +419,11 @@ int scan_live(const char *status_path, int common, uint64_t req_id, const volati
             }
             st.sweeps++;
             st.cursor = -1;
-            st.ts_ms = scan_mono_ms();
+            st.ts_ms = spec_now_ms();
             if (publish(&tx, &st, home) < 0) break;
             continue;
         }
-        last_mhz = 0; last_gain = RADIO_GAIN_NONE;
+        if (g_scan_direct) { last_mhz = 0; last_gain = RADIO_GAIN_NONE; }
 #endif
         int prev_mhz = 0, prev_dbm = SPEC_DBM_NONE;
         double prev_lin = 1.0;
@@ -451,7 +446,7 @@ int scan_live(const char *status_path, int common, uint64_t req_id, const volati
                     lin[i] = 1.0;
                     if (tried >= 2 && !measured) { deaf = 1; break; }
                     st.cursor = i;
-                    st.ts_ms = scan_mono_ms();
+                    st.ts_ms = spec_now_ms();
                     if (publish(&tx, &st, home) < 0) { peer_gone = 1; break; }
                     continue;
                 }
@@ -464,7 +459,7 @@ int scan_live(const char *status_path, int common, uint64_t req_id, const volati
             lin[i] = nlvl;
             spec_update_slot(&st, i, dbm);
             st.cursor = i;
-            st.ts_ms = scan_mono_ms();
+            st.ts_ms = spec_now_ms();
             if (publish(&tx, &st, home) < 0) { peer_gone = 1; break; }
             if (!announced && status_path && *status_path &&
                 files_replace(status_path, "state=live\nlink=0\n", 18) == 0) {
@@ -478,7 +473,7 @@ int scan_live(const char *status_path, int common, uint64_t req_id, const volati
             if (*stop) break;
             st.sweeps++;
             st.cursor = -1;
-            st.ts_ms = scan_mono_ms();
+            st.ts_ms = spec_now_ms();
             if (publish(&tx, &st, home) < 0) { peer_gone = 1; break; }
         }
     }

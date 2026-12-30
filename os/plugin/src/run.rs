@@ -140,6 +140,7 @@ fn serve<P: Plugin>() -> Result<()> {
         network,
         folder,
         failed: false,
+        rests: false,
     };
     let mut plugin = match P::start(&mut core) {
         Ok(plugin) => plugin,
@@ -168,6 +169,8 @@ fn turn<P: Plugin>(
 ) {
     let tick = tick.max(Duration::from_millis(10));
     let (mut next_tick, mut next_alive) = (Instant::now() + tick, Instant::now());
+    // of how many presses it has heard, and at which number it last said that it rests
+    let (mut pressed, mut rested) = (0, None);
     while !core.out.gone && !core.failed {
         let now = Instant::now();
         if now >= next_alive {
@@ -177,6 +180,10 @@ fn turn<P: Plugin>(
         if now >= next_tick {
             plugin.tick(core);
             next_tick = Instant::now() + tick;
+        }
+        if std::mem::take(&mut core.rests) && rested != Some(pressed) {
+            core.out.send(&ToCore::Rest { pressed });
+            rested = Some(pressed);
         }
         let wait = next_tick
             .min(next_alive)
@@ -190,7 +197,11 @@ fn turn<P: Plugin>(
                 core.network = network;
                 plugin.network(core);
             }
-            Ok(ToPlugin::Pressed(row)) => plugin.pressed(core, &row),
+            Ok(ToPlugin::Pressed(row)) => {
+                pressed += 1;
+                core.rests = false;
+                plugin.pressed(core, &row);
+            }
             Ok(ToPlugin::Start { .. }) | Err(RecvTimeoutError::Timeout) => {}
             Ok(ToPlugin::Stop) | Err(RecvTimeoutError::Disconnected) => return,
         }

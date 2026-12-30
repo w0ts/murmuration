@@ -47,6 +47,8 @@ pub struct Service {
     pub tone: Tone,
     /// `None`: the core does not say
     pub power_on: Option<bool>,
+    /// It has no switch: it runs with those that it works for
+    pub follows: bool,
     pub fields: Vec<Field>,
     pub rows: Vec<ServiceRow>,
 }
@@ -79,6 +81,9 @@ pub fn shown_name(id: &str, told: String) -> String {
         _ => told,
     }
 }
+
+/// Who may see the goggles' picture. Its link opens the video without a password
+pub const SHARE: &str = "share";
 
 /// It gives the goggles their name
 pub const NETWORK: &str = "network";
@@ -121,6 +126,8 @@ impl Service {
 
     pub fn word(&self) -> &str {
         match self.phase {
+            // what is set counts, whether or not it runs now
+            phase if self.follows && phase != Phase::Failed => self.fields.first().map_or("", |f| &f.value),
             Phase::On if !self.text.is_empty() => &self.text,
             Phase::Off => "Off",
             // for the card, USB, the screen
@@ -136,6 +143,7 @@ impl Service {
     pub fn color(&self) -> u32 {
         match (self.phase, self.tone) {
             (Phase::Failed, _) | (Phase::On, Tone::Bad) => BAD,
+            _ if self.follows => DIM,
             (Phase::Off, _) => DIM,
             (Phase::On, Tone::Quiet | Tone::Good) => ON,
             _ => WARN,
@@ -211,6 +219,10 @@ mod tests {
         let failed = s(Phase::Failed, Tone::Good, "x");
         assert_eq!((failed.word(), failed.color(), failed.about(), failed.is_on()), ("Failed", BAD, "why", false));
         assert_eq!(s(Phase::On, Tone::Quiet, "").word(), "On");
+        let view = crate::field::tests::choice("view", "Open", &["Off", "Open"]);
+        let follows = |phase| Service { follows: true, fields: vec![view.clone()], ..s(phase, Tone::Quiet, "x") };
+        assert_eq!((follows(Phase::Off).word(), follows(Phase::On).word(), follows(Phase::On).color()), ("Open", "Open", DIM));
+        assert_eq!((follows(Phase::Failed).word(), follows(Phase::Failed).color()), ("Failed", BAD));
     }
 
     #[test]

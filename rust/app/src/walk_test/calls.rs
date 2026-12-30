@@ -11,7 +11,7 @@ use super::*;
 
 const SECRET: [u8; 32] = [0x5a; 32];
 const FLEET_WITH_RADIO: &str =
-    "craft=none||mini\npaired=0|0|DJI123\ncraft=analog|R5|robin 65\nradio=77686f6f700000000000\ncraft=fpvos|CH 15|finch\ncraft=none||maxi\n";
+    "craft=none||mini\npaired=0|0|DJI123\ncraft=analog|R5|Swift 75\nradio=77686f6f700000000000\ncraft=fpvos|CH 15|Martin\ncraft=none||maxi\n";
 const FREE: &str = "linked=0\narmed=-1\nlost=0\nheard=1\n";
 
 pub(super) fn all(w: &World) {
@@ -40,11 +40,14 @@ fn made(counter: u32, flags: u8, name: &str) -> Vec<u8> {
 
 /// What DJI's radio says
 fn link(w: &World, says: &str) {
-    w.put("run/radio/dji", &format!("boot={BOOT}\npid={}\n{says}", std::process::id()));
+    w.put("run/radio/dji", &format!("boot={BOOT}\npid={}\n{says}at={}\n", std::process::id(), tg::since_power_on()));
 }
 
+/// As the Backpack does (mods/backpack/src/home.c): it never waits for Home. Linux may keep only ten for it, and refuses the others
 fn send(w: &World, data: &[u8]) -> bool {
-    UnixDatagram::unbound().unwrap().send_to(data, w.0.join("run/home/drone.sock")).is_ok()
+    let from = UnixDatagram::unbound().unwrap();
+    from.set_nonblocking(true).unwrap();
+    from.send_to(data, w.0.join("run/home/drone.sock")).is_ok()
 }
 
 /// Paired, switched on, nobody in the air
@@ -333,7 +336,7 @@ fn counters(w: &World) {
 
 fn backpack(w: &World) {
     let mut app = ready(w);
-    app.fleet = home_pages::fleet::parse("craft=analog|R5|robin 65\nradio=77686f6f700000000000\n");
+    app.fleet = home_pages::fleet::parse("craft=analog|R5|Swift 75\nradio=77686f6f700000000000\n");
     let focus = app.focus;
     send(w, b"elrs on 1");
     later(&mut app, 1500);

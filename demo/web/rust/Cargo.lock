@@ -75,6 +75,7 @@ name = "home-app"
 version = "0.1.0"
 dependencies = [
  "home-disk",
+ "home-ear",
  "home-pages",
  "home-radio",
  "home-ui",
@@ -87,6 +88,10 @@ dependencies = [
  "home-radio",
  "web-locks",
 ]
+
+[[package]]
+name = "home-ear"
+version = "0.1.0"
 
 [[package]]
 name = "home-flock"

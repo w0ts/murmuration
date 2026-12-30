@@ -42,7 +42,7 @@ required-features = ["smbshare"]
 
 [[test]]
 name = "kept"
-required-features = ["airplay", "airplaytv", "backpack", "betaflight", "firewall", "pcdisplay", "smbshare"]
+required-features = ["airplay", "airplaytv", "backpack", "betaflight", "feed", "firewall", "pcdisplay", "smbshare"]
 
 # Everything that is off leaves nothing: tests/off.sh runs it as root in containers
 [[test]]
@@ -68,6 +68,9 @@ firewall = ["dep:plugin-firewall"]
 # not in the package until it was tried on the goggles
 pcdisplay = ["dep:plugin-pcdisplay"]
 
+# Sharing's settings for the receiver's picture alone. The program that makes that video is not in this source: for the tests only
+feed = ["plugin-share/feed"]
+
 [dependencies]
 tg-plugin.workspace = true
 # the shapes of the test's made-up video
@@ -79,6 +82,7 @@ plugin-betaflight = { workspace = true, optional = true }
 plugin-network.workspace = true
 plugin-pcdisplay = { workspace = true, optional = true }
 plugin-screencast.workspace = true
+plugin-share.workspace = true
 plugin-smbshare = { workspace = true, optional = true }
 plugin-firewall = { workspace = true, optional = true }
 

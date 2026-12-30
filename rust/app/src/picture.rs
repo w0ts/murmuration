@@ -111,6 +111,7 @@ impl App {
                 picture: x.said.picture,
                 signal: x.said.signal,
             },
+            found: self.all_drones.found(&self.fleet, &self.parts),
             scan: Scan { receiver: self.receiver, back: x.back.is_some(), levels: take(&mut x.levels), note: take(&mut x.note) },
             dji: x.dji.aircraft.clone(),
             dji_id: s.dji_id().into(),

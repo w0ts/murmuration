@@ -4,11 +4,16 @@
 use tg_air::{Air, Question};
 use tg_plugin::{Page, Row};
 
-use crate::list::{changes, on_off, place, power, Item};
+use crate::backup_page::{
+    self, backup_rows, full_question, interrupted_rows, kind, look_rows, next_piece, piece,
+    plan_items, Kind, INTERRUPTED, RESTORE, RESTORE_YES,
+};
+use crate::list::{changes, place, Item};
 use crate::profiles::Profiles;
-use crate::state::{is_all_known, is_left, unfinished};
+use crate::rows::{number_rows, profile_row, row, says, spot_id, spot_row, vtx_rows};
+use crate::state::{is_all_known, is_left, may_write, needs_backup, unfinished};
 use crate::values::{is_name, shown, Rates, Spot, Values, Vtx, AXES};
-use crate::work::{Edit, Seen, Task};
+use crate::work::{Edit, Full, Seen, Task};
 
 /// Home shows 12 rows, the note among them.
 const ITEMS: usize = 7;
@@ -26,6 +31,10 @@ enum Place {
     Battery,
     Actions,
     Number(Spot),
+    /// What is only shown.
+    Look,
+    Show(Kind),
+    Backups,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,7 +43,7 @@ struct Asking {
     items: Vec<Item>,
     /// Which of them are shown.
     from: usize,
-    note: &'static str,
+    note: String,
     yes: &'static str,
     air: Option<Question>,
 }
@@ -43,10 +52,14 @@ struct Asking {
 #[derive(Clone, Debug, Default)]
 pub struct Desk {
     path: Vec<Place>,
+    /// Where a list longer than the page begins.
+    from: usize,
     draft: Values,
     asking: Option<Asking>,
     /// For the note, until the next press.
     said: String,
+    /// How the last order went wrong, shown until a flight controller is there again.
+    lost: String,
     pub busy: bool,
 }
 
@@ -55,24 +68,6 @@ pub struct Desk {
 pub struct Yes {
     pub task: Task,
     pub answered: Option<Question>,
-}
-
-/// With how it is now, or a warning, in the row itself.
-fn says(row: Row, state: &str) -> Row {
-    Row {
-        state: state.into(),
-        ..row
-    }
-}
-
-fn row(id: &str, label: &str, value: &str, help: &str) -> Row {
-    Row {
-        id: id.into(),
-        label: label.into(),
-        help: help.into(),
-        state: String::new(),
-        value: value.into(),
-    }
 }
 
 impl Desk {
@@ -96,7 +91,23 @@ impl Desk {
         if said.is_ok() || is_begun {
             self.draft = Values::default();
         }
+        self.lost = said.clone().err().unwrap_or_default();
         self.said = said.clone().unwrap_or_else(|why| why);
+    }
+
+    /// A backup was compared: now the user sees what it would change.
+    pub fn propose(&mut self, seen: &Seen, air: Air) {
+        let Some((plan, craft)) = seen.plan.as_ref().zip(seen.craft.as_ref()) else {
+            return;
+        };
+        self.asking = Some(Asking {
+            task: Task::Full(Full::Restore(Box::new(plan.clone()))),
+            items: plan_items(plan, &craft.identity),
+            from: 0,
+            note: RESTORE.into(),
+            yes: RESTORE_YES,
+            air: air.question(),
+        });
     }
 
     fn wanted(&self, seen: &Seen) -> Values {
@@ -119,9 +130,29 @@ impl Desk {
         if let Some(asking) = self.asking.clone() {
             return self.answer(asking, air, id);
         }
+        let before = self.draft.clone();
         match id {
             "back" => {
                 self.path.pop();
+                self.from = 0;
+            }
+            "more" if matches!(self.path.last(), Some(Place::Show(_) | Place::Backups)) => {
+                let all = match (self.path.last(), &seen.craft) {
+                    (Some(Place::Show(kind)), Some(craft)) => {
+                        backup_page::shown(&craft.look, *kind).len()
+                    }
+                    _ => seen.backups.len(),
+                };
+                self.from = next_piece(self.from, all);
+            }
+            "look" => self.path.push(Place::Look),
+            "backups" => {
+                (self.from, self.busy) = (0, true);
+                self.path.push(Place::Backups);
+                return Some(Yes {
+                    task: Task::Full(Full::List),
+                    answered: None,
+                });
             }
             "vtx" => self.path.push(Place::Vtx),
             "rates" => self.path.push(Place::Rates),
@@ -129,21 +160,37 @@ impl Desk {
             "battery" => self.path.push(Place::Battery),
             "actions" => self.path.push(Place::Actions),
             "name" => self.name(name),
-            "write" | "save" | "put_back" | "finish" | "calibrate" | "restart" | "update_mode" => {
-                self.ask(seen, air, id)
-            }
+            "write" | "save" | "put_back" | "finish" | "calibrate" | "restart" | "update_mode"
+            | "backup" | "verify" | "end_restore" | "again" | "previous" => self.ask(seen, air, id),
+            _ if id.starts_with("backup.") => self.ask(seen, air, id),
             "rate_profile" | "pid_profile" => self.profile(seen, air, id == "rate_profile"),
             "band" | "channel" | "power" | "pit" => self.vtx(seen, id),
-            _ => self.numbers(seen, id),
+            _ => match kind(id) {
+                Some(kind) => {
+                    self.from = 0;
+                    self.path.push(Place::Show(kind));
+                }
+                None => self.numbers(seen, id),
+            },
+        }
+        if self.draft != before {
+            // said at the first press, not after all of them
+            if let Err(why) = self.may_write(seen) {
+                (self.draft, self.said) = (before, why);
+            }
         }
         None
+    }
+
+    fn may_write(&self, seen: &Seen) -> Result<(), String> {
+        may_write(seen.kept.as_ref(), seen.backed, &self.draft, false)
     }
 
     fn name(&mut self, name: &str) {
         match name {
             "" => self.said = "Enter \"New craft name\" above, then press".into(),
             name if is_name(name) => self.draft.name = Some(name.into()),
-            _ => self.said = "Up to 16 characters, no accents".into(),
+            _ => self.said = "Up to 16 characters, no accents, # or ?".into(),
         }
     }
 
@@ -302,13 +349,38 @@ impl Desk {
             self.said = "Calibration saves all values. Save or restore changes first".into();
             return;
         }
+        if let (Err(why), "write") = (self.may_write(seen), id) {
+            (self.draft, self.said) = (Values::default(), why);
+            return;
+        }
         let now = craft.values.clone();
         if let (Err(why), "save" | "calibrate") = (is_all_known(seen.kept.as_ref(), &now), id) {
             self.said = why;
             return;
         }
+        let entry = id
+            .strip_prefix("backup.")
+            .and_then(|n| seen.backups.get(n.parse::<usize>().ok()?));
+        let is_full = full_question(seen, id).is_some();
+        let refused = entry.and_then(|e| e.about.refuses(&craft.identity));
+        let is_open = is_left(seen.kept.as_ref(), true).err().filter(|_| is_full);
+        if let Some(why) = refused.or(is_open) {
+            self.said = why;
+            return;
+        }
         let Some((task, items, note, yes)) = question(seen, &self.draft, id) else {
             return;
+        };
+        let is_first = matches!(task, Task::Write(_) | Task::Calibrate(_));
+        let note = match &task {
+            _ if is_first && needs_backup(seen.kept.as_ref(), seen.backed) => {
+                format!("First a full backup to SD card. The restart drops unsaved changes. {note}")
+            }
+            // the restart for one would lose what is to be kept
+            Task::Save(_) | Task::Write(_) if !seen.backed => {
+                format!("No full backup since connecting. {note}")
+            }
+            _ => note.into(),
         };
         self.asking = Some(Asking {
             task,
@@ -358,10 +430,10 @@ impl Desk {
 
     pub fn page(&self, seen: &Seen, air: Air) -> Page {
         let Some(craft) = &seen.craft else {
-            let note = if seen.missing.is_empty() {
-                "Connect flight controller to USB-C. Propellers and transmitter off"
-            } else {
-                &seen.missing
+            let note = match seen.missing.as_str() {
+                "" if !self.lost.is_empty() => &self.lost,
+                "" => "Connect flight controller to USB-C. Propellers and transmitter off",
+                missing => missing,
             };
             return Page {
                 note: note.into(),
@@ -374,6 +446,9 @@ impl Desk {
             );
         }
         let mut rows = match self.path.last() {
+            None if seen.restore.is_some() => {
+                [self.top(seen)[..1].to_vec(), interrupted_rows(seen)].concat()
+            }
             None => self.top(seen),
             Some(place) => self.inner(seen, *place),
         };
@@ -382,7 +457,9 @@ impl Desk {
         }
         let still = refuses(craft.status.armed, air).or(craft.only_shown());
         let note = match (self.said.as_str(), self.busy) {
-            (_, true) => "Working. Do not unplug".into(),
+            (_, true) if seen.doing.is_empty() => "Working. Do not unplug".into(),
+            (_, true) => seen.doing.clone(),
+            ("", _) if seen.restore.is_some() => INTERRUPTED.into(),
             ("", _) => unfinished(seen.kept.as_ref(), &craft.values)
                 .unwrap_or_else(|| still.unwrap_or(self.hint(seen)).into()),
             (said, _) => said.into(),
@@ -400,6 +477,9 @@ impl Desk {
                 "PID sliders active: Betaflight Configurator may overwrite the PIDs"
             }
             Some(Place::Battery) if craft.is_some_and(|c| c.values.battery.is_none()) => READ_ONLY,
+            Some(Place::Look | Place::Show(_)) => "View only. To change: Betaflight Configurator",
+            Some(Place::Backups) if seen.backups.is_empty() => "No backups on the SD card",
+            Some(Place::Backups) => "Backups on the SD card, newest first",
             Some(_) => "Bench only. Changes are written after confirmation",
             None => "Bench only: propellers and transmitter off",
         }
@@ -473,7 +553,8 @@ impl Desk {
                 v.name.as_deref().unwrap_or(""),
                 "Source: New craft name",
             ),
-            row("actions", "Calibrate and restart", "", ""),
+            row("look", "Filters, modes, failsafe, ports", "", "View only"),
+            row("actions", "Backup, calibrate, restart", "", ""),
         ]);
         rows
     }
@@ -518,7 +599,24 @@ impl Desk {
                 ];
                 all.iter().filter_map(|s| spot_row(&v, *s)).collect()
             }
+            Place::Look => look_rows(),
+            Place::Show(kind) => {
+                let look = seen
+                    .craft
+                    .as_ref()
+                    .map(|c| backup_page::shown(&c.look, kind));
+                piece(look.unwrap_or_default(), self.from)
+            }
+            Place::Backups => {
+                let fc = seen.craft.as_ref().map(|c| &c.identity);
+                piece(
+                    fc.map_or(vec![], |fc| backup_rows(&seen.backups, fc)),
+                    self.from,
+                )
+            }
             Place::Actions => vec![
+                row("backup", "Full backup", "", "All settings to the SD card"),
+                row("backups", "Restore full backup", "", "From the SD card"),
                 row(
                     "calibrate",
                     "Calibrate accelerometer",
@@ -576,6 +674,9 @@ type Question4 = (Task, Vec<Item>, &'static str, &'static str);
 fn question(seen: &Seen, draft: &Values, id: &str) -> Option<Question4> {
     let craft = seen.craft.as_ref()?;
     let kept = seen.kept.as_ref();
+    if let Some((task, note, yes)) = full_question(seen, id) {
+        return Some((Task::Full(task), vec![], note, yes));
+    }
     Some(match id {
         "write" => {
             let items = changes(craft, &craft.values, draft);
@@ -646,82 +747,10 @@ impl Asking {
             rows.push(row("forget", "Discard changes", "", ""));
         }
         Page {
-            note: self.note.into(),
+            note: self.note.clone(),
             rows,
         }
     }
-}
-
-fn spot_id(spot: Spot) -> String {
-    format!("n.{}", spot.label())
-}
-
-fn spot_row(values: &Values, spot: Spot) -> Option<Row> {
-    let value = values.get(spot)?;
-    Some(row(&spot_id(spot), &spot.label(), &spot.show(value), ""))
-}
-
-fn profile_row(id: &str, profile: Option<u8>, kind: &str) -> Row {
-    let value = profile.map_or("?".into(), |p| shown(p).to_string());
-    let kind = if kind.is_empty() {
-        String::new()
-    } else {
-        format!("Rates type: {kind}")
-    };
-    says(row(id, "Profile", &value, ""), &kind)
-}
-
-fn number_rows(values: &Values, spot: Spot) -> Vec<Row> {
-    let Some(value) = values.get(spot) else {
-        return vec![];
-    };
-    let (small, big) = spot.steps();
-    let now = spot.show(value);
-    [
-        ("much_more", '+', big),
-        ("more", '+', small),
-        ("less", '-', small),
-        ("much_less", '-', big),
-    ]
-    .iter()
-    .map(|(id, sign, step)| {
-        let by = match spot {
-            Spot::CellLowest | Spot::CellWarning | Spot::CellFull => spot.show(*step),
-            _ => step.to_string(),
-        };
-        row(id, &format!("{} {sign}{by}", spot.label()), &now, "")
-    })
-    .collect()
-}
-
-fn vtx_rows(seen: &Seen, wanted: &Values) -> Vec<Row> {
-    let (Some(craft), Some(vtx)) = (&seen.craft, &wanted.vtx) else {
-        return vec![];
-    };
-    if craft.bands.is_empty() || craft.powers.is_empty() {
-        let why = "Load a VTX table in Betaflight Configurator";
-        return vec![
-            row("about", &place(craft, vtx), "", ""),
-            says(row("no_table", "No VTX table", "", ""), why),
-        ];
-    }
-    let band = usize::from(vtx.band)
-        .checked_sub(1)
-        .and_then(|b| craft.bands.get(b));
-    let letter = band.map_or("none".into(), |b| b.letter.to_string());
-    let mhz = place(craft, vtx);
-    vec![
-        says(row("band", "Band", &letter, ""), &mhz),
-        says(
-            row("channel", "Channel", &vtx.channel.to_string(), ""),
-            &mhz,
-        ),
-        says(
-            row("power", "Power", &power(craft, vtx), ""),
-            "High power on the ground: cooling required",
-        ),
-        row("pit", "Pit mode", on_off(vtx.pit), "Minimum power"),
-    ]
 }
 
 #[cfg(test)]

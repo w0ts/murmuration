@@ -108,6 +108,22 @@
           "-mtune=cortex-a55",
           "-DCVBS_OUT_YUV"
         ]
+      },
+      "analog_view_side": {
+        "src": [
+          "view/*.c",
+          "capture.c"
+        ],
+        "libs": [
+          "dl",
+          "m"
+        ],
+        "cflags": [
+          "-O3",
+          "-mtune=cortex-a55",
+          "-DCVBS_OUT_YUV",
+          "-DTG_SIDE_BUILD"
+        ]
       }
     },
     "images": {
@@ -120,6 +136,18 @@
         "src": "hook/cp_hook.c",
         "ld": "hook/cp_hook.ld",
         "cflags": ["-Wframe-larger-than=160"],
+        "max": 6912
+      },
+      "radio_hook_side.bin": {
+        "src": "hook/hook.c",
+        "ld": "hook/hook.ld",
+        "cflags": ["-DTG_SIDE_BUILD"],
+        "max": 24576
+      },
+      "cp_hook_side.bin": {
+        "src": "hook/cp_hook.c",
+        "ld": "hook/cp_hook.ld",
+        "cflags": ["-Wframe-larger-than=160", "-DTG_SIDE_BUILD"],
         "max": 6912
       }
     }

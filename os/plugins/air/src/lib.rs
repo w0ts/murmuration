@@ -4,11 +4,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use tg_receivers::{Radio as Who, Receivers};
+use tg_receivers::{dji_text, Radio as Who, Receivers};
 
 const HOME: &str = "vendor/tinkerglass/current/mods/home";
 const DATA: &str = "data/tinkerglass";
-const DJI: &str = "run/radio/dji";
 const FLYING: &str = "run/radio/flying";
 const BOOT: &str = "proc/sys/kernel/random/boot_id";
 
@@ -130,7 +129,7 @@ impl Radio {
         match dji {
             Air::Armed => return Radio::Dji("DJI drone is armed".into()),
             Air::Ask(open) if !lost || who == Who::Free => return Radio::Dji(open.text()),
-            Air::Clear if said(&data, "linked") == "1" => {
+            Air::Clear if said(root, &data, "linked") == "1" => {
                 return Radio::Dji("DJI drone connected".into())
             }
             Air::Clear | Air::Ask(_) => {}
@@ -151,9 +150,13 @@ impl Radio {
     }
 }
 
-/// What Home wrote about DJI's link. "": nothing.
-fn said(data: &Path, key: &str) -> String {
-    let text = fs::read_to_string(data.join(DJI)).unwrap_or_default();
+/// What Home wrote about DJI's link. "": nothing, or it is too old to clear anything.
+fn said(root: &Path, data: &Path, key: &str) -> String {
+    let text = dji_text(data, &root.join("proc"));
+    value(&text, key)
+}
+
+fn value(text: &str, key: &str) -> String {
     let mut all = text.lines().filter_map(|l| l.split_once('='));
     all.find(|(k, _)| *k == key)
         .map_or(String::new(), |(_, v)| v.into())
@@ -161,7 +164,9 @@ fn said(data: &Path, key: &str) -> String {
 
 /// A text of another start, or of a program that is gone, says nothing.
 fn dji(root: &Path, data: &Path, boot: &str) -> Air {
-    let field = |key: &str| said(data, key);
+    // once: all of it is from the same moment
+    let text = dji_text(data, &root.join("proc"));
+    let field = |key: &str| value(&text, key);
     let number = |key| field(key).parse::<i64>().unwrap_or(-1);
     let pid = number("pid");
     let program: PathBuf = root.join(format!("proc/{pid}"));
@@ -190,6 +195,8 @@ fn is_there(path: &Path) -> bool {
 mod tests {
     use super::*;
 
+    const DJI: &str = "run/radio/dji";
+
     struct Goggles(PathBuf);
 
     impl Goggles {
@@ -198,6 +205,7 @@ mod tests {
             let it = Goggles(root);
             it.put(BOOT, "this-start\n");
             it.put("proc/5/stat", "");
+            it.put("proc/uptime", "100.00 1.00\n");
             it.put(&format!("{HOME}/mod.json"), "");
             it.dji("linked=0\narmed=0\nlost=0");
             it
@@ -212,7 +220,7 @@ mod tests {
             self.put(&format!("{DATA}/{name}"), text)
         }
         fn dji(&self, rest: &str) {
-            self.data(DJI, &format!("boot=this-start\npid=5\n{rest}\n"));
+            self.data(DJI, &format!("boot=this-start\npid=5\n{rest}\nat=100000\n"));
         }
         fn air(&self) -> Air {
             Air::look(&self.0)
@@ -223,6 +231,26 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// Home hangs, and its process is still there.
+    #[test]
+    fn an_old_word_clears_nothing_and_still_warns() {
+        let g = Goggles::new("old");
+        let unknown = Air::Ask(Question::Unknown);
+        for (uptime, air) in [
+            ("107.30 1.0\n", Air::Clear),
+            ("110.01 1.0\n", unknown),
+            ("90.00 1.0\n", unknown),
+        ] {
+            g.put("proc/uptime", uptime);
+            assert_eq!(g.air(), air, "{uptime}");
+            assert_eq!(Radio::look(&g.0) == Radio::Free, air == Air::Clear);
+        }
+        g.dji("linked=0\narmed=1\nlost=0");
+        assert_eq!(g.air(), Air::Armed);
+        g.dji("linked=1\narmed=0\nlost=0\nlosses=2");
+        assert_eq!(g.air(), Air::Ask(Question::Connected(2)));
     }
 
     #[test]
@@ -250,8 +278,8 @@ mod tests {
             assert_eq!(g.air(), air, "{rest}");
         }
         for old in [
-            "boot=before\npid=5\nlinked=0\narmed=0\nlost=0\n",
-            "boot=this-start\npid=6\nlinked=0\narmed=0\nlost=0\n",
+            "boot=before\npid=5\nlinked=0\narmed=0\nlost=0\nat=100000\n",
+            "boot=this-start\npid=6\nlinked=0\narmed=0\nlost=0\nat=100000\n",
         ] {
             g.data(DJI, old);
             assert_eq!(g.air(), unknown, "{old}");

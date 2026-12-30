@@ -1,4 +1,4 @@
-//! The small pictures of the recordings. `home_player --picture` makes them (player/preview.h), one at a time, when nothing
+//! The small pictures of the recordings. `home_player --picture` makes them (home-player, preview.rs), one at a time, when nothing
 //! else runs. They are in Home's own folder and not on the card: nothing is written next to a recording.
 
 use std::ffi::OsString;
@@ -15,8 +15,9 @@ use home_ui::{child, tg, Canvas};
 
 use crate::clips::Clip;
 use crate::kit::{self, Area};
+use crate::readings::Heat;
 
-/// The largest one, as in player/preview.h
+/// The largest one, as in home-player's preview.rs
 pub const W: usize = 328;
 pub const H: usize = 185;
 /// So many are kept, of all cards: 24 MB at most. The oldest go first
@@ -160,7 +161,7 @@ pub struct Quiet {
     pub playing: bool,
     /// A PC watches the screen, or another program shows its picture. Not one that only waits for somebody
     pub sharing: bool,
-    pub hot: bool,
+    pub heat: Heat,
     /// The goggles' storage: others need the rest
     pub full: bool,
     /// A key was just pressed, on a page where nobody waits for a picture
@@ -179,7 +180,8 @@ impl Quiet {
             (self.aircraft, "DJI drone may be active"),
             (self.playing, "Playback or export running"),
             (self.sharing, "Screen in use"),
-            (self.hot, "High temperature"),
+            (self.heat == Heat::Hot, "High temperature"),
+            (self.heat == Heat::Unknown, "Temperature unknown"),
             (self.full, "Storage almost full"),
         ];
         all.iter().find(|(is, _)| *is).map(|(_, why)| *why)
@@ -444,7 +446,8 @@ mod tests {
             Quiet { aircraft: true, ..quiet },
             Quiet { playing: true, ..quiet },
             Quiet { sharing: true, ..quiet },
-            Quiet { hot: true, ..quiet },
+            Quiet { heat: Heat::Hot, ..quiet },
+            Quiet { heat: Heat::Unknown, ..quiet },
             Quiet { full: true, ..quiet },
             Quiet { keys: true, ..quiet },
         ] {
@@ -552,13 +555,15 @@ mod tests {
         fs::set_permissions(root.path("player"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let (program, card, clips) = (root.path("player"), root.path("card"), [clip("A.MOV", 9)]);
         let mut album = Album::new(root.path("own"));
-        let mut around = Around { program: &program, card: &card, clips: &clips, open: true, quiet: Quiet { hot: true, ..Quiet::default() }, ms: 0, now: 1000 };
+        let mut around =
+            Around { program: &program, card: &card, clips: &clips, open: true, quiet: Quiet { heat: Heat::Hot, ..Quiet::default() }, ms: 0, now: 1000 };
         for _ in 0..3 {
             album.step(&around);
         }
         assert_eq!((&album.said[..], album.waits()), (&["High temperature".to_string()][..], None));
         around.ms += LASTS_MS;
         assert!(album.step(&around) && album.waits() == Some("High temperature") && !album.step(&around));
+        assert_eq!(Quiet { heat: Heat::Unknown, ..Quiet::default() }.why(), Some("Temperature unknown"));
         around.quiet = Quiet { keys: true, ..Quiet::default() };
         album.step(&around);
         assert_eq!(album.said.len(), 1);

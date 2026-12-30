@@ -178,7 +178,7 @@ mod tests {
     use crate::home::Dji;
     use crate::list::reach_test::installed;
 
-    const LIST: &str = "craft=none||mini\ncraft=analog|R5|robin 65\ncraft=fpvos|CH 15|finch\n";
+    const LIST: &str = "craft=none||mini\ncraft=analog|R5|Swift 75\ncraft=fpvos|CH 15|Martin\n";
 
     fn with(text: &str) -> Home<'static> {
         Home { fleet: parse(text), link: Dji { linked: Some(false), ..Dji::default() }, ..installed() }
@@ -279,17 +279,17 @@ mod tests {
 
     #[test]
     fn one_of_the_list_is_edited() {
-        let mut h = with(&format!("craft=analog|F4|robin 65\n{LIST}"));
+        let mut h = with(&format!("craft=analog|F4|Swift 75\n{LIST}"));
         // of two with the name the one on that channel
         for (channel, at) in [("R5", 2), ("F4", 0), ("R3", 0)] {
-            runs(&mut h, Source::Analog, channel, "robin 65", Some(true));
+            runs(&mut h, Source::Analog, channel, "Swift 75", Some(true));
             assert_eq!(press(&h, CURRENT, Key::Ok), [Wish::Edit(at), Wish::Go(Place::Craft, 0)], "{channel}");
         }
-        assert_eq!(first(&h), (false, "In list: robin 65".into(), "Edit".into()));
+        assert_eq!(first(&h), (false, "In list: Swift 75".into(), "Edit".into()));
         // its radio says that it is on
         h.receiver.running = None;
         h.calls.on = vec![3];
-        assert_eq!((first(&h).1, press(&h, CURRENT, Key::Ok)), ("In list: finch".into(), vec![Wish::Edit(3), Wish::Go(Place::Craft, 0)]));
+        assert_eq!((first(&h).1, press(&h, CURRENT, Key::Ok)), ("In list: Martin".into(), vec![Wish::Edit(3), Wish::Go(Place::Craft, 0)]));
         h.calls.on = vec![9];
         assert_eq!(first(&h), off("No drone"));
     }
@@ -299,7 +299,7 @@ mod tests {
         let mut h = with(LIST);
         runs(&mut h, Source::Analog, "R5", "", Some(true));
         draft(&mut h);
-        assert_eq!((current(&h).rows.last().unwrap().state.as_ref(), rows(&h).last().unwrap().as_str()), ("Same receiver and channel", "Edit robin 65: ›"));
+        assert_eq!((current(&h).rows.last().unwrap().state.as_ref(), rows(&h).last().unwrap().as_str()), ("Same receiver and channel", "Edit Swift 75: ›"));
         assert_eq!(press_current(&h, TWIN, Key::Ok), [Wish::Edit(1), Wish::Go(Place::Craft, 0)]);
         h.receiver.running = None;
         linked(&mut h, "Avata 2", "b2");
@@ -318,7 +318,7 @@ mod tests {
         assert_eq!((first(&h), press(&h, CURRENT, Key::Ok)), (off("List full"), vec![]));
         h.draft = Some(Craft::default());
         assert_eq!(press_current(&h, SAVE, Key::Ok), []);
-        runs(&mut h, Source::Analog, "R5", "robin 65", Some(true));
+        runs(&mut h, Source::Analog, "R5", "Swift 75", Some(true));
         assert_eq!(press(&h, CURRENT, Key::Ok), [Wish::Edit(1), Wish::Go(Place::Craft, 0)]);
     }
 
@@ -354,7 +354,7 @@ mod tests {
     /// Started after power-on as it is called now
     #[test]
     fn the_last_one_has_its_name() {
-        for (last, name) in [("last=analog|F4|\n", "Analog drone"), ("last=analog|R5|robin 65\n", "robin 65")] {
+        for (last, name) in [("last=analog|F4|\n", "Analog drone"), ("last=analog|R5|Swift 75\n", "Swift 75")] {
             let mut h = with(&format!("{last}{LIST}"));
             runs(&mut h, Source::Analog, "F4", "", Some(true));
             draft(&mut h);
@@ -365,7 +365,7 @@ mod tests {
     /// One with a number is offered, too, when what is received has none
     #[test]
     fn a_recognised_one_may_be_it() {
-        let mut h = with("craft=none||mini\npaired=0|0|a1\ncraft=none||Avata 2\npaired=0|0|b2\ncraft=fpvos|CH 15|finch\npaired=0|0|c3\n");
+        let mut h = with("craft=none||mini\npaired=0|0|a1\ncraft=none||Avata 2\npaired=0|0|b2\ncraft=fpvos|CH 15|Martin\npaired=0|0|c3\n");
         runs(&mut h, Source::Fpvos, "CH 15", "", Some(true));
         draft(&mut h);
         assert_eq!(press_current(&h, TWIN, Key::Ok), [Wish::Edit(2), Wish::Go(Place::Craft, 0)]);

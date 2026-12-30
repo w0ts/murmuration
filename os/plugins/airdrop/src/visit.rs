@@ -36,12 +36,15 @@ impl Serving {
         }
         self.is_live(client);
         let head = answer::live_head().bytes;
-        Some(Does::Visit(Viewer::new(head, false)))
+        let mut viewer = Viewer::new(head, false);
+        // a receiver's picture alone, see [`Show::feed`]
+        viewer.may_small = true;
+        Some(Does::Visit(viewer))
     }
 
     /// A receiver runs, and nothing forbids it to anybody.
     fn has_feed(&self) -> bool {
-        May::around(&self.config.card) == May::Slowly && Feed::find(&self.config.root()).is_some()
+        self.around.may == May::Slowly && Feed::find(&self.config.root()).is_some()
     }
 
     fn has_guests(&mut self) -> bool {
@@ -106,7 +109,7 @@ impl Serving {
         if self.visitors() == 0 {
             return;
         }
-        if May::around(&self.config.card) != May::Slowly {
+        if self.around.may != May::Slowly {
             return self.send_away();
         }
         if let Some(show) = &self.guests {
@@ -119,9 +122,14 @@ impl Serving {
         }
     }
 
+    /// The first page is theirs.
+    pub(super) fn has_visitors_page(&self) -> bool {
+        self.config.video || self.is_open()
+    }
+
     /// Where the login page asks again: the first page would only show the video.
     pub(super) fn way_in(&self) -> &'static str {
-        if self.config.video {
+        if self.has_visitors_page() {
             LOGIN
         } else {
             RECORDINGS

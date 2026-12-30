@@ -24,7 +24,7 @@ pub fn is_safe(home: &Path, proc: &Path) -> Result<(), &'static str> {
         Radio::Receiver(_) => return Err("Receiver running"),
         Radio::Unclear(_) => return Err("Receiver status unknown"),
     }
-    let Some(dji) = Dji::said(home, boot) else {
+    let Some(dji) = Dji::said(home, proc, boot) else {
         return Err(UNKNOWN);
     };
     let is_alive = |pid: u32| proc.join(pid.to_string()).exists();
@@ -63,12 +63,19 @@ mod tests {
             fs::create_dir_all(folder).unwrap();
         }
         fs::write(proc.join("sys/kernel/random/boot_id"), "abc\n").unwrap();
+        fs::write(proc.join("uptime"), "100.00 1.00\n").unwrap();
         let says = |text: &str| {
             fs::write(home.join("run/radio/dji"), text).unwrap();
             is_safe(&home, &proc).is_ok()
         };
         assert!(is_safe(&home, &proc).is_err(), "nobody says anything");
-        assert!(says("boot=abc\npid=5\nlinked=0\narmed=0\nlost=0\n"));
+        assert!(says(
+            "boot=abc\npid=5\nlinked=0\narmed=0\nlost=0\nat=100000\n"
+        ));
+        assert!(
+            !says("boot=abc\npid=5\nlinked=0\narmed=0\nlost=0\nat=89000\n"),
+            "an old word"
+        );
         for bad in [
             "boot=old\npid=5\nlinked=0\narmed=0\nlost=0\n",
             "boot=abc\npid=6\nlinked=0\narmed=0\nlost=0\n",
@@ -76,7 +83,7 @@ mod tests {
         ] {
             assert!(!says(bad), "{bad}");
         }
-        let good = "boot=abc\npid=5\nlinked=0\narmed=0\nlost=0\n";
+        let good = "boot=abc\npid=5\nlinked=0\narmed=0\nlost=0\nat=100000\n";
         // one that came later says itself where it is
         let its = dir.join("vendor/tinkerglass/current/mods/fifth/assets");
         fs::create_dir_all(&its).unwrap();
@@ -113,6 +120,7 @@ mod tests {
             fs::create_dir_all(folder).unwrap();
         }
         fs::write(proc.join("sys/kernel/random/boot_id"), "abc\n").unwrap();
+        fs::write(proc.join("uptime"), "100.00 1.00\n").unwrap();
         // the user has answered for the second loss
         fs::write(home.join("run/radio/answered"), "boot=abc\nlost=2\n").unwrap();
         for (rest, says) in [
@@ -141,7 +149,7 @@ mod tests {
             ("linked=0\narmed=0\nlost=", Err(UNKNOWN)),
             ("linked=0\narmed=0\nlost=-1", Err(UNKNOWN)),
         ] {
-            let text = format!("boot=abc\npid=5\n{rest}\n");
+            let text = format!("boot=abc\npid=5\n{rest}\nat=100000\n");
             fs::write(home.join("run/radio/dji"), text).unwrap();
             assert_eq!(is_safe(&home, &proc), says, "{rest:?}");
         }

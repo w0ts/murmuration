@@ -95,6 +95,9 @@ pub struct Info {
     /// See [`Info::before_network`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub before_network: bool,
+    /// See [`Info::follows`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follows: Vec<String>,
 }
 
 /// The interface may still change until our own plugins work on it.
@@ -115,6 +118,7 @@ impl Info {
             reads_card: false,
             sends_screen: false,
             before_network: false,
+            follows: vec![],
         }
     }
     pub fn needs(mut self, need: Need) -> Self {
@@ -148,6 +152,12 @@ impl Info {
     /// status, and again when this is switched on later. A status that does not come holds it up for a while only.
     pub fn before_network(mut self) -> Self {
         self.before_network = true;
+        self
+    }
+    /// It works for these others: it is on while one of them is, and has no switch and no start at power-on of its own. When it ends by
+    /// itself the core starts it again after a while.
+    pub fn follows(mut self, others: &[&str]) -> Self {
+        self.follows = others.iter().map(|id| id.to_string()).collect();
         self
     }
     pub fn clears(mut self) -> Self {
@@ -340,6 +350,7 @@ pub struct Core {
     network: Option<Network>,
     folder: PathBuf,
     failed: bool,
+    rests: bool,
 }
 
 impl Core {
@@ -399,6 +410,12 @@ impl Core {
     /// It is done: the core switches it off.
     pub fn close(&mut self) {
         self.out.send(&wire::ToCore::Close);
+    }
+    /// It has nothing to do until the user presses a row: its process ends, with [`Plugin::stop`], and starts for the next press. It is
+    /// on all that time, with its last status and page, so say it only when neither can become wrong without a press, and when nothing
+    /// it knows would be missed. A change of a setting or the network does not start it. One that others need goes on.
+    pub fn rest(&mut self) {
+        self.rests = true;
     }
     /// It cannot go on: it is switched off, and the user sees why.
     pub fn fail(&mut self, why: &str) {

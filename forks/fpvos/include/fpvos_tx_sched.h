@@ -312,6 +312,23 @@ static inline int fpvos_sched_desc_safe(const uint32_t *desc, uint32_t n, uint32
     return pa_on == 0u && txdfe_on == 0u;
 }
 
+/* A program for a dry run: waits and an SPI bank select only, and an end of its own. Without the end the sequencer could run on into what an
+ * earlier program left in its memory. flags: with FPVOS_SCHED_F_WAIT the wait is written over words 2 to 5, so an end there is none. */
+static inline int fpvos_sched_n3_quiet(const uint32_t *spi, uint32_t sc, const uint32_t *desc, uint32_t dc, uint32_t flags) {
+    const uint32_t kept = (flags & FPVOS_SCHED_F_WAIT) ? FPVOS_SCHED_WAIT_IDX + FPVOS_SCHED_WAIT_WORDS : 0u;
+    int ends = 0;
+    for (uint32_t i = 0u; i < sc; i++) {
+        if (spi[i] != 0x0780u && spi[i] != 0x7c00u) return 0;
+    }
+    for (uint32_t i = 0u; i < dc; i++) {
+        uint32_t w = desc[i];
+        if (w == 0x10000000u && i >= kept) ends = 1;
+        if ((i == 0u && w == 0x383c0028u) || w == 0x10000000u || w <= 0xffffu) continue;
+        if ((w & 0xf8070000u) != 0x90000000u || (w & 0xffffu) + ((w >> 19) & 0x3fu) + 2u > sc) return 0;
+    }
+    return ends;
+}
+
 /* A slot's 36-word TXDFE descriptor must DMA exactly that slot: qword offset (words 33/34)
  * relative to 0x73100000, sample count (word 35 low 18 bits) and 1024-sample symbols
  * (word 1 bits 14..23). */

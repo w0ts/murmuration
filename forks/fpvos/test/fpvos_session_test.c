@@ -58,9 +58,13 @@ static void policy(void) {
         assert(fpvos_session_again(&p, FPVOS_END_PAIRING, 9000));
         assert(fpvos_session_again(&p, FPVOS_END_SETTING, 9000));
         assert(fpvos_session_again(&p, FPVOS_END_NO_MODE, 9000));
+        assert(fpvos_session_again(&p, FPVOS_END_HOT, 9000)); /* they cool down */
     }
     for (int i = 1; i < FPVOS_SESSION_FAILS; i++) assert(fpvos_session_again(&p, i & 1 ? FPVOS_END_RADIO : -SIGSEGV, 5000));
     assert(!fpvos_session_again(&p, FPVOS_END_STREAM, 5000));
+    p.fails = 0;
+    for (int i = 1; i < FPVOS_SESSION_FAILS; i++) assert(fpvos_session_again(&p, FPVOS_END_BLIND, 5000));
+    assert(!fpvos_session_again(&p, FPVOS_END_BLIND, 5000)); /* a broken sensor stays broken */
     for (int i = 0; i < 100; i++) assert(fpvos_session_again(&p, -SIGSEGV, FPVOS_SESSION_STEADY_MS));
 }
 

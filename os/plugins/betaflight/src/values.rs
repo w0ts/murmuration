@@ -541,9 +541,10 @@ impl Spot {
     }
 }
 
-/// Only letters that Betaflight's own font has.
+/// Only letters that Betaflight's own font has, and that its command line takes: else no backup brings the name back.
 pub fn is_name(name: &str) -> bool {
-    name.len() <= NAME_MAX && name.bytes().all(|b| (32..127).contains(&b)) && name.trim() == name
+    let is_good = |b: u8| (32..127).contains(&b) && !matches!(b, b'#' | b'?');
+    name.len() <= NAME_MAX && name.bytes().all(is_good) && name.trim() == name
 }
 
 /// The first thing in `to` that is out of its limits and was not so in `from`.

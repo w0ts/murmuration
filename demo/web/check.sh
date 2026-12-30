@@ -43,7 +43,7 @@ run mac "wait:1200,say:silent before the first click,is:!goggles.sound.on&&$NOTE
 EYE="is:(()=>{const p=$D.querySelector('canvas').getContext('2d').getImageData(700%60%1%1).data;return p[2]>110})()"
 run mac "wait:1200,click:1463:76,wait:1100,say:the front camera shows a landscape,$EYE,moves:600,say:it is soft behind a button,is:$(rough 1410 760 60 160)<4,shot:camera,fps:moving,later:130000,say:the landscape rests,stands:800,click:1463:76,wait:900,say:the eye takes it away,is:!(${EYE#is:}),motion:less,click:1463:76,wait:1300,say:the landscape stands without motion,$EYE,stands:800"
 run tall "wait:2500,fps:moving,tap:253:839,wait:1200,say:a recording plays on a phone,is:$FILM.goes,shot:film,fps:moving,back-button,wait:500,tap:1463:76,wait:1200,shot:camera,fps:moving"
-run mac "wait:1200,click:1556:76,wait:300,say:Status has the version of the tree,is:goggles.world.read('vendor/tinkerglass/current/index').includes('\nversion $(cat out/version)\n'),shot:status,web:/settings,say:Status says it,is:$D.body.textContent.includes('$(cat out/version)')"
+run mac "wait:1200,click:1556:76,wait:300,say:Status has the version of the tree,is:goggles.world.read('vendor/tinkerglass/current/index').includes('\nversion $(cat out/version)\n'),shot:status,web:/settings,say:Status says its number and its name,is:'$(cat out/version)'.split(/-(.*)/).slice(0%2).every((part) => $D.body.textContent.includes(part))"
 node web/private.mjs out/index.html & pids+=($!)
 settle
 # one file of about 4 MB, and never a word to the visitor's own camera or microphone

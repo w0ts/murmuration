@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* cc -std=gnu11 -Wall -Wextra -o gate_test test/gate_test.c && ./gate_test <an empty folder> */
+/* cc -std=gnu11 -Wall -Wextra -I <tinkerglass>/device/sdk -o gate_test test/gate_test.c && ./gate_test <an empty folder> */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -25,6 +25,13 @@ static void drop(const char *name) {
     char path[400];
     snprintf(path, sizeof path, "%s/%s", g_root, name);
     assert(unlink(path) == 0);
+}
+
+static void says(const char *text, int age) {
+    char all[400];
+    snprintf(all, sizeof all, "%s", text);
+    assert(tg_dji_stamp(all, sizeof all, tg_dji_now_ms() - age) == 0);
+    put("run/radio/dji", all);
 }
 
 static void folders(void) {
@@ -56,7 +63,14 @@ static void link_is_free_only_when_all_is_known(void) {
 
 static void files(void) {
     assert(gate_look(g_root, BOOT, 7) == GATE_UNKNOWN);
-    put("run/radio/dji", SAYS("linked=0\narmed=0\nlost=0\nowes=0\n"));
+    static const char nobody[] = SAYS("linked=0\narmed=0\nlost=0\nowes=0\n");
+    says(nobody, 11000);                    /* the user interface hangs */
+    assert(gate_look(g_root, BOOT, 7) == GATE_UNKNOWN);
+    says(SAYS("linked=1\narmed=0\nlost=0\nowes=0\n"), 11000);
+    assert(gate_look(g_root, BOOT, 7) == GATE_AIRCRAFT);
+    put("run/radio/dji", nobody);           /* without its time, or cut off */
+    assert(gate_look(g_root, BOOT, 7) == GATE_UNKNOWN);
+    says(nobody, 7300);                     /* slow for 5 s */
     assert(gate_look(g_root, BOOT, 7) == GATE_FREE);
     put("run/radio/flying", "1\n");
     assert(gate_look(g_root, BOOT, 7) == GATE_AIRCRAFT);

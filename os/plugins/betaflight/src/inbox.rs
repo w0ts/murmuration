@@ -56,6 +56,11 @@ impl<T> Inbox<T> {
         self.ring.notify_one();
     }
 
+    /// Whoever is in the middle of something long looks here.
+    pub fn is_ended(&self) -> bool {
+        self.lock().ended
+    }
+
     pub fn next(&self, patience: Duration) -> Next<T> {
         let is_quiet = |s: &mut State<T>| s.order.is_none() && !s.ended;
         let waited = self

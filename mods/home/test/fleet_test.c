@@ -57,7 +57,7 @@ int main(void) {
     snprintf(path, sizeof path, "%s/aircraft", dir);
 
     CHECK(fleet_load(path).n == 0 && !fleet_load(path).resume && !fleet_load(path).has_last);
-    const fleet f = fleet_parse("resume=1\nlast=analog|R5|robin 65\nreceiver=open_ofdm|F4|\ncraft=none||mini\ncraft=analog|R5|robin 65\ncraft=fpvos|CH 15|finch\n");
+    const fleet f = fleet_parse("resume=1\nlast=analog|R5|Swift 75\nreceiver=open_ofdm|F4|\ncraft=none||mini\ncraft=analog|R5|Swift 75\ncraft=fpvos|CH 15|Martin\n");
     CHECK(f.n == 3 && f.resume && f.has_last && craft_same(&f.last, &f.c[1]));
     CHECK(f.c[0].src == SRC_DJI && !strcmp(f.c[2].channel, "CH 15") && !strcmp(f.receiver[SRC_HDZERO], "F4"));
     CHECK(!strcmp(f.receiver[SRC_ANALOG], "R5"));

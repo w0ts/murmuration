@@ -59,7 +59,7 @@ fn by_hand(w: &World) {
     for label in ["Manual setup", "Analog"] {
         choose(&mut app, label);
     }
-    assert_eq!((app.place, names(&app)), (Place::Craft, vec!["mini", "robin 65", "finch", "maxi", "Analog drone"]));
+    assert_eq!((app.place, names(&app)), (Place::Craft, vec!["mini", "Swift 75", "Martin", "maxi", "Analog drone"]));
     choose(&mut app, "Receiver");
     assert_eq!(app.fleet.crafts[4].source, Source::Fpvos);
     press(&mut app, Key::Back);
@@ -106,7 +106,7 @@ fn the_current_one(w: &World) {
     app.keep_typed();
     assert_eq!((app.place, app.fleet.crafts.len()), (Place::Current, 4));
     choose(&mut app, "Save");
-    assert_eq!((app.place, app.focus.at, names(&app)), (Place::Home, 4, vec!["mini", "robin 65", "finch", "maxi", "whoop"]));
+    assert_eq!((app.place, app.focus.at, names(&app)), (Place::Home, 4, vec!["mini", "Swift 75", "Martin", "maxi", "whoop"]));
     let c = &app.fleet.crafts[4];
     assert_eq!((c.source, c.channel.as_str()), (Source::Analog, "R5"));
     assert!(fs::read_to_string(app.places.fleet()).unwrap().ends_with("craft=analog|R5|whoop\n"));
@@ -144,7 +144,7 @@ fn on_djis_link(w: &World) {
     plus(&mut app);
     choose(&mut app, "Current drone");
     choose(&mut app, "Save");
-    assert_eq!((app.place, names(&app)), (Place::Home, vec!["robin 65", "finch", "Avata 2"]));
+    assert_eq!((app.place, names(&app)), (Place::Home, vec!["Swift 75", "Martin", "Avata 2"]));
     assert_eq!(app.fleet.crafts[2].id, "DJI123");
     later(&mut app, 6000);
     assert!(!app.search.is_open() && app.place == Place::Home, "it asks about the one that was just saved");

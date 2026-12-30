@@ -1,18 +1,26 @@
 //! Betaflight setup: a flight controller on the goggles' USB-C port, without a computer. What it can do and its order are those
 //! of "Betaflight Configurator" for tinkerglass by kalabayevaltair (AGPL-3.0-or-later), written anew.
 
+mod backup;
+mod backup_page;
 mod change;
+mod cli;
 mod craft;
 mod desk;
 mod fc;
 mod find;
 mod inbox;
+mod journal;
 mod keep;
 mod line;
 mod list;
+mod look;
 mod msp;
 mod profiles;
 mod record;
+mod rows;
+mod settings;
+mod shelf;
 mod state;
 #[cfg(test)]
 mod testing;
@@ -28,6 +36,7 @@ use tg_air::Air;
 use tg_plugin::{Core, Info, Page, Plugin, Result, Setting, Tone};
 
 use desk::Desk;
+use rows::in_lines;
 use work::{Order, Seen, Work};
 
 const NAME: &str = "craft_name";
@@ -75,7 +84,9 @@ pub struct Betaflight<P = Goggles> {
 impl<P: Place> Betaflight<P> {
     fn show(&mut self, core: &mut Core) {
         let seen = self.work.seen();
-        if seen.session != self.seen.session || seen.craft.is_none() {
+        let air = Air::look(&self.root);
+        let is_lost = seen.craft.is_none() && self.seen.craft.is_some();
+        if seen.session != self.seen.session || is_lost {
             self.desk.clear();
         }
         if profiles(&seen) != profiles(&self.seen) && seen.session == self.seen.session {
@@ -85,11 +96,15 @@ impl<P: Place> Betaflight<P> {
             if let Some(said) = &seen.said {
                 let is_begun = seen.kept.as_ref().is_some_and(|k| k.begun.is_some());
                 self.desk.done(said, is_begun);
-                core.log(said.as_ref().unwrap_or_else(|why| why));
+                let said = said.as_ref().unwrap_or_else(|why| why);
+                if !said.is_empty() {
+                    core.log(said);
+                }
             }
+            self.desk.propose(&seen, air);
         }
         self.seen = seen;
-        let page = self.desk.page(&self.seen, Air::look(&self.root));
+        let page = in_lines(self.desk.page(&self.seen, air));
         if self.page.as_ref() != Some(&page) {
             core.page(page.clone());
             self.status(core);
@@ -115,6 +130,7 @@ impl<P: Place> Plugin for Betaflight<P> {
                 Setting::text(NAME, "New craft name", "")
                     .help("Up to 16 characters. Applied by Craft name"),
             )
+            .reads_card()
             .tick(Duration::from_millis(300))
     }
 

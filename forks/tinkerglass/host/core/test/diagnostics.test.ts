@@ -240,6 +240,7 @@ const SECRET_FILES = [
   "data/tinkerglass/run/airplay/pairings.json",
   "data/tinkerglass/run/core/choices.new",
   "data/tinkerglass/data/network/hotspot-password",
+  "data/tinkerglass/data/share/link",
   "data/tinkerglass/data/network/hostapd.conf",
   "data/tinkerglass/data/network/wpa_supplicant.conf",
   "data/tinkerglass/data/core/choices.json",
@@ -667,14 +668,14 @@ test("names of networks, drones and phones are taken from where they are kept, a
       writeFileSync(join(root, file), data);
     };
     const home = "data/tinkerglass/data/home";
-    put(`${home}/aircraft`, "last=analog|R5|Blue Whoop\ncraft=analog|R5|Blue Whoop\ncraft=fpvos|CH 15|crux|3\ncraft=none||m7\npaired=1|0|madeupid9\ncraft=none||DJI\nreceiver=analog|R5|1\n");
+    put(`${home}/aircraft`, "last=analog|R5|Blue Whoop\ncraft=analog|R5|Blue Whoop\ncraft=fpvos|CH 15|Merlin|3\ncraft=none||m7\npaired=1|0|madeupid9\ncraft=none||DJI\nreceiver=analog|R5|1\n");
     put("data/tinkerglass/data/core/choices.json", JSON.stringify({ network: { "ssid": 'The "Attic" net', "ssid-2": "Ab", "ssid-3": "7", name: "Goggles of Ann", mode: "hotspotless" } }));
     put("data/tinkerglass/data/network/wpa_supplicant.conf", 'network={\n ssid="quo"ted"\n}\nnetwork={\n ssid=5ac3bc726963686e6574\n}\n');
     put("data/tinkerglass/data/network/last", "Only Here\n");
     put("data/tinkerglass/run/network/dnsmasq.leases", "1798500000 02:0a:0b:0c:0d:0e 192.168.77.5 Anns-Pocket 01:02\n1798500000 02:0a:0b:0c:0d:0f 192.168.77.6 * *\n");
     const page = "title=Blue Whoop\n";
     put("data/tinkerglass/run/home/here", page);
-    const names = ["Blue Whoop", "crux|3", "m7", "madeupid9", 'The "Attic" net', 'The \\"Attic\\" net', "Ab", "Goggles of Ann", 'quo"ted', "Z\u00fcrichnet", "Z\\xc3\\xbcrichnet", "Only Here", "Anns-Pocket"];
+    const names = ["Blue Whoop", "Merlin|3", "m7", "madeupid9", 'The "Attic" net', 'The \\"Attic\\" net', "Ab", "Goggles of Ann", 'quo"ted', "Z\u00fcrichnet", "Z\\xc3\\xbcrichnet", "Only Here", "Anns-Pocket"];
     put("data/tinkerglass/log/tinkerglass.log", names.map((n) => `on <${n}> now\n`).join("") + "DJI and analog, slot 7, abc, Abs\n");
     const res = await collectDiagnostics(new DiagnosticsFake(root), { client: "test" });
     const entries = unzipSync(res.zip!);

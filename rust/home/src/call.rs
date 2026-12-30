@@ -226,10 +226,10 @@ pub(crate) mod tests {
             printable(&name)
         };
         assert_eq!(
-            [of(b"robin 65"), of(b""), of(b"a\0b"), of(b"\x1b[2J\n\x7f"), of("né".as_bytes()), of(&[255; 10])].map(|s| s.replace('?', "#")),
-            ["robin 65", "", "a#b", "#[2J##", "n##", "##########"]
+            [of(b"Swift 75"), of(b""), of(b"a\0b"), of(b"\x1b[2J\n\x7f"), of("né".as_bytes()), of(&[255; 10])].map(|s| s.replace('?', "#")),
+            ["Swift 75", "", "a#b", "#[2J##", "n##", "##########"]
         );
-        assert_eq!([name_of("robin 65"), name_of(" ten letters "), name_of("  ")], [Some(*b"robin 65\0\0"), Some(*b"ten letter"), None]);
+        assert_eq!([name_of("Swift 75"), name_of(" ten letters "), name_of("  ")], [Some(*b"Swift 75\0\0"), Some(*b"ten letter"), None]);
         assert_eq!(name_of("123456789é"), Some(*b"123456789\0"), "never half a letter");
         assert_eq!(name_of("123456789 x"), Some(*b"123456789\0"), "no space at the end");
     }

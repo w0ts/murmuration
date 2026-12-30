@@ -1,6 +1,7 @@
 //! Home itself: what it knows, where it is, and what it does when a page wants something. The pages are home-pages, who has the
 //! radio is home-radio, and the screen and the buttons are home-ui.
 
+mod all_drones;
 mod auto_record;
 mod backdrop;
 mod bar;
@@ -287,6 +288,7 @@ pub struct App {
     engine: String,
     receive: Receive,
     search: Search,
+    all_drones: all_drones::Runs,
     /// fpvOS pairs as soon as its picture has the screen
     pair: bool,
     bar: Bar,
@@ -391,6 +393,7 @@ impl App {
             engine: String::new(),
             receive: Receive::new(places.root.clone()),
             search: Search::new(false),
+            all_drones: all_drones::Runs::default(),
             pair: false,
             bar: Bar::default(),
             lost: None,

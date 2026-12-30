@@ -37,5 +37,6 @@ pub fn goggles(dir: &Path) {
         fs::write(dir.join("fake").join(file), text).unwrap();
     }
     fs::write(dir.join("proc/sys/kernel/random/boot_id"), "abc\n").unwrap();
+    fs::write(dir.join("proc/uptime"), "100.00 1.00\n").unwrap();
     fs::write(dir.join("log"), "").unwrap();
 }

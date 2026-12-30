@@ -101,6 +101,8 @@ pub struct Around<'a> {
     pub refusal: &'a dyn Fn(&str, Source, &str) -> Option<String>,
     /// That process lives
     pub lives: &'a dyn Fn(i32) -> bool,
+    /// ms since power-on, also those asleep; None: it cannot be read. For how old a word is
+    pub up: &'a dyn Fn() -> Option<i64>,
 }
 
 /// One turn: what there is, the switch, and what is wanted of the rest of Home
@@ -200,6 +202,8 @@ pub struct Receive {
     /// When Home began and could not know whether there had been one
     pub unknown_at: Option<i64>,
     pub dji: DjiLink,
+    /// When tg-listen last had the radio (all_drones.rs). It asked DJI's radio before it took it
+    pub listened: Option<i64>,
     pub asking: Asking,
     dji_asks: dji_ask::DjiAsks,
     /// The next stop is one that the user wants although an aircraft is armed

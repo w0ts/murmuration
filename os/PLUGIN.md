@@ -30,7 +30,7 @@ impl Plugin for Hello {
 | `network` | the network came, changed or went, or the goggles got another name |
 | `pressed` | a row of its page was pressed |
 | `clear` | in a process of its own, after the plugin crashed, hung or was ended by force. Only with `.clears()`, see below |
-| `stop` | switched off, or the core is gone: give everything back. 20 s at most, 4 s when the goggles go off |
+| `stop` | switched off, or the core is gone: give everything back. 20 s at most (the video feed 30, for DJI's encoder), 4 s when the goggles go off |
 | `end` | instead of `stop`, for a plugin that may not manage to give everything back: the user sees its error, and the state is `failed` |
 
 Only `info` and `start` are required. None may block for long: work that waits goes into a thread.
@@ -39,12 +39,18 @@ Only `info` and `start` are required. None may block for long: work that waits g
 
 `status` (tone, a word, a line), `page` (a note and rows), `setting` and `is_on`, `change` (its own settings, all of
 these or none), `network`, `give_network` (only the plugin
-that makes it), `folder` (its own, for the time it runs), `log`, `close` (done), `fail` (cannot go on, with the reason for the user).
+that makes it), `folder` (its own, for the time it runs), `log`, `close` (done),
+`rest` (nothing to do until it is pressed), `fail` (cannot go on, with the reason for the user).
 
 ## States
 
 `off` → `waiting` (for what it needs) → `starting` → `on` → `stopping` → `off`, or `failed` with a reason. Nothing starts again by itself
 after `failed`; the user switches it on again.
+
+**At rest:** a plugin that only waits for a press of its page says `rest`. Its process ends with `stop`, it stays `on` with its last status and
+page, and the next press starts it and is handed to it after `start`. Say it only when the status stays true without the plugin and nothing
+it remembers is lost (PC display does not while a DJI aircraft is there or the user has answered for one). A port or a file that others look
+for is gone too. One that gives the network, or comes before it, never rests.
 
 **Network first:** with `.needs(Need::Network)` the core first switches on the plugin that gives the network, and `start` runs once
 there is an address. When the network goes, the plugin stops; it waits and starts again if the network is coming back.
@@ -88,6 +94,9 @@ with `Need::Card` that crashed less than 15 s before that waits for the card, in
 secret never reaches the screen; never put one into a status, a log line or an error. The password of a name gets `.goes_with(key)`: when
 the user empties the name, the core forgets the password too. For a list, as Network's known networks: a `choice` for which one is shown, and
 the settings of each with `.only_with` that choice. Home needs nothing new for it.
+
+A plugin that only works for others says `.follows(&["airdrop", ...])`: it has no switch, starts with the first of them and ends with the
+last. When it crashed it is tried again after 10 s. `plugins/share` is one.
 
 ## When it goes wrong
 

@@ -52,7 +52,7 @@ fn drone(b: &Bench, linked: i32, lost: i32) {
     says(
         b,
         "dji",
-        &format!("pid=5\nlinked={linked}\narmed=0\nlost={lost}\n"),
+        &format!("pid=5\nlinked={linked}\narmed=0\nlost={lost}\nat=100000\n"),
     );
 }
 fn times(b: &Bench, line: &str) -> usize {

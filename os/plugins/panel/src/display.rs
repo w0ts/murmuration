@@ -66,7 +66,7 @@ pub struct Matrix {
     pub off: (i32, i32),
 }
 
-const BT709: Matrix = Matrix {
+pub const BT709: Matrix = Matrix {
     m: [1192, 0, 1836, 1192, -218, -546, 1192, 2163, 0],
     off: (16, 128),
 };
@@ -131,6 +131,20 @@ impl Plane {
             self.order = number(rest).unwrap_or(0);
         }
     }
+}
+
+/// Of the video's layer: pictures left out, and refreshes without a new one, both since it began.
+pub fn video_facts(text: &str) -> (Option<u64>, Option<u64>) {
+    let of_video = |line: &&str| line.strip_prefix("plane ").and_then(number) == Some(VIDEO);
+    let mut lines = ours(text).lines().map(str::trim);
+    if lines.find(of_video).is_none() {
+        return (None, None);
+    }
+    let line = lines
+        .take_while(|line| !line.starts_with("plane "))
+        .find(|line| line.starts_with("frame total drop: "));
+    let get = |key| line.and_then(|line| number(after(line, key)?));
+    (get("total drop: "), get("total repeat: "))
 }
 
 /// What changes when a layer is drawn, moved, or comes and goes. The controller's own copy is not one, and it counts always.
@@ -348,4 +362,4 @@ pub fn shape(planes: &[Plane]) -> Vec<(u32, bool, usize, usize, String)> {
 
 #[cfg(test)]
 #[path = "display_tests.rs"]
-mod tests;
+pub mod tests;

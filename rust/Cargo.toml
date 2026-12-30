@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["ui", "radio", "disk", "flock", "home", "app"]
+members = ["ui", "radio", "disk", "flock", "ear", "home", "app", "player", "player/edge"]
 
 [workspace.package]
 version = "0.1.0"
@@ -18,6 +18,8 @@ home-radio = { path = "radio" }
 home-disk = { path = "disk" }
 home-flock = { path = "flock" }
 home-pages = { path = "home" }
+home-ear = { path = "ear" }
+home-player = { path = "player" }
 
 [profile.release]
 opt-level = "s"
@@ -28,6 +30,13 @@ panic = "abort"
 
 # It draws 30 or 60 pictures a second. The rest waits for the user, and is small
 [profile.release.package.home-flock]
+opt-level = 3
+
+# the radio is not DJI's while it counts
+[profile.release.package.home-ear]
+opt-level = 3
+
+[profile.test.package.home-ear]
 opt-level = 3
 
 # every order of events, in seconds

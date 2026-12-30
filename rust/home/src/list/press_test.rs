@@ -60,7 +60,7 @@ fn full<'a>(clips: &'a [Clip]) -> Home<'a> {
         service("betaflight", vec![], &[("about", "Quad, STM32F405", "16.20 V"), ("vtx", "VTX", "R5"), ("item.0", "P Roll", "45 > 50"), ("yes", "Write", "")]),
     ];
     let mut h = Home {
-        fleet: parse("craft=analog|R5|robin 6\ncraft=none||mini\n"),
+        fleet: parse("craft=analog|R5|Swift\ncraft=none||mini\n"),
         craft: Some(1),
         services: Services { list, seen: true, there: true, ..Services::default() },
         card: Card { clips, total: 1, ..Card::default() },

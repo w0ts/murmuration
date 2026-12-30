@@ -6,6 +6,7 @@ use crate::values::{shown, Part, Values};
 /// Home shows no longer note.
 const NOTE: usize = 160;
 const NAMED: usize = 2;
+pub const UNSAVED: &str = "Unsaved changes from before connecting. Save or restore them first";
 
 /// The profile that is active is neither the pilot's nor the one that was asked for: with rates or PIDs that they do not expect.
 fn astray(now: &Values, pilots: &Values, asked: &Values) -> Option<String> {
@@ -64,6 +65,26 @@ pub fn unfinished(kept: Option<&Kept>, now: &Values) -> Option<String> {
     } else {
         format!("Last change interrupted{astray}. Finish or restore")
     })
+}
+
+/// Before the first change since the flight controller was connected, a full backup is made. With changes that are not saved the
+/// restart that it needs would lose them: then only those go on, see `may_write`.
+pub fn needs_backup(kept: Option<&Kept>, is_backed: bool) -> bool {
+    !is_backed && is_left(kept, true).is_ok()
+}
+
+/// Nothing new without a backup of this connection. Changes from an earlier one are finished, saved or put back first.
+pub fn may_write(
+    kept: Option<&Kept>,
+    is_backed: bool,
+    to: &Values,
+    back: bool,
+) -> Result<(), String> {
+    let begun = kept.and_then(|k| k.begun.as_ref());
+    if is_backed || back || begun.is_some_and(|b| b.to == *to) {
+        return Ok(());
+    }
+    is_left(kept, true).map_err(|why| if begun.is_some() { why } else { UNSAVED.into() })
 }
 
 /// Before everything is kept for good. `all`: also what was changed and not saved has to be settled.

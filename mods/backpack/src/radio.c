@@ -60,8 +60,17 @@ static int taken(void) {
     return t;
 }
 
+/* A daemon that is not Network's. Both are looked at one after the other, and Network can come or go in between. It says so before its
+ * daemon runs and until that has ended: so after a daemon was seen it is asked for Network, and both once more */
+static int others_daemon(void) { return wifi_daemons() && !netmod_active(g.run) && wifi_daemons() && !netmod_active(g.run); }
+
 /* While listening: another Wi-Fi that this one cannot stay beside */
-static int disturbed(void) { return g.beside && netmod_active(g.run) ? 0 : taken(); }
+static int disturbed(void) {
+    if (!g.beside) return taken();
+    if (!others_daemon()) return 0;
+    __atomic_store_n(&g_busy_at, now_ms(), __ATOMIC_RELAXED);
+    return 1;
+}
 
 const char *radio_holder(void) {
     if (!netmod_active(g.run)) return "Goggles' Wi-Fi is on";

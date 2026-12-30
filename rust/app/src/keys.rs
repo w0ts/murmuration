@@ -40,6 +40,7 @@ impl App {
         let was = self.here();
         self.repeat = Repeat::default();
         self.key_at = self.now;
+        self.all_drones.rounds.pressed();
         if is_direction(pressed) || pressed == Key::Ok {
             self.lets_go[usize::from(pressed == Key::Ok)].pressed(pressed);
         }

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{flock, FlockOperation};
 
-pub use dji::Dji;
+pub use dji::{dji_text, Dji};
 pub use file::Receiver;
 
 /// Below the goggles' root.

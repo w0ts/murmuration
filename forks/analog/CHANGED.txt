@@ -17,6 +17,7 @@ or that of the file where it names another one.
   new      hook/side_chip.h
   changed  mod.json
   new      now_dir.h
+  new      picture_places.h
   changed  playback.c
   changed  quickbar.c
   new      radio_between.h
@@ -33,6 +34,7 @@ or that of the file where it names another one.
   changed  see_through.c
   changed  see_through.h
   new      signal_bars.h
+  changed  spectrum.h
   changed  stock_ui.c
   changed  stock_ui.h
   changed  test/channels.test.ts
@@ -56,7 +58,11 @@ or that of the file where it names another one.
   new      test/panel_blur_test.c
   new      test/radio_signs.test.ts
   new      test/radio_signs_test.c
+  new      test/scan_clock_test.c
+  new      test/scan_switch_test.c
+  changed  test/screen.test.ts
   changed  test/screen_fake.c
+  new      test/screen_places_test.c
   changed  test/screen_test.c
   changed  test/service_test.c
   changed  test/settings_test.c
@@ -64,6 +70,8 @@ or that of the file where it names another one.
   new      test/side_chip_test.c
   new      test/side_direct_test.c
   new      test/side_scan_test.c
+  new      test/side_switch_test.c
+  changed  test/spectrum.test.ts
   changed  test/sync_test.c
   new      view/alive.h
   new      view/camera.c
@@ -91,6 +99,7 @@ or that of the file where it names another one.
   new      view/radio_unhang.h
   new      view/ready.h
   changed  view/scan.c
+  changed  view/scan.h
   changed  view/screen.c
   changed  view/screen.h
   changed  view/service.c
@@ -100,6 +109,7 @@ or that of the file where it names another one.
   new      view/side.h
   new      view/side_direct.h
   new      view/side_scan.h
+  new      view/side_switch.h
   new      view/step.h
   changed  view/view.c
   left out docs/screenshots/aircraft-list.png

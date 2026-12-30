@@ -25,6 +25,7 @@
 #include "fpvos_home.h"
 #include "fpvos_session.h"
 #include "fpvos_view_internal.h"
+#include "tg_dji.h"
 #include "tg_oom.h"
 
 #define POLL_MS   100
@@ -66,7 +67,9 @@ const char *fpvos_look_refused(void) {
     char text[320], by[64], boot[64];
     if (access(RADIO_ROOT "/" RADIO_FLYING_FILE, F_OK) == 0) return "Not available: drone armed";
     radio_boot_id(RADIO_BOOT_ID, boot, sizeof boot);
-    if (!boot[0] || radio_read(FILE_DJI, text, sizeof text) <= 0 || !radio_field(text, "boot", by, sizeof by) || strcmp(by, boot)) return unknown;
+    if (!boot[0] || radio_read(FILE_DJI, text, sizeof text) <= 0) return unknown;
+    (void)tg_dji_weigh(text, tg_dji_now_ms()); /* an old word may warn, never clear */
+    if (!radio_field(text, "boot", by, sizeof by) || strcmp(by, boot)) return unknown;
     const int pid = number(text, "pid", 0), linked = number(text, "linked", -1), lost = number(text, "lost", -1);
     if (pid <= 0 || (kill(pid, 0) != 0 && errno != EPERM)) return unknown; /* DJI's UI has ended: what it said is old */
     if (linked == 1) return "Not available: DJI drone connected";

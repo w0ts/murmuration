@@ -107,7 +107,7 @@ mod tests {
         let mut h = Home { fleet: parse("craft=analog|R5|quad\n"), ..Home::default() };
         assert_eq!((rows(&h, 0), rows(&h, 1)), (vec![EDIT, REMOVE], vec![]));
         // the search is for the fpvOS drones
-        let mut two = Home { fleet: parse("craft=analog|R5|quad\ncraft=fpvos|CH 15|crux\n"), ..Home::default() };
+        let mut two = Home { fleet: parse("craft=analog|R5|quad\ncraft=fpvos|CH 15|Merlin\n"), ..Home::default() };
         assert_eq!(rows(&two, 1), [MOVE, EDIT, REMOVE]);
         two.search.possible = true;
         assert_eq!((rows(&two, 0), rows(&two, 1)), (vec![MOVE, EDIT, REMOVE], vec![MOVE, EDIT, REMOVE, LOOK]));

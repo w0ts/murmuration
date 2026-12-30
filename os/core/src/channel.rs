@@ -235,6 +235,9 @@ fn act(core: &mut Supervisor, what: &str, rest: &str) -> Result<(), String> {
     if !core.has(id) {
         return Err("Not installed".into());
     }
+    if core.follows(id) && matches!(what, "on" | "off" | "power_on") {
+        return Err("No switch: on with the others".into());
+    }
     match what {
         "on" | "off" => core.switch(id, what == "on"),
         "power_on" => {

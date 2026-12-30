@@ -17,6 +17,7 @@
 #include <termios.h>
 #include <unistd.h>
 #include "radio.h"
+#include "side_switch.h"
 #include "step.h"
 #include "tg_contract.h"
 #include "../gen/tg_analog_contract.h"
@@ -530,7 +531,7 @@ static int load(const char *path, const volatile int *stop) {
     char cp_path[320];
     const char *slash = strrchr(path, '/');
     if (slash) {
-        snprintf(cp_path, sizeof cp_path, "%.*scp_hook.bin", (int)(slash + 1 - path), path);
+        snprintf(cp_path, sizeof cp_path, "%.*s%s", (int)(slash + 1 - path), path, strcmp(slash + 1, SIDE_HOOK) ? "cp_hook.bin" : SIDE_CP_HOOK);
         if (access(cp_path, R_OK) == 0) {
             cp = slurp(cp_path, CP_HOOK_MAX, &cp_n);
             if (cp && cp_n < 4) { free(cp); cp = NULL; cp_n = 0; }

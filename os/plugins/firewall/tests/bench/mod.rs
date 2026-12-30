@@ -45,14 +45,31 @@ pub fn on_the_ground(dir: &Path) {
         fs::create_dir_all(boot.parent().unwrap()).unwrap();
         fs::create_dir_all(proc.join(me.to_string())).unwrap();
         fs::write(&boot, "test-boot\n").unwrap();
+        fs::write(proc.join("uptime"), "100.00 1.00\n").unwrap();
     }
     let boot = fs::read_to_string(boot).unwrap();
     fs::create_dir_all(dir.join("run/radio")).unwrap();
-    let says = format!(
-        "boot={}\npid={me}\nlinked=0\narmed=0\nlost=0\n",
-        boot.trim()
-    );
-    fs::write(dir.join("run/radio/dji"), says).unwrap();
+    let says = format!("boot={}\npid={me}\nlinked=0\narmed=0\nlost=0", boot.trim());
+    let file = dir.join("run/radio/dji");
+    let uptime = proc.join("uptime");
+    say(&file, &says, &uptime).unwrap();
+    // against the real clock an old word counts for nothing: Home, too, says it again and again
+    if std::env::var_os("TEST_FOLDER").is_some() {
+        thread::spawn(move || {
+            while say(&file, &says, &uptime).is_ok() {
+                thread::sleep(Duration::from_millis(500));
+            }
+        });
+    }
+}
+
+/// With the time since the power-on, and in one piece, as Home does it. Not any more when the test's folder is gone.
+fn say(file: &Path, says: &str, uptime: &Path) -> std::io::Result<()> {
+    let now = fs::read_to_string(uptime)?;
+    let ms = now.split('.').next().unwrap().parse::<u64>().unwrap() * 1000;
+    let new = file.with_extension("new");
+    fs::write(&new, format!("{says}\nat={ms}\n"))?;
+    fs::rename(new, file)
 }
 
 impl Bench {

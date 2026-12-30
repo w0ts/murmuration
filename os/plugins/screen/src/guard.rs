@@ -9,11 +9,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rustix::fs::{flock, FlockOperation};
-use tg_receivers::{Radio, Receivers};
+use tg_receivers::{dji_text, Radio, Receivers};
 
 const HOME: &str = "vendor/tinkerglass/current/mods/home";
-/// What DJI's own link has, by Home's part in DJI's screen (`mods/home/preload/dji_say.h`).
-const DJI: &str = "run/radio/dji";
 /// Held by PC Display's program (`mods/pcdisplay/bridge/owner.h`), whoever started it.
 const SCREEN: &str = "run/pcdisplay/tinkerglass.lock";
 const BOOT: &str = "proc/sys/kernel/random/boot_id";
@@ -182,6 +180,12 @@ impl Guard {
         now.aircraft.question() == Some(answered)
     }
 
+    /// The user has answered, and that would be forgotten with this program.
+    pub fn has_answer(&self) -> bool {
+        let answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
+        answer.is_some()
+    }
+
     fn is_vouched(&self, now: Told) -> bool {
         let answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
         answer.as_ref().is_some_and(|a| a.counts(now))
@@ -200,7 +204,8 @@ impl Guard {
     }
 
     fn told(&self, boot: &str) -> Told {
-        let said = fs::read_to_string(self.data.join(DJI)).unwrap_or_default();
+        // what DJI's own link has, by Home's part in DJI's screen (`mods/home/preload/dji_say.h`)
+        let said = dji_text(&self.data, &self.system.join("proc"));
         let now = self.read(&said, boot);
         if !self.is_vouched(now) {
             self.forget();
@@ -322,9 +327,10 @@ mod tests {
         folder.put(MOD, "");
         folder.put(BOOT, "this-start\n");
         folder.put("proc/5/stat", "");
+        folder.put("proc/uptime", "100.00 1.00\n");
         let guard = Guard::new(&folder.0);
         let why = |boot: &str, pid: u32, rest: &str| {
-            let text = format!("boot={boot}\npid={pid}\n{rest}\ntype=152\n");
+            let text = format!("boot={boot}\npid={pid}\n{rest}\ntype=152\nat=100000\n");
             folder.put("data/tinkerglass/run/radio/dji", &text);
             assert_eq!(guard.may_start(), guard.may_go_on());
             guard.may_go_on().err().unwrap_or_default()
@@ -369,6 +375,28 @@ mod tests {
         assert!(why("this-start", 5, "linked=1\nlost=0").contains("connected"));
         assert!(!guard.vouch(Question::Unknown), "nobody asked");
         assert!(why("this-start", 5, "linked=-1\nlost=0").starts_with("DJI drone status unknown"));
+    }
+
+    /// Home hangs, and its last word was "nobody is connected".
+    #[test]
+    fn an_old_word_clears_nothing() {
+        let folder = Folder::new("guard-old");
+        no_aircraft(&folder);
+        let guard = Guard::new(&folder.0);
+        let after = |uptime: &str| {
+            folder.put("proc/uptime", uptime);
+            guard.may_go_on()
+        };
+        assert_eq!(after("107.30 1.00\n"), Ok(()), "it was slow for 5 s");
+        assert_eq!(
+            after("110.01 1.00\n"),
+            Err("DJI drone status unknown".into())
+        );
+        assert_eq!(guard.asks(), Some(Question::Unknown), "the user can tell");
+        assert!(guard.vouch(Question::Unknown));
+        assert_eq!(after("111.00 1.00\n"), Ok(()));
+        dji(&folder, "linked=1\narmed=0\nlost=0");
+        assert_eq!(after("111.00 1.00\n"), Err("DJI drone connected".into()));
     }
 
     #[test]

@@ -37,9 +37,16 @@ pub const PLAY_PROGRAM: &str = "/play.js";
 pub const LIVE: &str = "/screen/live";
 /// The same for a browser that can play the video, see [`crate::film`].
 pub const FILM: &str = "/screen/film";
+/// Only the receiver's picture, for the same browsers.
+pub const FEED: &str = "/screen/feed";
 /// For who has no login, see [`crate::serve::visit`]: a receiver's picture, its page's program, and the way in.
 pub const VIDEO: &str = "/video/live";
 pub const VIDEO_PROGRAM: &str = "/video.js";
+/// And the whole view, when the user has opened that to everybody.
+pub const OPEN_FILM: &str = "/video/film";
+/// The link for players as text, for Settings of who has logged in.
+pub const LINK: &str = "/live/link";
+pub const LINK_FEED: &str = "/live/link-feed";
 pub const LOGIN: &str = "/login";
 /// Home's letters. The login page has them, too: they are no secret.
 pub const LETTERS: [(&str, &[u8]); 2] = [
@@ -50,6 +57,9 @@ pub const LETTERS: [(&str, &[u8]); 2] = [
 const HEAD: &str = include_str!("head.html");
 /// At the end of the tabs, over the picture.
 const FULL: &str = "<button id=\"full\" data-icon=\"full\" title=\"Full screen (F)\"></button>";
+/// The whole view, or only what the receiver gets.
+const ONLY_FEED: &str =
+    "<button id=\"feed\" data-icon=\"feed\" title=\"Video feed only\" aria-pressed=\"false\"></button>";
 const KEYS: &str =
     "<button id=\"keys\" data-icon=\"buttons\" title=\"Buttons (I)\" aria-expanded=\"false\"></button>";
 /// The tabs are away on this page: they would lie over what is to be clicked. This opens and closes them.
@@ -132,20 +142,25 @@ pub fn login(why: &str, to: &str) -> Vec<u8> {
     [&filled(HEAD, "Goggles"), &*page, END].concat().into()
 }
 
-/// All that a visitor sees. Nothing in it is about these goggles.
-pub fn video() -> Vec<u8> {
+/// All that a visitor sees. Nothing in it is about these goggles. `open`: the whole view, too.
+pub fn video(open: bool) -> Vec<u8> {
+    let film = if open {
+        format!("<video muted playsinline disableremoteplayback hidden></video>\n<script src=\"{FILM_PROGRAM}\"></script>\n")
+    } else {
+        String::new()
+    };
     let page = format!(
         "<style>body:has(canvas){{cursor:default}}\
          #in{{position:fixed;z-index:1;top:calc(10px + var(--up));right:14px;opacity:.5}}#in:hover,#in:focus-visible{{opacity:1}}</style>\
          <main><p class=\"note\">No video</p>\n<canvas hidden></canvas>\n<a class=\"button\" id=\"in\" href=\"{LOGIN}\">Log in</a>\n\
-         <script src=\"{VIDEO_PROGRAM}\"></script>\n"
+         {film}<script src=\"{VIDEO_PROGRAM}\"></script>\n"
     );
     [&filled(HEAD, "Goggles"), &*page, END].concat().into()
 }
 
 /// `remote`: the goggles' buttons are switched on. `token`: without it none is taken.
-pub fn screen(name: &str, token: &str, remote: bool) -> Vec<u8> {
-    let canvas = "<p class=\"note\" id=\"why\">Connecting</p>\n\
+pub fn screen(name: &str, token: &str, remote: bool, feed: bool) -> Vec<u8> {
+    let canvas = "<p class=\"note\" id=\"why\">Connecting</p>\n<p class=\"dim\" id=\"small\" hidden></p>\n\
         <canvas width=\"960\" height=\"540\"></canvas>\n<video muted playsinline disableremoteplayback hidden></video>\n";
     // while they are off the page says so, and asks whether they still are
     let keys = if remote {
@@ -153,6 +168,8 @@ pub fn screen(name: &str, token: &str, remote: bool) -> Vec<u8> {
     } else {
         KEYS.replace("<button", "<button hidden")
     };
+    // the button only where there is something to choose
+    let feed = if feed { ONLY_FEED } else { "" };
     let pad = PAD.replace("@token@", token);
     let program = format!(
         "{pad}<script src=\"{ICONS_PROGRAM}\"></script>\n<script src=\"{FILM_PROGRAM}\"></script>\n<script src=\"{PROGRAM}\"></script>\n"
@@ -161,7 +178,7 @@ pub fn screen(name: &str, token: &str, remote: bool) -> Vec<u8> {
         String::from_utf8_lossy(&head(name, SCREEN))
             .replace(
                 "</nav></header>",
-                &format!("</nav>{keys}{FULL}</header>{ARROW}{TURN}<main>"),
+                &format!("</nav>{feed}{keys}{FULL}</header>{ARROW}{TURN}<main>"),
             )
             .as_bytes(),
         canvas.as_bytes(),
@@ -335,7 +352,7 @@ mod tests {
             page[from..to].replace(mine, "")
         };
         let all = [RECORDINGS, SETTINGS, LOGS].map(|path| bar(home("Mia", &[], path, "x")));
-        let screens = [true, false].map(|remote| bar(screen("Mia", "x", remote)));
+        let screens = [true, false].map(|remote| bar(screen("Mia", "x", remote, false)));
         assert!(all.iter().chain(&screens).all(|b| *b == all[0]));
         assert_eq!(bar(mac_app("Mia", "")), all[0]);
         assert!(

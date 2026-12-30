@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["plugin", "core", "sys", "plugins/airdrop", "plugins/network", "plugins/screencast", "plugins/firewall", "plugins/screen", "plugins/panel", "plugins/airplay", "plugins/pcdisplay", "plugins/air", "plugins/nearby", "plugins/smbshare", "plugins/receivers", "plugins/betaflight", "plugins/backpack", "plugins/pack", "mirror"]
+members = ["plugin", "core", "sys", "plugins/airdrop", "plugins/network", "plugins/screencast", "plugins/firewall", "plugins/screen", "plugins/panel", "plugins/airplay", "plugins/pcdisplay", "plugins/air", "plugins/nearby", "plugins/share", "plugins/smbshare", "plugins/receivers", "plugins/betaflight", "plugins/backpack", "plugins/pack", "mirror"]
 # all but the Mac's program
-default-members = ["plugin", "core", "sys", "plugins/airdrop", "plugins/network", "plugins/screencast", "plugins/firewall", "plugins/screen", "plugins/panel", "plugins/airplay", "plugins/pcdisplay", "plugins/air", "plugins/nearby", "plugins/smbshare", "plugins/receivers", "plugins/betaflight", "plugins/backpack", "plugins/pack"]
+default-members = ["plugin", "core", "sys", "plugins/airdrop", "plugins/network", "plugins/screencast", "plugins/firewall", "plugins/screen", "plugins/panel", "plugins/airplay", "plugins/pcdisplay", "plugins/air", "plugins/nearby", "plugins/share", "plugins/smbshare", "plugins/receivers", "plugins/betaflight", "plugins/backpack", "plugins/pack"]
 
 [workspace.package]
 version = "0.1.0"
@@ -29,6 +29,7 @@ tg-receivers = { path = "plugins/receivers" }
 plugin-backpack = { path = "plugins/backpack" }
 plugin-betaflight = { path = "plugins/betaflight" }
 plugin-firewall = { path = "plugins/firewall" }
+plugin-share = { path = "plugins/share" }
 plugin-smbshare = { path = "plugins/smbshare" }
 
 [workspace.lints.rust]

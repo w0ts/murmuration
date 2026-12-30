@@ -26,6 +26,7 @@ extern "C" {
     fn tg_ui_open_popup_for(app: *const c_char, x: c_int, y: c_int, w: c_int, h: c_int, wish: u32) -> *mut Raw;
     #[cfg(target_os = "android")]
     fn tg_ui_canvas_video(on: c_int);
+    pub(crate) fn tg_ui_popup_video() -> c_int;
     fn tg_ui_motion(ui: *mut Raw, on: c_int);
     fn tg_ui_open_canvas(app: *const c_char) -> *mut Raw;
     fn tg_ui_close(ui: *mut Raw);

@@ -25,6 +25,7 @@ pub fn on_the_ground(dir: &Path) {
         fs::create_dir_all(folder).unwrap();
     }
     fs::write(boot.join("boot_id"), "abc\n").unwrap();
-    let says = "boot=abc\npid=5\nlinked=0\narmed=0\nlost=0\n";
+    fs::write(dir.join("proc/uptime"), "100.00 1.00\n").unwrap();
+    let says = "boot=abc\npid=5\nlinked=0\narmed=0\nlost=0\nat=100000\n";
     fs::write(dir.join("run/radio/dji"), says).unwrap();
 }

@@ -117,7 +117,7 @@ int s2_bridge_tx_stage(const void *iq_ci16, size_t n_samples, int timeout_ms);
 /* On USB such a slot is short: up to these words, then the telemetry and the last word */
 #define S2_WIRE_WORDS        3072u
 #define S2_WIRE_WORDS_TLM    2752u
-#define S2_WIRE_TLM_BYTES    128u
+#define S2_WIRE_TLM_BYTES    144u
 #define S2_FIQ_RAW2_BYTES    44800u      /* payload of a slot at 11.2 MS/s: the radio's rate once our DSP image runs */
 #define S2_FIQ_DDC_BYTES     22400u      /* payload of a slot our DSP image has resampled (ar8030_slot_ddc) */
 #define S2_FIQ_MAX_FRAMES    4096u       /* max continuous frames per CMD_STREAM_FIQ call */
@@ -199,6 +199,8 @@ int s2_bridge_stream_fiq(uint32_t ant_select, uint32_t n_frames,
 #define S2_FIQ_RXGAIN2_OFF   61616u /* 2 words, antennas 2 and 3 (same format as S2_FIQ_RXGAIN_OFF) */
 #define S2_FIQ_COMB2_OFF     61624u /* 1 word: how much of ant 2 and (<<16) of ant 3 was in the last burst's sum; 2^15 = 1 */
 #define S2_FIQ_COMB_EXCL_OFF 61628u /* 1 word: 4-bit clipping-excluded antenna mask */
+#define S2_FIQ_TXTEMP_OFF    61640u /* 1 word: the L1C's temps_word (amplifier 0 | amplifier 1 << 8 in C | chip << 16 in 0.1 C) */
+#define S2_FIQ_TXFLAG_OFF    61644u /* 1 word: temp_flags (8 bits) | reject_mask << 8 (8 bits) | replies left out for the duty cycle << 16 */
 #define S2_FIQ_RATE_OFF      61568u /* 1 word: FPVOS_RATE_REPORT */
 #define S2_FIQ_WIDTH_OFF     61572u /* 1 word: FPVOS_WIDTH_REPORT */
 #define S2_FIQ_KEYS_OFF      61576u /* 1 word: FPVOS_KEYS_REPORT */

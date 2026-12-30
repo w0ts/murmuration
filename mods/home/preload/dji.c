@@ -3,7 +3,8 @@
  * (a press that has to wait for our receiver: ask.c).
  *
  *   run/radio/dji       boot= pid= linked=1|0|-1 armed=1|0|-1 lost=<n> losses=<n> unit=1|0 owes=<n> type=<DJI's number> aircraft=<name> signal=0..4
- *                       id=<which one> heard=1 a line each; -1: not known (dji_say.h)
+ *                       id=<which one> heard=1 at=<ms since power-on> a line each; -1: not known (dji_say.h). Written anew every 2 s,
+ *                       in memory (dji_keep.h): an old at= means that nobody looks any more (tg_dji.h)
  *   run/radio/seen.dji  the same aircraft as a paired one that was seen (ui/seen.h), once its serial number is known
  *   run/radio/flying    there while the linked aircraft has its motors on, and up to 10 s after its link was lost
  *
@@ -26,8 +27,10 @@
 #include <time.h>
 
 #include "tg.h"
+#include "tg_dji.h"
 #include "radio_obey.h"
 #include "dji_id.h"
+#include "dji_keep.h"
 #include "dji_say.h"
 #include "dji_ours_in.h"
 #include "ask.h"
@@ -40,7 +43,6 @@
 TG_MOD("home");
 
 #define EXPORT __attribute__((visibility("default")))
-#define FILE_DJI    RADIO_ROOT "/run/radio/dji"
 #define FILE_FLYING RADIO_ROOT "/" RADIO_FLYING_FILE
 #define FILE_SEEN   RADIO_ROOT "/run/radio/seen.dji"
 #define FILE_ANSWERED RADIO_ROOT "/run/radio/answered"
@@ -75,11 +77,7 @@ static int64_t mono_ms(void) {
 }
 
 /* Goes on while the goggles sleep */
-static int64_t since_on_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_BOOTTIME, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
+static int64_t since_on_ms(void) { return tg_dji_now_ms(); }
 
 /* Only on the thread that asks the radio. answer: -1: none, or any state but "no aircraft": it begins again */
 static void same_step(int answer, int64_t now) {
@@ -157,9 +155,9 @@ static void flying_step(int armed) {
 }
 
 static dji_track track_begin(const char *boot) {
-    char text[DJI_SAY_MOST], by[64], v[12];
+    char text[DJI_SAY_MOST], v[12];
     int linked = 0, lost = 0, losses = 0, unit = 0, owes = 0;
-    if (radio_read(FILE_DJI, text, sizeof text) <= 0 || !radio_field(text, "boot", by, sizeof by) || strcmp(by, boot)) return dji_track_again(0, 0, 0, 0, 0);
+    if (!dji_kept(text, sizeof text, boot)) return dji_track_again(0, 0, 0, 0, 0);
     if (radio_field(text, "lost", v, sizeof v)) lost = atoi(v);
     if (radio_field(text, "losses", v, sizeof v)) losses = atoi(v);
     if (radio_field(text, "linked", v, sizeof v)) linked = atoi(v);
@@ -227,12 +225,14 @@ static void start_step(const char *boot, int fresh, int linked) {
 }
 
 static void *worker(void *arg) {
-    char boot[64], was[DJI_SAY_MOST] = "", text[DJI_SAY_MOST], id[DJI_ID_CAP] = "", id_said[DJI_ID_CAP] = "";
+    char boot[64], text[DJI_SAY_MOST], id[DJI_ID_CAP] = "", id_said[DJI_ID_CAP] = "";
     int failed = 0;
     int64_t at = 0;
     (void)arg;
     radio_boot_id(RADIO_BOOT_ID, boot, sizeof boot);
     dji_track t = track_begin(boot), said = { .linked = -2 };
+    const int place = dji_place();
+    if (place != DJI_IN_RUN) TG_LOG(H, TG_WARN, "run is on flash: what is said about DJI's link lies %s", place == DJI_IN_RAM ? "in " DJI_DIR_RAM : "there too, and is soon too old to be believed");
     for (;; usleep(EVERY_MS * 1000)) {
         const int64_t now = mono_ms();      /* a UI that does not go round says nothing about now */
         const int fresh = now - __atomic_load_n(&g_looked, __ATOMIC_ACQUIRE) < SILENT_MS;
@@ -251,9 +251,13 @@ static void *worker(void *arg) {
         id_step(t.linked, id);
         seen_step(boot, id);
         dji_say(text, sizeof text, boot, (int)getpid(), &t, __atomic_load_n(&g_type, __ATOMIC_RELAXED), __atomic_load_n(&g_quality, __ATOMIC_RELAXED), id);
-        if (!strcmp(text, was) || (t.linked == said.linked && t.armed == said.armed && t.lost == said.lost && t.unit == said.unit && t.owes == said.owes && t.heard == said.heard && !strcmp(id, id_said) && now - at < SAY_MS)) continue;     /* it is on flash */
-        at = now;
-        if (radio_text_store(FILE_DJI, text) == 0) { memcpy(was, text, sizeof was); memcpy(id_said, id, sizeof id_said); said = t; failed = 0; }
+        /* readers must see that somebody still looks: every SAY_MS, whether it changed or not, and at once after sleep, which counts for
+         * them. What could not be written is not tried again before that either */
+        const int changed = t.linked != said.linked || t.armed != said.armed || t.lost != said.lost || t.unit != said.unit || t.owes != said.owes || t.heard != said.heard || strcmp(id, id_said);
+        if ((!changed || failed) && up - at < SAY_MS) continue;
+        at = up;
+        if (tg_dji_stamp(text, sizeof text, up) != 0 && !failed) TG_LOG(H, TG_WARN, "no room for the time in what is said about DJI's link");
+        if (dji_keep(place, text, changed) == 0) { memcpy(id_said, id, sizeof id_said); said = t; failed = 0; }
         else if (!failed) { failed = 1; TG_LOG(H, TG_WARN, "the home screen is not told about DJI's link: %s", strerror(errno)); }
     }
     return NULL;

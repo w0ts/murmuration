@@ -52,6 +52,11 @@ impl Child {
         Ok(Self { stdin: pipe.clone(), stdout: pipe, stderr: None, line, has_pipes, over: false })
     }
 
+    /// The programs that the page plays have no numbers
+    pub fn id(&self) -> u32 {
+        0
+    }
+
     /// It has ended when our pipes to it are closed, or when it has hung up and all that it said is read
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.over |= (self.has_pipes && self.stdin.is_none()) || self.has_hung_up();
@@ -87,6 +92,11 @@ pub fn start(command: &mut Command) -> io::Result<Child> {
 
 pub fn start_with_us(command: &mut Command) -> io::Result<Child> {
     Child::begin(command, false)
+}
+
+/// The page draws what lies over the room
+pub fn give_picture(command: &mut Command) -> &mut Command {
+    command
 }
 
 pub fn end(child: &Child) {

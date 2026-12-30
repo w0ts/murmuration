@@ -21,6 +21,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use plugin_share::client::Share;
 use tg_plugin::{Core, Info, Page, Plugin, Result, Row, Tone};
 use tg_sys::mdc::{Dji, Media};
 
@@ -42,6 +43,7 @@ const LOG_LINES_A_MINUTE: u32 = 60;
 
 /// What only the tests have otherwise than [`Goggles`].
 pub struct Places {
+    /// DJI's video of the camera.
     pub media: Arc<dyn Media>,
     pub ports: Ports,
 }
@@ -95,7 +97,7 @@ impl<P: Place> Plugin for ScreenShare<P> {
     fn start(core: &mut Core) -> Result<Self> {
         let place = P::find(core.folder());
         let (tell, logs) = mpsc::channel();
-        let host = Arc::new(Host::new(place.media, tell));
+        let host = Arc::new(Host::new(place.media, Share::beside(core.folder()), tell));
         let usb = Usb::open(core.folder(), &host).map_err(|e| format!("USB error: {e}"))?;
         let mut this = ScreenShare {
             host,
@@ -152,6 +154,8 @@ impl<P: Place> ScreenShare<P> {
     fn connect(&mut self, core: &mut Core) {
         let on_usb = self.host.on_usb();
         self.was_on_usb = on_usb;
+        self.host
+            .trusts(core.network().and_then(|n| n.trusted.clone()));
         let network = core.network().filter(|_| !on_usb).cloned();
         let address = network.as_ref().and_then(|n| n.address.parse().ok());
         if self.lan.as_ref().map(|lan| lan.address) != address {

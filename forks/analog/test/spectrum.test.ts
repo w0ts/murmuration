@@ -281,6 +281,12 @@ before(() => {
     "-I", join(DIR, "../../../device/sdk"), "-I", MOD, "-I", join(MOD, "view"),
     "-o", join(BIN, "scan_live_test"), slC, join(MOD, "view/iqlp.c"), "-lm",
   ], { stdio: "inherit" });
+  execFileSync("cc", [
+    "-DTG_HOST", "-Dclock_gettime=slept_clock", "-O1", "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-unused-parameter", "-Wno-format-truncation",
+    "-std=gnu11", "-D_GNU_SOURCE", "-I", join(DIR, "../../../device/sdk"), "-I", join(DIR, "../../../device/runtime/common"),
+    "-o", join(BIN, "scan_clock_test"), join(DIR, "scan_clock_test.c"), join(DIR, "../../../device/runtime/common/tgc.c"), join(MOD, "view/iqlp.c"),
+    "-lm", "-lpthread",
+  ], { stdio: "inherit" });
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
 
@@ -292,4 +298,9 @@ test("spectrum table, neighbor-aware cleanest with hysteresis, cluster midpoint,
 test("scan_live uses authoritative RAM IPC, skips stale GAIN_STRONG frames, pins VTX hit, invalidates failed slots, and detects SCAN_DEAF", () => {
   const r = spawnSync(join(BIN, "scan_live_test"), { encoding: "utf8" });
   assert.equal(r.status, 0, `scan_live_test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
+});
+
+test("after a sleep of the goggles a new scan is still new for the channel list", () => {
+  const r = spawnSync(join(BIN, "scan_clock_test"), [BIN], { encoding: "utf8" });
+  assert.equal(r.status, 0, `scan_clock_test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });

@@ -23,6 +23,7 @@ fn goggles(dir: &Path) {
         ("vendor/tinkerglass/current/mods/home/mod.json", ""),
         ("proc/sys/kernel/random/boot_id", "this-start\n"),
         ("proc/5/stat", ""),
+        ("proc/uptime", "100.00 1.00\n"),
     ] {
         put(dir, file, text);
     }
@@ -37,7 +38,7 @@ fn put(dir: &Path, file: &str, text: &str) {
 
 /// What Home says of DJI's link.
 fn dji(dir: &Path, link: &str) {
-    let text = format!("boot=this-start\npid=5\n{link}\n");
+    let text = format!("boot=this-start\npid=5\n{link}\nat=100000\n");
     put(dir, "data/tinkerglass/run/radio/dji", &text);
 }
 

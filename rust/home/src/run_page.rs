@@ -24,6 +24,7 @@ fn starting(c: &mut impl Canvas, r: &Receive, t: &Turn) {
     let wanted = r.wanted.source.about().name;
     let holder = || t.radio.look(r.link(t), t.a.now).holder().and_then(|rx| Source::from_id(t.radio.source(rx)));
     let (what, who) = match (r.crash, stops) {
+        (Crash::No, true) if r.is_listening(t) => ("Stopping", "drone search"),
         (Crash::No, true) => ("Stopping", holder().map_or("the last receiver", |s| s.about().name)),
         (Crash::No, false) => ("Starting", wanted),
         _ => ("Restarting", wanted),

@@ -7,6 +7,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use plugin_share::client::{is_late, Share, NOT_THERE};
+use plugin_share::kept::Kept;
+use plugin_share::rules::{Picture, Who};
+use plugin_share::trust;
+use tg_plugin::Trusted;
 use tg_sys::mdc::Media;
 
 use crate::pc::{Pc, Said};
@@ -25,6 +30,11 @@ pub const USB_CAME: &str = "In use over USB";
 /// For the PC on the network to be told and gone.
 const HANDOVER: Duration = Duration::from_secs(5);
 const LOOK: Duration = Duration::from_millis(10);
+/// So often it is asked whether the PC may still watch, in a thread of its own: the answer may be late, and the video goes on.
+const MAY_STILL: Duration = Duration::from_secs(1);
+
+/// `Err`: why the PC may not watch any more.
+type Still = Kept<Result<(), String>>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Peer {
@@ -56,18 +66,88 @@ struct Seats {
 
 /// What all sessions share.
 pub struct Host {
+    /// DJI's, for the camera alone.
     media: Arc<dyn Media>,
+    /// The whole picture, and who may see what.
+    share: Share,
+    /// The network, when the user trusts it.
+    trusted: Arc<Mutex<Option<Trusted>>>,
     seats: Mutex<Seats>,
     logs: Sender<String>,
 }
 
 impl Host {
-    pub fn new(media: Arc<dyn Media>, logs: Sender<String>) -> Self {
+    pub fn new(media: Arc<dyn Media>, share: Share, logs: Sender<String>) -> Self {
         Host {
             media,
+            share,
+            trusted: Arc::default(),
             seats: Default::default(),
             logs,
         }
+    }
+
+    pub fn trusts(&self, trusted: Option<Trusted>) {
+        *self.trusted.lock().unwrap_or_else(|e| e.into_inner()) = trusted;
+    }
+
+    fn who(&self, peer: &Peer) -> Who {
+        if *peer == Peer::Usb {
+            return Who::PcUsb;
+        }
+        let trusted = self
+            .trusted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if trust::holds(trusted.as_ref()) {
+            Who::PcTrusted
+        } else {
+            Who::Pc
+        }
+    }
+
+    /// `Err`: why this PC may not see it, for the user.
+    fn may(&self, peer: &Peer, format: Format) -> Result<Who, String> {
+        let who = self.who(peer);
+        let is_whole = format == Format::H264;
+        // over the cable the camera is open to everybody, whatever becomes of the sharing service
+        if is_whole || who != Who::PcUsb {
+            self.share.may(who, is_whole)?;
+        }
+        Ok(who)
+    }
+
+    /// The same again and again for who came in as `who`. One silent answer ends nothing, a second one does.
+    fn may_still(&self, who: Who, format: Format) -> Result<Still, String> {
+        let (share, trusted) = (self.share.clone(), self.trusted.clone());
+        let is_whole = format == Format::H264;
+        let mut was_silent = false;
+        let look = move || {
+            if who == Who::PcUsb && !is_whole {
+                return Ok(());
+            }
+            let trusted = trusted.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let is_trusted = (who != Who::PcTrusted).then_some(true);
+            let is_trusted = is_trusted.or_else(|| trust::now(trusted.as_ref()));
+            // out of that network it is any other one
+            let now = if is_trusted == Some(false) {
+                Who::Pc
+            } else {
+                who
+            };
+            let said = share.may_still(now, is_whole);
+            let is_silent = is_trusted.is_none() || said.as_ref().is_err_and(is_late);
+            let is_first = is_silent && !was_silent;
+            was_silent = is_silent;
+            match said {
+                Ok(Err(why)) => Err(why),
+                _ if is_first => Ok(()),
+                Ok(Ok(())) if is_trusted.is_some() => Ok(()),
+                _ => Err(NOT_THERE.into()),
+            }
+        };
+        Kept::start(MAY_STILL, 0, look, || {}).map_err(|e| e.to_string())
     }
 
     /// The plugin is about to end when nobody reads it.
@@ -158,8 +238,8 @@ pub fn serve(host: &Host, stream: OwnedFd, peer: &Peer, stop: &Stop) {
         return;
     };
     let why = match prepare(host, &hello, peer, stop) {
-        Ok((seat, want, open)) => {
-            let why = cast(host, &mut pc, &hello, want, open);
+        Ok((seat, want, open, may)) => {
+            let why = cast(host, &mut pc, may, &hello, want, open);
             // the next PC can have the source at once
             drop(seat);
             why
@@ -179,22 +259,27 @@ fn prepare<'a>(
     hello: &Hello,
     peer: &Peer,
     stop: &Stop,
-) -> Result<(Seat<'a>, Want, Open), String> {
+) -> Result<(Seat<'a>, Want, Open, Still), String> {
     let want = hello.want.clone()?;
     if *peer != Peer::Usb && want.format == Format::Nv12 && want.scale != NETWORK_SCALE {
         return Err(format!("NV12 over the network needs scale {NETWORK_SCALE}"));
     }
+    let who = host.may(peer, want.format)?;
     let viewer = Viewer {
         peer: peer.clone(),
         format: want.format,
     };
     let seat = host.sit_down(viewer, stop)?;
-    let open = source::open(host.media.as_ref(), &want, stop)?;
-    Ok((seat, want, open))
+    let open = match want.format {
+        Format::H264 => source::open(&host.share.view(who, Picture::View), &want, stop)?,
+        Format::Nv12 => source::open(host.media.as_ref(), &want, stop)?,
+    };
+    let may = host.may_still(who, want.format)?;
+    Ok((seat, want, open, may))
 }
 
 /// Until it ends; why. The source is closed then.
-fn cast(host: &Host, pc: &mut Pc, hello: &Hello, want: Want, mut open: Open) -> String {
+fn cast(host: &Host, pc: &mut Pc, may: Still, hello: &Hello, want: Want, mut open: Open) -> String {
     let first = open.first.take();
     let size = first.as_ref().and_then(|unit| unit.size);
     if pc.send(b"INFO", &hello.info(size), &[]).is_err() {
@@ -204,6 +289,7 @@ fn cast(host: &Host, pc: &mut Pc, hello: &Hello, want: Want, mut open: Open) -> 
     host.log(format!("casting {} {width}x{height}", want.format.name()));
     let tally = Tally::new(open.source.counters());
     let mut cast = Cast {
+        may,
         pc,
         want,
         size,
@@ -225,6 +311,7 @@ fn cast(host: &Host, pc: &mut Pc, hello: &Hello, want: Want, mut open: Open) -> 
 }
 
 struct Cast<'a, 'b> {
+    may: Still,
     pc: &'a mut Pc<'b>,
     want: Want,
     size: Option<(u32, u32)>,
@@ -238,6 +325,7 @@ impl Cast<'_, '_> {
     /// `Err`: why it ends.
     fn step(&mut self) -> Result<(), String> {
         self.listen()?;
+        self.may.now().unwrap_or(Err(NOT_THERE.into()))?;
         if let Some(body) = self.tally.finish(self.open.source.counters()) {
             self.send(b"STAT", &body, &[])?;
         }
@@ -246,7 +334,10 @@ impl Cast<'_, '_> {
             None => match self.open.source.next(FRAME_WAIT) {
                 Next::Unit(unit) => unit,
                 Next::Nothing => return Ok(()),
-                Next::Died => return Err("DJI video service stopped".into()),
+                Next::Died => {
+                    let why = self.open.service.why();
+                    return Err(why.unwrap_or("DJI video service stopped".into()));
+                }
             },
         };
         if unit.size != self.size {

@@ -232,16 +232,86 @@ impl<const N: usize> Plugin for Needy<N> {
     }
 }
 
+/// Has nothing to do between a press and `done`. With `GIVES` others need it.
+struct Rests<const GIVES: bool> {
+    works: Vec<String>,
+    folder: std::path::PathBuf,
+}
+impl<const GIVES: bool> Plugin for Rests<GIVES> {
+    fn info() -> Info {
+        let info = Info::new("Rests", "").tick(Duration::from_millis(20));
+        if GIVES {
+            return info.gives(Need::Network);
+        }
+        info
+    }
+    fn start(core: &mut Core) -> Result<Self> {
+        let folder = core.folder().to_path_buf();
+        let starts = std::fs::read_to_string(folder.join("starts")).unwrap_or_default();
+        std::fs::write(folder.join("pid"), std::process::id().to_string())?;
+        std::fs::write(folder.join("starts"), starts + "+")?;
+        if folder.join("broken").exists() {
+            return Err("Broken".into());
+        }
+        core.status(Tone::Good, "ready", "");
+        core.page(Page {
+            rows: vec![Row::default()],
+            ..Page::default()
+        });
+        Ok(Rests {
+            works: vec![],
+            folder,
+        })
+    }
+    fn tick(&mut self, core: &mut Core) {
+        if self.works.is_empty() {
+            core.rest();
+        }
+    }
+    fn pressed(&mut self, core: &mut Core, row: &str) {
+        match row {
+            "crash" => std::process::abort(),
+            "done" => self.works.clear(),
+            _ => self.works.push(row.into()),
+        }
+        core.status(Tone::Good, &self.works.join(" "), "");
+    }
+    fn stop(self) {
+        if self.folder.join("stuck").exists() {
+            sleep(LONG);
+        }
+    }
+}
+
+/// Works for two others.
+struct Helper;
+impl Plugin for Helper {
+    fn info() -> Info {
+        Info::new("Helper", "").follows(&["good", "stays"])
+    }
+    fn start(_: &mut Core) -> Result<Self> {
+        Ok(Helper)
+    }
+    fn pressed(&mut self, _: &mut Core, _: &str) {
+        std::process::abort();
+    }
+}
+
 fn main() -> ExitCode {
     tg_plugin::pack(&[
+        ("rests", tg_plugin::run::<Rests<false>>),
+        ("gives", tg_plugin::run::<Rests<true>>),
         ("good", tg_plugin::run::<Good>),
         ("refuses", tg_plugin::run::<Refuses>),
         ("stays", tg_plugin::run::<Stays>),
+        // the same under the name of one that may take longer
+        ("feed", tg_plugin::run::<Stays>),
         ("net", tg_plugin::run::<Net>),
         ("drop", tg_plugin::run::<Drop>),
         ("tv", tg_plugin::run::<Sends<true>>),
         ("share", tg_plugin::run::<Sends<false>>),
         ("first", tg_plugin::run::<First>),
+        ("helper", tg_plugin::run::<Helper>),
         ("changes", tg_plugin::run::<Changes>),
         ("card", tg_plugin::run::<Needy<0>>),
         ("usb", tg_plugin::run::<Needy<1>>),

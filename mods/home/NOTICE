@@ -22,7 +22,7 @@ preload/dji.c                where DJI's UI keeps the chosen aircraft: tinkergla
                              functions for link and motors are also used by tinkerglass-mod-qol (by 0x796935) and by fpvOS
                              (preload/stock_osd.c); some short lines around them are the same
 ui/channels.c                the channels, as Analog, Raven, fpvOS and OpenOFDM have them
-player/hal.h                 names, offsets and order of calls of DJI's decoder and display: tinkerglass's PC Display
+rust/player/edge             names, offsets and order of calls of DJI's decoder and display: tinkerglass's PC Display
                              (mods/pcdisplay, by Zuim) and fpvOS (service/video_out.c)
 
 The OSD letters in assets/ are not under the AGPL. assets/FONTS.md says which file is from where:

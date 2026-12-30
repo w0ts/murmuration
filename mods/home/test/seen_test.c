@@ -411,7 +411,7 @@ int main(int argc, char **argv) {
     const seen_list none = seen_parse(FPV "end=nothing listened_ms=2000\n", "b1");
     CHECK(none.whole && none.n == 0);
 
-    const fleet f = fleet_parse("craft=none||mini\ncraft=fpvos|CH 15|finch\n");
+    const fleet f = fleet_parse("craft=none||mini\ncraft=fpvos|CH 15|Martin\n");
     CHECK(!seen_has(&l, &f.c[1]));
     const fleet g = seen_bind(&f, &l);                                      /* the only fpvOS one */
     CHECK(!strcmp(g.c[1].id, "a1b2") && seen_has(&l, &g.c[1]) && !seen_has(&l, &g.c[0]) && !seen_has(&none, &g.c[1]));

@@ -17,6 +17,7 @@
 #include "tg_contract.h"
 #include "quickkey.h"
 #include "../radio_obey.h"
+#include "../picture_places.h"
 
 #define PANEL_W 1920
 #define PANEL_H 1080
@@ -57,6 +58,8 @@ static struct {
     int (*device_close)(void *);
     int (*mem_alloc)(void *, void **, uint32_t, uint32_t, uint32_t, uint32_t);
     int (*mem_map)(void *, void **);
+    places_at_fn mem_at;                /* these two for the note alone: NULL is fine */
+    places_size_fn mem_size;
     int (*mem_sync)(void *, uint32_t);
     int (*display_open)(void *, void **, uint8_t);
     int (*display_close)(void *, void **);
@@ -115,6 +118,8 @@ static int load(void) {
     L(mode_get, "duss_hal_display_timing_get")
     L(mode_set, "duss_hal_display_timing_set")
 #undef L
+    *(void **)&H.mem_at = dlsym(h, "duss_hal_mem_get_phys_addr");
+    *(void **)&H.mem_size = dlsym(h, "duss_hal_mem_get_size");
     static hal_dev_t devs[3];
     devs[0] = (hal_dev_t){ "/dev/ion0", dlsym(h, "duss_hal_attach_ion_mem"), dlsym(h, "duss_hal_detach_ion_mem"), NULL };
     devs[1] = (hal_dev_t){ "/dev/dji_display", dlsym(h, "duss_hal_attach_disp"), dlsym(h, "duss_hal_detach_disp"), NULL };
@@ -361,9 +366,17 @@ int screen_ready(int w, int h) {
     return 0;
 }
 
+/* For whoever shares the picture: our buffers and nothing else (picture_places.h) */
+static void note_buffers(void) {
+    void *mem[BUFS];
+    for (int i = 0; i < BUFS; i++) mem[i] = S.buf[i].fb ? PTR(S.buf[i].fb, FRM_MEM) : NULL;
+    (void)places_note(H.mem_at, H.mem_size, mem, BUFS);
+}
+
 int screen_open(int w, int h, int (*wait)(void)) {
     S.plane = -1;
     if (screen_ready(w, h) < 0) return -1;
+    note_buffers();
     if (lease_take() < 0) { fprintf(stderr, "screen: no tinkerglass session, or another app has the screen\n"); return -1; }
     uint32_t zero = 0;
     int r = H.device_open("/dev/dji_display", &zero, &S.dev);
@@ -480,6 +493,7 @@ int screen_take(void) {
 }
 
 void screen_close(void) {
+    places_withdraw();
     if (S.disp) {
         timing_give();
         if (S.plane >= 0) H.release_plane(S.disp, S.plane);

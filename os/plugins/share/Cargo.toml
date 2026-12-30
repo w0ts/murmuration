@@ -1,0 +1,24 @@
+[package]
+name = "plugin-share"
+description = "The goggles' whole picture for all who show it elsewhere: read once, with one setting for who may see it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tg-plugin.workspace = true
+# whether an aircraft may be in the air
+tg-air.workspace = true
+# DJI's video, the Wi-Fi's program, and room for the link on a full storage
+tg-sys.workspace = true
+# waits on many connections and steps back for other programs, without unsafe code
+rustix = { workspace = true, features = ["event", "fs", "net", "process"] }
+
+[lints]
+workspace = true
+
+[features]
+# the program that makes the feed is in the package, too: then there is a setting for it
+feed = []
+# goggles without goggles, for the tests of the others
+testing = []

@@ -355,15 +355,15 @@ mod tests {
     use super::*;
     use crate::testing::Folder;
 
-    const TEXT: &str = "resume=1\nanalog=raven\nlast=analog|R5|robin 65\nreceiver=analog|F4|used\nreceiver=fpvos|CH 15|\nreceiver=open_ofdm|F4|used\n\
-                        craft=none||mini\npaired=0|1766860000|a1\ncraft=analog|R5|robin 65\ncraft=fpvos|CH 15|crux|3\npaired=1|0|b2\n";
+    const TEXT: &str = "resume=1\nanalog=raven\nlast=analog|R5|Swift 75\nreceiver=analog|F4|used\nreceiver=fpvos|CH 15|\nreceiver=open_ofdm|F4|used\n\
+                        craft=none||mini\npaired=0|1766860000|a1\ncraft=analog|R5|Swift 75\ncraft=fpvos|CH 15|Merlin|3\npaired=1|0|b2\n";
 
     #[test]
     fn there_and_back() {
         let f = parse(TEXT);
         assert_eq!((f.crafts.len(), f.resume, f.raven), (3, true, true));
         assert!(f.last.as_ref().unwrap().is_same(&f.crafts[1]));
-        assert_eq!((&*f.crafts[2].name, &*f.crafts[2].id, f.crafts[2].by_itself), ("crux|3", "b2", true));
+        assert_eq!((&*f.crafts[2].name, &*f.crafts[2].id, f.crafts[2].by_itself), ("Merlin|3", "b2", true));
         assert_eq!((&*f.receivers[3], f.engine(Source::Analog), f.engine(Source::Hdzero)), ("F4", "raven", "open_ofdm"));
         assert_eq!(f.text(), TEXT);
         // from a Home that did not write the word: another channel than the usual one was chosen by somebody
@@ -405,11 +405,11 @@ mod tests {
     fn changes() {
         let f = parse(TEXT);
         let names = |f: &Fleet| f.crafts.iter().map(|c| c.name.clone()).collect::<Vec<_>>().join(",");
-        assert_eq!(names(&f.first(2)), "crux|3,mini,robin 65");
-        assert_eq!((names(&f.without(0)), names(&f.without(9)), names(&f.first(9))), ("robin 65,crux|3".into(), names(&f), names(&f)));
+        assert_eq!(names(&f.first(2)), "Merlin|3,mini,Swift 75");
+        assert_eq!((names(&f.without(0)), names(&f.without(9)), names(&f.first(9))), ("Swift 75,Merlin|3".into(), names(&f), names(&f)));
         let new = Craft { name: "new".into(), ..Craft::default() };
-        assert_eq!((names(&f.with(3, new.clone())), names(&f.with(4, new.clone()))), ("mini,robin 65,crux|3,new".into(), names(&f)));
-        assert_eq!(names(&f.with(1, new)), "mini,new,crux|3");
+        assert_eq!((names(&f.with(3, new.clone())), names(&f.with(4, new.clone()))), ("mini,Swift 75,Merlin|3,new".into(), names(&f)));
+        assert_eq!(names(&f.with(1, new)), "mini,new,Merlin|3");
     }
 
     #[test]
@@ -428,8 +428,8 @@ mod tests {
         assert_eq!((last(&g), last(&new(&g, 1, "pico", "E1"))), ("pico R3".into(), "pico E1".into()));
         // a twin, as every new one is at first
         let twins = f.with(3, f.crafts[1].clone());
-        assert_eq!([last(&new(&twins, 3, "x", "E1")), last(&twins.without(3)), last(&new(&f, 2, "x", "E1"))], ["robin 65 R5"; 3]);
-        assert_eq!((last(&f.without(1)), last(&f.without(2))), (" R5".into(), "robin 65 R5".into()));
+        assert_eq!([last(&new(&twins, 3, "x", "E1")), last(&twins.without(3)), last(&new(&f, 2, "x", "E1"))], ["Swift 75 R5"; 3]);
+        assert_eq!((last(&f.without(1)), last(&f.without(2))), (" R5".into(), "Swift 75 R5".into()));
     }
 
     #[test]

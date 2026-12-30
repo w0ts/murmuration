@@ -5,6 +5,7 @@ pub use home_flock::{flock, sky};
 
 pub mod adding;
 pub mod aircraft;
+pub mod all_drones;
 pub mod ask_bar;
 pub mod auto_record;
 pub mod back;

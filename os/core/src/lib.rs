@@ -1,5 +1,6 @@
 //! The part that decides what runs. It has no screen of its own.
 
+mod before_share;
 pub mod channel;
 mod clearing;
 mod device_login;

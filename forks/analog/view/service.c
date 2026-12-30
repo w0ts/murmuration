@@ -47,6 +47,7 @@
 #define SERVICE_DDR TG_POWER_DDR_DEVFREQ
 #endif
 #define POLL_MS     SERVICE_MS(100)
+#define UNSAID_MS   SERVICE_MS(200)     /* for a picture's program that is told: not this time (ready.h) */
 #define QUIT_MS     SERVICE_MS(900)     /* for a child to stop by itself; tgd gives us 3 s in all */
 #define KILL_MS     SERVICE_MS(2000)    /* a killed one is gone at once, unless it is in a driver */
 #define PANEL_MS    SERVICE_MS(700)     /* for the child that puts the panel's mode back (panel_back) */
@@ -208,8 +209,9 @@ static void early_begin(const char *self, const want_t *w) {
 static void early_end(void) {
     if (!g_early.pid) return;
     const pid_t p = g_early.pid;
-    close(g_early.go);
+    close(g_early.go);                  /* "not this time": it ends by itself, not in the middle of a call to DJI's display library */
     g_early.pid = 0; g_early.go = -1;
+    for (int64_t end = mono_ms() + UNSAID_MS; mono_ms() <= end; usleep(2000)) if (waitpid(p, NULL, WNOHANG) == p) return;
     kill(p, SIGKILL);
     for (int64_t end = mono_ms() + QUIT_MS; waitpid(p, NULL, WNOHANG) == 0; usleep(5000))
         if (mono_ms() > end) { say("pid %d, not yet a picture, does not end", (int)p); return; }
@@ -508,6 +510,7 @@ int service(const char *dir, const char *now_dir, const char *self, const char *
                     continue;
                 }
                 spent = 0;
+                if (*stop) { early_end(); break; }      /* told to end while the radio loaded: no picture for a moment */
             }
             if (want.what == W_SCAN) state("searching");
             if ((child = early_go()) == 0 && (child = spawn(self, &want, -1)) < 0) { child = 0; rc = 1; break; }

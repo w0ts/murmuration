@@ -42,6 +42,7 @@
 #include "canvas.h"
 #include "tg_contract.h"
 #include "tg_popup.h"
+#include "tg_popvideo.h"
 
 #ifndef PLANES
 #define PLANES "/proc/display/plane"
@@ -154,6 +155,12 @@ static const tg_popup_hdr *popup(void) {
     close(fd);
     if (m == MAP_FAILED) return NULL;
     const tg_popup_hdr *h = m;
+    if (h->magic == TG_POPUP_MAGIC_VIDEO) {         /* Home has given us what its frames lie in */
+        const char *fd = getenv(TG_POPVIDEO_ENV);
+        size_t len;
+        h = fd ? tg_popvideo_map(atoi(fd), h, &len) : NULL;
+        return h && h->x >= 0 && h->y >= 0 && h->w <= W - h->x && h->h <= H - h->y ? h : NULL;
+    }
     const int good = h->magic == TG_POPUP_MAGIC && h->x >= 0 && h->y >= 0 && h->w > 0 && h->h > 0 && h->w <= W - h->x && h->h <= H - h->y &&
                      st.st_size >= (off_t)(sizeof *h + (size_t)h->w * (size_t)h->h * 4);
     return good ? h : NULL;
@@ -302,6 +309,7 @@ static const char *hold(void *disp, const tg_popup_hdr *h, uint32_t have, pid_t 
             }
         }
         if (is == OVER && !clear) clear = !l.screen.taken || l.screen.alpha == 0 || now - over_at >= CLEAR_MS;
+        if (h->magic != TG_POPUP_MAGIC) return "Home's frames are somewhere else now";
         if (tg_popup_begin(h) != have || now - looked >= BEHIND_MS) {
             looked = now;
             if (bh_look(&g_behind, RUN "/display/buttons", RUN "/display/room_small", looked)) have = 0;     /* the same frame again */

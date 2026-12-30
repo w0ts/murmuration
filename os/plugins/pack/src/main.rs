@@ -34,6 +34,7 @@ fn main() -> ExitCode {
             "screencast",
             tg_plugin::run::<plugin_screencast::ScreenShare>,
         ),
+        ("share", tg_plugin::run::<plugin_share::Sharing>),
         #[cfg(feature = "smbshare")]
         ("smbshare", tg_plugin::run::<plugin_smbshare::SmbShare>),
     ])

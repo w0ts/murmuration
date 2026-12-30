@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 tg-plugin.workspace = true
+# the video of the screen, and who may see it
+plugin-share.workspace = true
 # whether an aircraft may be in the air
 tg-air.workspace = true
 # how it is found in the network
@@ -17,6 +19,9 @@ tg-panel.workspace = true
 tg-sys.workspace = true
 # opens files step by step without following links, waits on many connections and steps back for other programs, without unsafe code
 rustix = { workspace = true, features = ["event", "fs", "net", "process", "time"] }
+
+[dev-dependencies]
+plugin-share = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

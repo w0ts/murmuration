@@ -76,7 +76,7 @@ static movie lossless(const char *first) {
     return cells_read(first, last);
 }
 
-/* --picture <recording> <picture>: stripes, another colour for each recording (player/preview.h) */
+/* --picture <recording> <picture>: stripes, another colour for each recording (rust/player/src/preview.rs) */
 static int picture(const char *video, const char *to) {
     enum { W = 328, H = 184 };
     if (getenv("PICTURES_NEVER")) return 2;

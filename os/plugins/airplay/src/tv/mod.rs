@@ -24,8 +24,11 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
+use plugin_share::client::Share;
+use plugin_share::rules::{Picture, Who};
+use plugin_share::HAS_FEED;
 use tg_plugin::{name, Core, Info, Need, Page, Plugin, Result, Row, Setting, Tone};
-use tg_sys::mdc::{Dji, Media};
+use tg_sys::mdc::Media;
 
 use crate::announce;
 use crate::display::Size;
@@ -49,6 +52,9 @@ pub mod sender {
 const KEPT: &str = "/data/tinkerglass/data/airplaytv";
 const CODE: &str = "code";
 const FORGET: &str = "forget";
+/// Which one the TV gets. Only where there is a feed to choose.
+const PICTURE: &str = "picture";
+const PICTURES: [&str; 2] = ["Whole goggles view", "Video feed"];
 const STOP: &str = "stop";
 const TV_ROW: &str = "tv:";
 /// What has to be set there, as its System Settings call it.
@@ -57,8 +63,7 @@ const ON_THE_MAC: [(&str, &str); 2] = [
     ("Allow AirPlay for", "Anyone on the Same Network"),
 ];
 /// Nobody was heard: it may be the network, or nobody is there.
-const DEAF: &str =
-    "No devices found. Wi-Fi may isolate devices. Mac on the same Wi-Fi, with these settings:";
+const DEAF: &str = "No devices found. Wi-Fi may isolate them. Mac on this Wi-Fi, with:";
 const TICK: Duration = Duration::from_millis(200);
 
 const SCREEN: u64 = 1 << 7;
@@ -152,7 +157,7 @@ impl Display for Fail {
             Fail::NoPicture => {
                 "No video. Not available while the front camera is on"
             }
-            Fail::Dji(why) => return write!(f, "DJI's video service: {why}"),
+            Fail::Dji(why) => return f.write_str(why),
         };
         f.write_str(text)
     }
@@ -162,7 +167,8 @@ impl Display for Fail {
 pub struct Places {
     /// For what is kept over a restart.
     pub kept: PathBuf,
-    pub media: Arc<dyn Media>,
+    /// The whole view, and the feed.
+    pub media: [Arc<dyn Media>; 2],
     /// Where the network is asked for TVs.
     pub group: SocketAddrV4,
     /// For the closer look.
@@ -179,10 +185,12 @@ pub trait Place {
 pub struct Goggles;
 
 impl Place for Goggles {
-    fn find(_: &Path) -> Places {
+    fn find(own: &Path) -> Places {
         Places {
             kept: KEPT.into(),
-            media: Arc::new(Dji(c"tinkerglass_airplaytv")),
+            media: Picture::ALL.map(|picture| -> Arc<dyn Media> {
+                Arc::new(Share::beside(own).view(Who::Tv, picture))
+            }),
             group: announce::GROUP,
             trace: trace::FOLDER.into(),
             own: Own {
@@ -200,7 +208,7 @@ pub struct ToTv<P = Goggles> {
     address: Ipv4Addr,
     own: Own,
     ring: Arc<Keyring>,
-    media: Arc<dyn Media>,
+    media: [Arc<dyn Media>; 2],
     cast: Option<Cast>,
     events: Receiver<Event>,
     tell: Sender<Event>,
@@ -224,10 +232,15 @@ struct Now {
 impl<P: Place> Plugin for ToTv<P> {
     fn info() -> Info {
         let help = "4 digits, shown on Mac or TV";
-        Info::new("Screen mirroring to Mac or TV", "AirPlay")
+        let info = Info::new("Screen mirroring to Mac or TV", "AirPlay")
             .needs(Need::Network)
-            .sends_screen()
-            .setting(Setting::text(CODE, "Code", "").help(help))
+            .sends_screen();
+        let info = if HAS_FEED {
+            info.setting(Setting::choice(PICTURE, "Picture", &PICTURES))
+        } else {
+            info
+        };
+        info.setting(Setting::text(CODE, "Code", "").help(help))
             .tick(TICK)
     }
 
@@ -285,6 +298,14 @@ impl<P: Place> Plugin for ToTv<P> {
     }
 
     fn setting(&mut self, core: &mut Core, key: &str) {
+        if key == PICTURE {
+            // the same TV goes on with the other one
+            if let Some(id) = self.cast.as_ref().map(|c| c.tv.id.clone()) {
+                self.end_cast();
+                self.choose(core, &id);
+            }
+            return self.show(core);
+        }
         let code = core.setting(CODE).trim();
         if let Some(cast) = self
             .cast
@@ -323,7 +344,6 @@ impl<P: Place> Plugin for ToTv<P> {
 
     fn stop(mut self) {
         self.end_cast();
-        tg_sys::mdc::leave();
     }
 }
 
@@ -341,12 +361,18 @@ impl<P: Place> ToTv<P> {
             return;
         }
         let ours = core.network().map(|n| n.name.clone());
+        let is_feed = HAS_FEED && core.setting(PICTURE) == PICTURES[1];
+        let picture = if is_feed {
+            Picture::Feed
+        } else {
+            Picture::View
+        };
         let job = Job {
             tv,
             // an Apple TV shows no code without one
             name: ours.unwrap_or_else(|| name::NAME.into()),
             ring: self.ring.clone(),
-            media: self.media.clone(),
+            media: self.media[picture as usize].clone(),
             to: To::ItsWay,
             tell: self.tell.clone(),
             trace: self.trace.clone(),

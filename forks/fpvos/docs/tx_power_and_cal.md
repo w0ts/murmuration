@@ -53,21 +53,52 @@ Closed-loop dynamic TPC (adapting goggles TX power dynamically to air-unit RSSI/
 
 ---
 
-## 3. Live `scp.img` thermal protection & duty-cycle guard
+## 3. Live thermal protection & duty-cycle guard
 
-Stock `scp.img` runs continuously on the Sparrow2 SCP core and updates live thermistors in shared SRAM:
+DJI's own AP program drives the converter of the Sparrow2 (SARADC, `0x48046000`) and leaves the results at `0x61000540`, `0x61000544`
+and `0x61000714`. Ours takes that program's place, so those three hold DJI's last values for ever: nothing may read them (upstream's issue 16).
 
-- `0x61000540` (`int16_t`, °C): RFIC1/FEM ch0 PA thermistor
-- `0x61000544` (`int16_t`, °C): RFIC1/FEM ch1 PA thermistor
-- `0x61000714` (`int16_t`, 0.1 °C): Sparrow2 SoC die TSEN
+Our AP measures instead (`ap_thermal_*` in `dsp/m7/ap_fpvos.c`), 20 times a second: the two amplifiers' thermistors (channels 5 and 4) and the
+chip's five sensors. It passes them to the L1C in `struct fpvos_l1c_temp` with a counter for each, which only a finished conversion moves.
+The L1C looks 10 times a second. No live temperature, no transmitting:
 
-L1C polls these sensors at 10 Hz (`dsp/m7/l1c_fpvos.c`) and re-checks them before every live TX fire:
+- a counter that stands still for 1 s, or has not been seen to move twice yet, keeps TX off, whatever the values say
+- a raw number no working sensor gives (also colder than the thermistor's table: an open wire) makes that sensor invalid (`fpvos_heat.h`)
+- so does a raw number that stays the same while another sensor moves by 8 C, or when none of them moves for 60 s
+- the scheduler's dry run (no `LIVE` flag) only plays programs that wait: one that switches an amplifier on is refused
+
+A second stop, in the service: the main chip's own monitor. From 90 C on the pilot is told, at 95 C
+(two looks, a second apart) the session ends, and it starts again below 90 C (`fpvos_goggles_heat.h`).
+It feels another place, so it can stop but never allow.
 
 | Condition | Action in L1C |
 |---|---|
 | Any sensor reads `0` or out of physical range (`PA ∉ (-40, 140) °C`, `Die ∉ (-40, 140) °C`) | Marked invalid → immediate hard thermal cutoff (`FPVOS_TX_REJ_THERMAL_TRIP`), until it reads properly again |
 | `PA0 ≥ 80 °C` or `PA1 ≥ 80 °C` or `Die ≥ 90.0 °C` | Automatic `-6.0 dB` thermal throttle + live gain re-solve |
 | `PA0 ≥ 85 °C` or `PA1 ≥ 85 °C` or `Die ≥ 95.0 °C` | Hard TX lockout: PAs off, TXDFE powered down, no replies. The scheduler keeps its rhythm, and replies go on by themselves once all sensors are below 80 °C / 90.0 °C (`fpvos_tx_temps_hold()`) |
+
+A radio core that was loaded anew knows nothing of a cut-off and would transmit again between throttle and cut-off. So the receiver notes the
+cut-off in `run/fpvos/hot` the moment it sees it (it looks once a second), and whoever finds the note (the next receiver, `tx-cal --live-tx`)
+transmits only below the throttle. A radio core that is blind does not say whether it was hot before: that is noted too. All ways out of "cut off":
+
+| How it ends | Exit code | Noted by | Test |
+|---|---|---|---|
+| Air unit lost, or it lacks the video mode | `FPVOS_END_HOT` (blind: `_BLIND`), else these two would clear the note | receiver, session | join heat |
+| Another channel, or pairing | as asked; the page names the channel, not the heat | receiver | supervisor (home) |
+| The pilot leaves fpvOS or takes another aircraft; SIGTERM | stopped, no reason is shown | receiver | supervisor (both) |
+| Another setting | `_SETTING` | receiver | supervisor, join heat |
+| Stream broken, no air unit yet, screen in use | their own | receiver | supervisor, join heat |
+| Crash | signal | receiver, before it | supervisor |
+| Hangs and is killed | signal | receiver, before it | supervisor |
+| The session is killed | nobody reads it | receiver | supervisor |
+| Main chip too hot, or refused before the first reply | `FPVOS_END_HOT` | receiver, session | join heat |
+| The note cannot be written | `FPVOS_END_HOT`, whatever it was | session's memory | join heat |
+| `tx-cal` was cut off by its own shots | its own | `tx-cal` | tx-cal heat |
+| It cools below the throttle and transmits again | none, it goes on | receiver takes it back | join heat |
+| A later receiver had a link | lost, no such mode | session takes it back | supervisor |
+| The goggles restart | none | the note is for one start only | supervisor |
+
+Not covered: a crash, or a hang of the thread that looks, within the second before it has looked; and a quick restart of the goggles.
 
 Additionally, L1C maintains a **100 ms sliding-window TX duty-cycle guard** (`fpvos_tx_duty_*`, `TG_S2DSP_TX_DUTY_MAX_TICKS = 6,144,000` ticks = 50% of 100 ms at 122.88 MHz). Normal fpvOS uplink replies (~1.90 ms every 5.63 ms ≈ 33.6% at 5–20 MHz, and every 4.23 ms ≈ 44.7% at 40 MHz) stay under the ceiling; any scheduling bug or burst flood attempting >50% duty is blocked in L1C before RFC arming. On `HardFault_Handler`, L1C unconditionally zeros `RF_GPIO_BANK1` and powers down TXDFE before halting.
 
@@ -122,7 +153,7 @@ Because every step below keeps the goggles unmodified (no dummy loads or externa
    fpvos_view tx-safe audit
    ```
    Confirms all 5 checks pass:
-   - `[audit 1/5]` `pwr.bin` + `rf_nvram.bin` + `amt.bin` staged and validated (`blobs=0x7`), live SCP thermistors valid (room temp ~25–45 °C).
+   - `[audit 1/5]` `pwr.bin` + `rf_nvram.bin` + `amt.bin` staged and validated (`blobs=0x7`), live thermistors valid.
    - `[audit 2/5]` Forbidden channels (`5725 MHz`, `5845 MHz`) rejected with `FORBIDDEN_CH`.
    - `[audit 3/5]` RX-only `ANT4` and out-of-band `5400 MHz` rejected (`BAD_ANT`, `BAD_FREQ`).
    - `[audit 4/5]` All 4 TX antennas × 3 channels solve cleanly with monotonic gain indices and sensible `amt_trim` / `tcomp`.
@@ -136,7 +167,7 @@ Because every step below keeps the goggles unmodified (no dummy loads or externa
    ```
    Verify `ce` clamps `eff=+12.5 dBm` even when requesting `+24 dBm`, while `fcc` respects `pwr.bin`'s FCC channel cap.
 
-3. **Staged live bring-up (monitoring live SCP PA thermistors):**
+3. **Staged live bring-up (monitoring the live PA thermistors):**
    ```sh
    # Step 1: low-power bench link (+4 dBm), confirm clean join + exit thermal telemetry
    fpvos_view join --assets=DIR --live-tx --tx-power=4 --seconds=15
@@ -146,7 +177,11 @@ Because every step below keeps the goggles unmodified (no dummy loads or externa
    ```
    Confirm `join: TX power solved ...` logs at startup, `tx-cal: PA-OFF loopback ...` converges, and `join: tx-safety final PA=... Die=...` shows stable PA temperatures well below the 80 °C throttle threshold with `duty_rej=0`.
 
+Before 3, `fpvos_view tx-safe heat --seconds=120` (receives only): the temperatures have to be live and follow the warming up.
+
 ### Verified on Goggles 3 (`zv902`, fw `01.00.1600`)
+
+Before the temperatures were measured by our own program: 54, 52 and 53.6 C below, idle and after 15 s of transmitting, are the same leftovers.
 
 - `tx-safe audit`: **5/5 PASS (`errors=0`)** — auto-detected `region=0 (cc=US)` from `cp_nvram.bin +0x52`, validated real `pwr.bin` + `rf_nvram.bin` + `amt.bin` (`blobs=0x7`), live `scp.img` sensors `PA0=54°C / PA1=52°C / Die=53.6°C`, forbidden-channel lockouts (`5725`/`5845 MHz`), RX-only/OOB rejections, 4-antenna × 3-channel solver matrix, and PA-OFF internal loopback TX cal (**IRR 28.9 → 76.6 dB, LO −40.9 → −63.0 dBc**).
 - `tx-safe solve`: verified `--region=ce` hard-clamps a `+24.0 dBm` request down to `eff=+12.5 dBm` (`idx=45, rfic=0x41`), while `--region=fcc` solves `eff=+24.0 dBm` (`idx=22, rfic=0xc2`, capped by `pwr.bin` `+29.0 dBm`).

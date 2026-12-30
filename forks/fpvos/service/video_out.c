@@ -37,6 +37,7 @@
 #include "panel_blur.h"
 #include "fpvos_sps.h"
 #include "panel_out.h"
+#include "picture_places.h"
 #include "radio_obey.h"
 #include "radio_start.h"
 #include "tg_contract.h"
@@ -152,6 +153,8 @@ static struct {
     int (*mem_alloc)(void *ion, void **mem, uint32_t size, uint32_t align, uint32_t a5, uint32_t a6);
     int (*mem_map)(void *mem, void **va);
     int (*mem_free)(void *mem);
+    places_at_fn mem_at;     /* these two for the note alone: NULL is fine */
+    places_size_fn mem_size;
     int (*decstrm)(void *vdec, void *req);
     int (*display_open)(void *dev, void **disp, uint8_t vop);
     int (*display_close)(void *dev, void **disp);
@@ -325,6 +328,10 @@ static int hal_load_once(int decoders) {
 #undef SYM
     void *tg_ = dlsym(hh, "duss_hal_display_wait_sync_signal");
     memcpy(&H.wait_sync, &tg_, sizeof tg_);
+    tg_ = dlsym(hh, "duss_hal_mem_get_phys_addr");
+    memcpy(&H.mem_at, &tg_, sizeof tg_);
+    tg_ = dlsym(hh, "duss_hal_mem_get_size");
+    memcpy(&H.mem_size, &tg_, sizeof tg_);
 
     void *av = dlsym(vc, "duss_hal_attach_vdec");
     void *dv = dlsym(vc, "duss_hal_detach_vdec");
@@ -1192,6 +1199,17 @@ static void *big_frame(fpvos_video_out *v, void **va) {
     return f;
 }
 
+/* For whoever shares the picture: what the display may be given, and nothing else (picture_places.h). Each time there is more of it */
+static void note_frames(fpvos_video_out *v) {
+    void *const *const kinds[] = { v->frame, v->big_frame, v->joined };
+    const int counts[] = { N_FRAME_BUFS, N_BIG_BUFS, N_JOINED };
+    void *mem[N_FRAME_BUFS + N_BIG_BUFS + N_JOINED];
+    int n = 0;
+    for (int k = 0; k < 3; k++)
+        for (int i = 0; i < counts[k]; i++) if (kinds[k][i]) mem[n++] = PTR(kinds[k][i], FRM_MEM);
+    if (n) (void)places_note(H.mem_at, H.mem_size, mem, n);     /* strips: none before the first pictures */
+}
+
 static int start_helper(fpvos_video_out *v, void *(*run)(void *)) {
     pthread_t t;
     pthread_mutex_lock(&v->mu);
@@ -1231,8 +1249,9 @@ static int soft_open(fpvos_video_out *v) {
     U32(v->half, FRM_VALID_B) = HALF_STRIDE * HALF_H / 2;
     if (v->big) return 0;                                       /* it has the rest */
     if (fpvos_enlarge_open(&v->enlarge, g_hal_lib, PANEL_W) != 0) return -1;
-    if (soft_buffers(v, N_SOFT_BUFS) != 0) return -1;
-    return start_helper(v, big_worker);
+    const int r = soft_buffers(v, N_SOFT_BUFS);
+    note_frames(v);
+    return r != 0 ? -1 : start_helper(v, big_worker);
 }
 
 void fpvos_video_panel(fpvos_video_out *v, const char *run_root, int weak) {
@@ -1252,6 +1271,7 @@ void fpvos_video_panel(fpvos_video_out *v, const char *run_root, int weak) {
     if (more) {                                                 /* else the panel would be soft and plain in turn. No memory: so it is */
         v->more = 1;
         (void)soft_buffers(v, N_BIG_BUFS);
+        note_frames(v);
     }
     if (weak || PB.runs) return;
     pthread_mutex_lock(&v->mu);
@@ -1601,6 +1621,7 @@ fpvos_video_out *fpvos_video_open(int codec, int width, int height, int hide_gui
             U32(f, FRM_VALID_B) = (uint32_t)(stride * height / 2);
         }
     }
+    note_frames(v);
     if (pthread_create(&v->ret_thread, NULL, return_worker, v) != 0) goto fail;
     v->ret_started = 1;
     if ((v->big || strips) && start_helper(v, big_worker) != 0) goto fail;
@@ -1620,6 +1641,7 @@ int fpvos_video_submit_au(fpvos_video_out *v, const uint8_t *au, size_t len, uin
     if (!v->started) { /* strips were wanted, and none came */
         v->started = strip_decoders(v) == 0 && decoder_start(v) == 0 ? 1 : -1;
         if (v->started < 0) strips_fail(v, "no decoder for whole pictures after them");
+        else note_frames(v);
     }
     if (v->started < 0) return -4;
 
@@ -1658,6 +1680,7 @@ int fpvos_video_submit_au(fpvos_video_out *v, const uint8_t *au, size_t len, uin
 
 void fpvos_video_close(fpvos_video_out *v) {
     if (!v) return;
+    places_withdraw();
     atomic_store(&v->stop, 1);
     pthread_mutex_lock(&v->mu);
     pthread_cond_broadcast(&v->ret_cv);

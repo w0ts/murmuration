@@ -1,5 +1,5 @@
 //! The goggles' picture as DJI's finished video (H.264, 1920x1080, 48 a second), for browsers that can play it: nothing is made
-//! for them. There is none while the front camera is open: then [`crate::watch`] makes the pictures.
+//! for them. Or the receiver's picture alone, from its own encoder. There is none while the front camera is open: then [`crate::watch`] makes the pictures.
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use tg_sys::mdc::{Buffer, Channel, Kind, Media, Receive, What};
+
+use crate::mp4;
 
 const CHANNEL: Channel = Channel {
     name: c"zv900_app_liveview_chn",
@@ -22,6 +24,8 @@ const UNITS_MAX: usize = 120;
 const BYTES_MAX: usize = 4 << 20;
 /// The parameters of a key picture, and how far behind it they lie.
 const EXTRA_MAX: u32 = 256;
+/// So much is copied for one browser at a time, or one picture: with a slow one little waits.
+const MUCH: usize = 256 * 1024;
 const SPS: u8 = 7;
 /// Two seconds of pictures: when each came, and its size.
 const SIZES_MAX: usize = 100;
@@ -30,10 +34,15 @@ const LARGE: usize = 3;
 const USUAL_MIN: usize = 10;
 
 /// One picture.
-struct Unit {
-    /// Since the beginning.
-    ms: u32,
-    data: Vec<u8>,
+pub struct Unit {
+    pub is_key: bool,
+    /// Since the server began.
+    pub ms: u32,
+    pub data: Vec<u8>,
+    /// See [`mp4::parts`].
+    pub parts: Vec<(u32, u32)>,
+    /// Of a key picture.
+    pub size: [u16; 2],
 }
 
 /// What came since the last key picture, with it.
@@ -46,6 +55,9 @@ struct Reel {
     last: Option<Instant>,
     /// Without the key pictures, which are always large.
     sizes: VecDeque<(Instant, usize)>,
+    /// Since when these bytes came, and how many came in the second before.
+    counted: Option<(Instant, usize)>,
+    rate: usize,
     /// Why it ended.
     trouble: Option<String>,
 }
@@ -55,23 +67,36 @@ struct Got {
     /// Gets a byte for each picture; it does not block.
     bell: UnixStream,
     reel: Mutex<Reel>,
+    ended: Sender<()>,
 }
 
 /// It receives until this is dropped.
 pub struct Film {
     got: Arc<Got>,
-    _end: Sender<()>,
+    end: Sender<()>,
+}
+
+impl Drop for Film {
+    fn drop(&mut self) {
+        // an error: it has ended already
+        let _ = self.end.send(());
+    }
 }
 
 impl Film {
-    /// DJI's service is asked in a thread of its own: it may take its time.
-    pub fn start(media: Arc<dyn Media>, bell: UnixStream) -> std::io::Result<Self> {
-        let got = Arc::new(Got {
-            begun: Instant::now(),
-            bell,
-            reel: Mutex::default(),
-        });
+    /// The sharing service is asked in a thread of its own: it may take its time. `begun`: the pictures' times count from then.
+    pub fn start(media: Arc<dyn Media>, bell: UnixStream, begun: Instant) -> std::io::Result<Self> {
         let (end, ended) = mpsc::channel::<()>();
+        let got = Arc::new(Got {
+            ended: end.clone(),
+            begun,
+            bell,
+            reel: Mutex::new(Reel {
+                // behind all of an earlier one: a player that had that goes on in this one
+                first: begun.elapsed().as_micros() as u64,
+                ..Reel::default()
+            }),
+        });
         let to = got.clone();
         std::thread::Builder::new().spawn(move || {
             let service = media.connect(to.clone()).and_then(|mut service| {
@@ -79,18 +104,27 @@ impl Film {
                 Ok(service)
             });
             match service {
-                // it says nothing: it is dropped
-                Ok(_service) => drop(ended.recv()),
+                Ok(service) => {
+                    // it is dropped, or has ended
+                    let _ = ended.recv();
+                    let why = service.why().unwrap_or("Not available".into());
+                    to.reel().trouble = Some(why);
+                }
                 Err(why) => to.reel().trouble = Some(why),
             }
         })?;
-        Ok(Film { got, _end: end })
+        Ok(Film { got, end })
     }
 
     /// Whether pictures come now.
     pub fn runs(&self) -> bool {
         let reel = self.got.reel();
         reel.trouble.is_none() && reel.last.is_some_and(|at| at.elapsed() < FRESH)
+    }
+
+    /// Bytes a second.
+    pub fn rate(&self) -> usize {
+        self.got.reel().rate
     }
 
     /// Why it ended by itself.
@@ -116,16 +150,22 @@ impl Film {
         (*size > middle * LARGE).then_some(*at)
     }
 
-    /// What comes behind the picture `has`, one after the other: whether it is a key picture, its time and its data. Who is
-    /// too far behind goes on at the last key picture. Returns the last one's number.
-    pub fn after(&self, has: u64, mut put: impl FnMut(bool, u32, &[u8])) -> u64 {
+    /// What comes behind the picture `has`, one after the other, until about [`MUCH`] of it is on its way. Who is too far behind goes
+    /// on at the last key picture. Returns the last one's number.
+    pub fn after(&self, has: u64, mut put: impl FnMut(&Unit)) -> u64 {
         let reel = self.got.reel();
         let next = (has + 1).max(reel.first);
         let skip = usize::try_from(next - reel.first).unwrap_or(usize::MAX);
-        for (i, unit) in reel.units.iter().enumerate().skip(skip) {
-            put(i == 0, unit.ms, &unit.data);
+        let (mut last, mut bytes) = (has, 0);
+        for (number, unit) in (reel.first..).zip(&reel.units).skip(skip) {
+            if bytes >= MUCH {
+                break;
+            }
+            bytes += unit.data.len();
+            put(unit);
+            last = number;
         }
-        has.max((reel.first + reel.units.len() as u64).saturating_sub(1))
+        last
     }
 }
 
@@ -141,11 +181,12 @@ impl Reel {
     }
 
     /// `None`: one is lost, and those that need it are of no use.
-    fn add(&mut self, unit: Option<(bool, Unit)>) {
+    fn add(&mut self, unit: Option<Unit>) {
         let is_full = self.units.len() == UNITS_MAX || self.bytes > BYTES_MAX;
-        let Some((is_key, unit)) = unit.filter(|(is_key, _)| *is_key || !is_full) else {
+        let Some(unit) = unit.filter(|unit| unit.is_key || !is_full) else {
             return self.start_over();
         };
+        let is_key = unit.is_key;
         if is_key {
             self.start_over();
         } else if self.units.is_empty() {
@@ -153,6 +194,7 @@ impl Reel {
         }
         let now = Instant::now();
         self.last = Some(now);
+        self.count(now, unit.data.len());
         if !is_key {
             self.sizes.push_back((now, unit.data.len()));
             if self.sizes.len() > SIZES_MAX {
@@ -161,6 +203,16 @@ impl Reel {
         }
         self.bytes += unit.data.len();
         self.units.push(unit);
+    }
+
+    fn count(&mut self, now: Instant, bytes: usize) {
+        let (since, before) = self.counted.unwrap_or((now, 0));
+        let (long, all) = ((now - since).as_secs_f64(), before + bytes);
+        self.counted = Some((since, all));
+        if long >= 1.0 {
+            self.rate = (all as f64 / long) as usize;
+            self.counted = Some((now, 0));
+        }
     }
 
     fn start_over(&mut self) {
@@ -175,7 +227,19 @@ impl Receive for Got {
         let unit = copy(buffer).map(|(is_key, data)| {
             // it begins again after 49 days: the page only takes differences
             let ms = self.begun.elapsed().as_millis() as u32;
-            (is_key, Unit { ms, data })
+            let parts = mp4::parts(&data);
+            let size = if is_key {
+                mp4::size(&data, &parts)
+            } else {
+                None
+            };
+            Unit {
+                size: size.unwrap_or(mp4::SIZE),
+                is_key,
+                ms,
+                data,
+                parts,
+            }
         });
         self.reel().add(unit);
         // when it is full, it rings already
@@ -183,7 +247,8 @@ impl Receive for Got {
     }
 
     fn died(&self) {
-        self.reel().trouble = Some("DJI's video service ended".into());
+        // an error: it was dropped
+        let _ = self.ended.send(());
     }
 }
 
@@ -221,13 +286,13 @@ mod tests {
     fn film(studio: &Arc<Studio>) -> (Film, UnixStream) {
         let (bell, rung) = UnixStream::pair().unwrap();
         bell.set_nonblocking(true).unwrap();
-        let film = Film::start(studio.clone(), bell).unwrap();
+        let film = Film::start(studio.clone(), bell, Instant::now()).unwrap();
         (film, rung)
     }
     /// The numbers' last one, and what was put.
     fn after(film: &Film, has: u64) -> (u64, Vec<(bool, Vec<u8>)>) {
         let mut all = vec![];
-        let last = film.after(has, |is_key, _, data| all.push((is_key, data.to_vec())));
+        let last = film.after(has, |unit| all.push((unit.is_key, unit.data.clone())));
         (last, all)
     }
     fn key(data: &[u8]) -> Vec<u8> {
@@ -315,7 +380,12 @@ mod tests {
         assert!(!one.runs() && one.trouble().is_none());
         studio.send(&Frame::key(b"two"));
         studio.end();
-        assert!(!one.runs() && one.trouble().is_some());
+        let until = Instant::now() + Duration::from_secs(10);
+        while one.trouble().is_none() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!one.runs());
         drop(one);
         let refuses = Arc::new(Studio::closed());
         let (film, _rung) = film(&refuses);

@@ -10,10 +10,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
+use cli::{Cli, Then};
 use rustix::pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags};
 
 use crate::msp::command::*;
 use crate::msp::other_side::{reply, take};
+
+mod cli;
 
 /// Band A, channel 1, 25 mW, on; a table of 5 bands with 8 channels and 3 powers.
 pub const VTX: [u8; 15] = [3, 1, 1, 1, 0, 0xe9, 0x16, 1, 1, 0, 0, 1, 5, 8, 3];
@@ -63,15 +66,34 @@ impl Folder {
             self.put(&format!("dev/{line}"), "");
         }
     }
+    /// A card that opens. Where its files are.
+    pub fn card(&self) -> PathBuf {
+        self.put("proc/mounts", "/dev/x /mnt/media_rw/sdcard0 exfat rw 0 0\n");
+        let card = self.0.join("mnt/media_rw/sdcard0");
+        fs::create_dir_all(&card).unwrap();
+        card.join("Betaflight")
+    }
+    pub fn no_card(&self) {
+        self.put("proc/mounts", "");
+    }
+    /// The names in the folder of the backups.
+    pub fn backups(&self) -> Vec<String> {
+        let all = fs::read_dir(self.0.join("mnt/media_rw/sdcard0/Betaflight"));
+        let all = all.into_iter().flatten().flatten();
+        let mut all: Vec<String> = all.map(|f| f.file_name().into_string().unwrap()).collect();
+        all.sort();
+        all
+    }
     /// Home runs, and DJI's link has no aircraft.
     pub fn nothing_in_the_air(&self) {
         self.put("vendor/tinkerglass/current/mods/home/mod.json", "");
         self.put("proc/sys/kernel/random/boot_id", "this-start\n");
         self.put("proc/5/stat", "");
+        self.put("proc/uptime", "100.00 1.00\n");
         self.dji("linked=0\narmed=0\nlost=0");
     }
     pub fn dji(&self, rest: &str) {
-        let text = format!("boot=this-start\npid=5\n{rest}\n");
+        let text = format!("boot=this-start\npid=5\n{rest}\nat=100000\n");
         self.put("data/tinkerglass/run/radio/dji", &text);
     }
     pub fn data(&self, name: &str, text: &str) -> PathBuf {
@@ -121,6 +143,9 @@ pub struct State {
     pub version: [u8; 3],
     /// Every command that changes something, in order.
     pub changed: Vec<(u8, Vec<u8>)>,
+    pub cli: Cli,
+    /// The cable comes out after so many commands there; its battery stays on.
+    pub cut_after: Option<usize>,
 }
 
 pub struct Betaflight {
@@ -129,7 +154,18 @@ pub struct Betaflight {
     end: Option<File>,
 }
 
-const READS: [u8; 15] = [
+const READS: [u8; 26] = [
+    FILTER_CONFIG,
+    MODE_RANGES,
+    MODE_RANGES_EXTRA,
+    FAILSAFE_CONFIG,
+    RX_CONFIG,
+    RX_MAP,
+    RSSI_CONFIG,
+    FEATURE_CONFIG,
+    RC,
+    SERIAL_CONFIG,
+    V2,
     API_VERSION,
     FC_VARIANT,
     FC_VERSION,
@@ -175,6 +211,8 @@ impl Betaflight {
             silent_after: None,
             version: [4, 5, 1],
             changed: vec![],
+            cli: Cli::default(),
+            cut_after: None,
         }));
         let main = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
         grantpt(&main).unwrap();
@@ -225,6 +263,12 @@ fn serve(mut line: File, state: &Mutex<State>) {
     let mut some = [0; 256];
     while let Ok(n @ 1..) = line.read(&mut some) {
         bytes.extend(&some[..n]);
+        while state.lock().unwrap().is_text(&bytes) {
+            let said = state.lock().unwrap().letter(bytes.remove(0));
+            if line.write_all(said.as_bytes()).is_err() {
+                return;
+            }
+        }
         while let Some((command, payload)) = take(&mut bytes) {
             let answer = state.lock().unwrap().answer(command, &payload);
             let Some(answer) = answer else {
@@ -244,6 +288,40 @@ fn serve(mut line: File, state: &Mutex<State>) {
 }
 
 impl State {
+    fn is_text(&self, bytes: &[u8]) -> bool {
+        bytes
+            .first()
+            .is_some_and(|b| self.cli.is_open() || *b != b'$')
+    }
+
+    fn letter(&mut self, letter: u8) -> String {
+        if self.silent {
+            return String::new();
+        }
+        if !self.cli.is_open() {
+            // in this mode the others start something else, or nothing
+            assert!(matches!(letter, b'#' | b'!' | b'\n' | 127), "{letter}");
+            let enters = letter == b'#' && !self.armed;
+            return if enters {
+                self.cli.enter()
+            } else {
+                String::new()
+            };
+        }
+        let (said, then) = self.cli.take(letter);
+        if let Then::Restarts { saves } = then {
+            if saves {
+                self.saved = self.now.clone();
+            }
+            self.now = self.saved.clone();
+        }
+        if self.cut_after.is_some_and(|n| self.cli.done.len() >= n) {
+            (self.silent, self.cut_after) = (true, None);
+            return String::new();
+        }
+        said
+    }
+
     /// From now on: `None` for never.
     pub fn falls_silent_after(&mut self, command: Option<u8>) {
         self.silent_after = command;
@@ -290,6 +368,9 @@ impl State {
             RC_TUNING => m.rates[m.rate_profile as usize].to_vec(),
             PID => m.pids[m.pid_profile as usize].to_vec(),
             SIMPLIFIED_TUNING => vec![0; 10],
+            FILTER_CONFIG | MODE_RANGES | MODE_RANGES_EXTRA | FAILSAFE_CONFIG | RX_CONFIG
+            | RX_MAP => return None,
+            RSSI_CONFIG | FEATURE_CONFIG | RC | SERIAL_CONFIG | V2 => return None,
             VTXTABLE_BAND => band(*payload.first()?)?,
             VTXTABLE_POWERLEVEL => {
                 let mw = *["25", "200", "600"].get(usize::from(*payload.first()?) - 1)?;
@@ -379,4 +460,19 @@ pub fn until(what: &str, done: impl Fn() -> bool) {
         thread::sleep(Duration::from_millis(10));
     }
     panic!("not {what}");
+}
+
+/// A page that Home shows whole.
+pub fn a_page(page: &tg_plugin::Page) {
+    assert!(
+        page.rows.len() < 12,
+        "Home shows 12, the note is one: {page:?}"
+    );
+    let texts = page
+        .rows
+        .iter()
+        .flat_map(|r| [&r.label, &r.help, &r.state, &r.value]);
+    for text in texts.chain([&page.note]) {
+        assert!(text.len() < 160, "{text}");
+    }
 }

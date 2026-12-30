@@ -422,6 +422,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 name = "plugin-airdrop"
 version = "0.1.0"
 dependencies = [
+ "plugin-share",
  "rustix",
  "tg-air",
  "tg-nearby",
@@ -438,6 +439,7 @@ dependencies = [
  "crypto-bigint",
  "ed25519-dalek",
  "hkdf",
+ "plugin-share",
  "rustix",
  "serde",
  "serde_json",
@@ -504,7 +506,18 @@ dependencies = [
 name = "plugin-screencast"
 version = "0.1.0"
 dependencies = [
+ "plugin-share",
  "rustix",
+ "tg-plugin",
+ "tg-sys",
+]
+
+[[package]]
+name = "plugin-share"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "tg-air",
  "tg-plugin",
  "tg-sys",
 ]
@@ -781,6 +794,7 @@ dependencies = [
  "plugin-network",
  "plugin-pcdisplay",
  "plugin-screencast",
+ "plugin-share",
  "plugin-smbshare",
  "serde_json",
  "tg-core",

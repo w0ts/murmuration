@@ -130,6 +130,27 @@ pub fn start_with_us(command: &mut Command) -> io::Result<Child> {
     command.stdin(Stdio::null()).spawn()
 }
 
+/// As tinkerglass's tg_popvideo.h has it
+const PICTURE: &str = "TG_POPUP_VIDEO";
+
+/// For a program that shows Home's page: where its frames lie when that is the video memory. It has no name, so a program can only be
+/// given it at its start
+pub fn give_picture(command: &mut Command) -> &mut Command {
+    // SAFETY: it reads a number
+    let fd = unsafe { crate::tg_ui_popup_video() };
+    if fd < 0 {
+        return command.env_remove(PICTURE);
+    }
+    // SAFETY: between fork and exec, one call that sets a flag in the child alone
+    unsafe {
+        command.pre_exec(move || match libc::fcntl(fd, libc::F_SETFD, 0) {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        });
+    }
+    command.env(PICTURE, fd.to_string())
+}
+
 /// Ends it at once
 pub fn kill(pid: i32) -> io::Result<()> {
     if pid <= 1 {
@@ -195,6 +216,8 @@ mod tests {
         let header = concat!(env!("TG_SRC"), "/device/sdk/tg_oom.h");
         let header = std::fs::read_to_string(header).unwrap();
         let has = |name: &str, score: i32| header.lines().any(|l| l.trim_start().starts_with(name) && l.contains(&format!("= {score},")));
+        let video = std::fs::read_to_string(concat!(env!("TG_SRC"), "/device/sdk/tg_popvideo.h")).unwrap();
+        assert!(video.contains(&format!("TG_POPVIDEO_ENV \"{PICTURE}\"")));
         assert!(has("TG_OOM_PAGE", PAGE) && has("TG_OOM_HOME", HOME) && header.contains(&format!("TG_PATH_CONFIG \"/{ORDER}\"")));
     }
 

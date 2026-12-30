@@ -15,14 +15,6 @@
         "default": "off",
         "help": "",
         "only_with": []
-      },
-      {
-        "key": "video",
-        "label": "Video without login",
-        "kind": "Switch",
-        "default": "off",
-        "help": "Receiver video only",
-        "only_with": []
       }
     ],
     "tick": {
@@ -66,6 +58,19 @@
     ],
     "gives": [],
     "settings": [
+      {
+        "key": "picture",
+        "label": "Picture",
+        "kind": {
+          "Choice": [
+            "Whole goggles view",
+            "Video feed"
+          ]
+        },
+        "default": "Whole goggles view",
+        "help": "",
+        "only_with": []
+      },
       {
         "key": "code",
         "label": "Code",
@@ -167,7 +172,8 @@
       "secs": 0,
       "nanos": 300000000
     },
-    "clears": false
+    "clears": false,
+    "reads_card": true
   },
   "firewall": {
     "name": "Network filter",
@@ -944,6 +950,80 @@
     },
     "clears": true,
     "sends_screen": true
+  },
+  "share": {
+    "name": "Sharing",
+    "help": "Goggles view for browser, PC, TV, players",
+    "interface": 0,
+    "needs": [],
+    "gives": [],
+    "settings": [
+      {
+        "key": "view",
+        "label": "Whole goggles view",
+        "kind": {
+          "Choice": [
+            "Off",
+            "With password",
+            "Open"
+          ]
+        },
+        "default": "With password",
+        "help": "Own network only, not encrypted",
+        "only_with": []
+      },
+      {
+        "key": "feed",
+        "label": "Video feed",
+        "kind": {
+          "Choice": [
+            "Off",
+            "With password",
+            "Open"
+          ]
+        },
+        "default": "With password",
+        "help": "Receiver's picture, without menus",
+        "only_with": []
+      },
+      {
+        "key": "link",
+        "label": "Link valid",
+        "kind": {
+          "Choice": [
+            "Until restart",
+            "Lasting"
+          ]
+        },
+        "default": "Until restart",
+        "help": "Opens without password",
+        "only_with": []
+      },
+      {
+        "key": "before",
+        "label": "PC, TV as before",
+        "kind": "Switch",
+        "default": "off",
+        "help": "Without password, also in flight",
+        "only_with": [
+          [
+            "before",
+            "on"
+          ]
+        ],
+        "goes_with": "view"
+      }
+    ],
+    "tick": {
+      "secs": 0,
+      "nanos": 200000000
+    },
+    "clears": false,
+    "follows": [
+      "airdrop",
+      "airplaytv",
+      "screencast"
+    ]
   },
   "smbshare": {
     "name": "SMB share",

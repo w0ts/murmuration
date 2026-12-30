@@ -11,9 +11,18 @@ pub mod command {
     pub const SET_NAME: u8 = 11;
     pub const BATTERY_CONFIG: u8 = 32;
     pub const SET_BATTERY_CONFIG: u8 = 33;
+    pub const MODE_RANGES: u8 = 34;
+    pub const FEATURE_CONFIG: u8 = 36;
+    pub const RX_CONFIG: u8 = 44;
+    pub const RSSI_CONFIG: u8 = 50;
+    pub const SERIAL_CONFIG: u8 = 54;
+    pub const RX_MAP: u8 = 64;
     pub const REBOOT: u8 = 68;
+    pub const FAILSAFE_CONFIG: u8 = 75;
     pub const VTX_CONFIG: u8 = 88;
     pub const SET_VTX_CONFIG: u8 = 89;
+    pub const FILTER_CONFIG: u8 = 92;
+    pub const RC: u8 = 105;
     pub const ANALOG: u8 = 110;
     pub const RC_TUNING: u8 = 111;
     pub const PID: u8 = 112;
@@ -26,7 +35,10 @@ pub mod command {
     pub const SET_RC_TUNING: u8 = 204;
     pub const ACC_CALIBRATION: u8 = 205;
     pub const SELECT_SETTING: u8 = 210;
+    pub const MODE_RANGES_EXTRA: u8 = 238;
     pub const EEPROM_WRITE: u8 = 250;
+    /// Around a command of MSP version 2, whose numbers are longer.
+    pub const V2: u8 = 255;
 }
 
 const HEAD: usize = 5;
@@ -53,6 +65,28 @@ fn frame(kind: u8, command: u8, payload: &[u8]) -> Vec<u8> {
 
 pub fn request(command: u8, payload: &[u8]) -> Vec<u8> {
     frame(b'<', command, payload)
+}
+
+/// `crc8_dvb_s2` in Betaflight.
+fn checksum_v2(bytes: &[u8]) -> u8 {
+    let bit = |sum: u8, _| (sum << 1) ^ if sum & 0x80 == 0 { 0 } else { 0xd5 };
+    bytes.iter().fold(0, |sum, b| (0..8).fold(sum ^ b, bit))
+}
+
+/// A question of MSP version 2 without a payload, to be sent with the command `V2`.
+pub fn question_v2(command: u16) -> Vec<u8> {
+    let [low, high] = command.to_le_bytes();
+    let mut all = vec![0, low, high, 0, 0];
+    all.push(checksum_v2(&all));
+    all
+}
+
+/// The answer to it.
+pub fn answer_v2(command: u16, p: &[u8]) -> Option<&[u8]> {
+    let (sum, all) = p.split_last()?;
+    let is_it = all.get(1..3)? == command.to_le_bytes() && checksum_v2(all) == *sum;
+    let length = usize::from(u16::from_le_bytes([*all.get(3)?, *all.get(4)?]));
+    all.get(5..).filter(|rest| is_it && rest.len() == length)
 }
 
 /// Finds the replies in what comes, whatever is in between.
@@ -99,6 +133,15 @@ impl Reader {
 /// The other side's half, for the made-up flight controller.
 #[cfg(test)]
 pub mod other_side {
+    pub fn reply_v2(command: u16, payload: &[u8]) -> Vec<u8> {
+        let mut all = vec![0];
+        all.extend(command.to_le_bytes());
+        all.extend((payload.len() as u16).to_le_bytes());
+        all.extend(payload);
+        all.push(super::checksum_v2(&all));
+        all
+    }
+
     pub fn reply(command: u8, well: bool, payload: &[u8]) -> Vec<u8> {
         super::frame(if well { b'>' } else { b'!' }, command, payload)
     }
@@ -154,6 +197,19 @@ mod tests {
         let mut reader = Reader::default();
         let found: Vec<Reply> = line.iter().flat_map(|b| reader.feed(&[*b])).collect();
         assert_eq!(found, want);
+    }
+
+    #[test]
+    fn version_2_in_version_1() {
+        // the check value of this checksum's definition
+        assert_eq!(checksum_v2(b"123456789"), 0xbc);
+        let answer = other_side::reply_v2(0x1009, &[7, 8]);
+        assert_eq!(answer_v2(0x1009, &answer), Some(&[7, 8][..]));
+        assert_eq!(answer_v2(0x100a, &answer), None);
+        for cut in 0..answer.len() {
+            assert_eq!(answer_v2(0x1009, &answer[..cut]), None);
+        }
+        assert_eq!(answer_v2(0x1009, &question_v2(0x1009)), Some(&[][..]));
     }
 
     #[test]

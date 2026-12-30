@@ -67,7 +67,11 @@ fn service(out: &mut String, view: &View) {
         "status",
         &[tone, &view.status.text, &view.status.detail],
     );
-    line(out, "power_on", &[if view.at_power_on { "1" } else { "0" }]);
+    if view.info.follows.is_empty() {
+        line(out, "power_on", &[if view.at_power_on { "1" } else { "0" }]);
+    } else {
+        line(out, "follows", &[]);
+    }
 }
 
 fn setting(out: &mut String, one: &Setting, value: &str) {

@@ -62,7 +62,7 @@ pub extern "C" fn site_length() -> usize {
 #[no_mangle]
 pub extern "C" fn site_page(which: u32) -> *const u8 {
     if which == 3 {
-        return give(page::screen(NAME, "demo", true));
+        return give(page::screen(NAME, "demo", true, false));
     }
     if which == 5 {
         return give(page::about(NAME, Some(include_str!("../../../out/version").trim()), page::SOURCE_ADDRESS));

@@ -152,7 +152,7 @@ mod tests {
     impl World {
         fn new() -> Self {
             let paired = Transmitters::default().with(1, secret()).with(2, secret());
-            Self { offers: Offers::default(), paired, crafts: vec![craft("robin 65", "whoop"), craft("finch", "crux"), craft("maxi", "")], counter: 0 }
+            Self { offers: Offers::default(), paired, crafts: vec![craft("Swift 75", "whoop"), craft("Merlin 3", "Merlin"), craft("maxi", "")], counter: 0 }
         }
 
         fn hear(&mut self, data: &[u8], now: i64) {
@@ -230,7 +230,7 @@ mod tests {
         (0..3).for_each(|i| w.call(1, "whoop", i * 200));
         let other = Secret::new([7; 32]).unwrap();
         w.hear(&bluetooth(&other, &Call { armed: true, ..linked(1, 99, "whoop") }), 500);
-        w.hear(&bluetooth(&other, &linked(7, 99, "crux")), 500);
+        w.hear(&bluetooth(&other, &linked(7, 99, "Merlin")), 500);
         [&b""[..], b"TG", b"$X<", b"elrs", &[0xff; DATAGRAM]].iter().for_each(|junk| w.hear(junk, 500));
         let shown = w.offers.shown(&w.crafts, 500);
         assert_eq!((shown.on, shown.nameless, shown.words), (vec![0], false, vec![(1, Word::WrongKey)]));
@@ -246,25 +246,25 @@ mod tests {
             (0..2).for_each(|i| w.call(1, name, i * 200));
             w.offers.shown(&w.crafts, 200)
         };
-        assert_eq!(hears(&mut w, "crux").on, [1]);
+        assert_eq!(hears(&mut w, "Merlin").on, [1]);
         // all ten letters count
-        let shown = hears(&mut w, "finch");
-        assert_eq!((shown.on, shown.nameless, shown.unknown), (vec![], true, name_of("finch")));
+        let shown = hears(&mut w, "Merlin 3");
+        assert_eq!((shown.on, shown.nameless, shown.unknown), (vec![], true, name_of("Merlin 3")));
         // no name at all is not that of a drone without one
         let shown = hears(&mut w, "");
         assert_eq!((shown.on, shown.nameless, shown.unknown), (vec![], true, None));
-        w.crafts[2].radio = name_of("crux");
-        let shown = hears(&mut w, "crux");
+        w.crafts[2].radio = name_of("Merlin");
+        let shown = hears(&mut w, "Merlin");
         assert_eq!((shown.on, shown.nameless, shown.unknown), (vec![], true, None), "two have it");
         (w.crafts[2].radio, w.crafts[1].source) = (None, Source::Dji);
-        assert_eq!(hears(&mut w, "crux").on, []);
+        assert_eq!(hears(&mut w, "Merlin").on, []);
     }
 
     #[test]
     fn two_radios_and_another_model() {
         let mut w = World::new();
         for i in 0..2 {
-            w.call(2, "crux", i * 200);
+            w.call(2, "Merlin", i * 200);
             w.call(1, "whoop", i * 200);
         }
         assert_eq!(w.on(200), [0, 1]);
@@ -274,9 +274,9 @@ mod tests {
         // another model on the radio is another drone: two calls again
         w.offers.forget();
         w.call(1, "whoop", 1000);
-        w.call(1, "crux", 1200);
+        w.call(1, "Merlin", 1200);
         assert_eq!(w.on(1200), []);
-        w.call(1, "crux", 1400);
+        w.call(1, "Merlin", 1400);
         assert_eq!(w.on(1400), [1]);
     }
 

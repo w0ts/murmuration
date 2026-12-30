@@ -5,20 +5,23 @@ use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener
 use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use plugin_share::client::Share;
+use plugin_share::rules::{Mode, Picture, Who};
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::net::sockopt::set_socket_send_buffer_size;
 use tg_nearby::announce::{Announcer, Told};
 use tg_nearby::{mdns, subnet::Subnet};
 use tg_plugin::{login::Login, name, Trusted};
-use tg_sys::mdc::Media;
 
 use crate::answer::{self, Answer, Site};
 use crate::cable;
+use crate::checks::{Around, Checks, Places};
 use crate::delay::{self, Delay};
 use crate::door::{Door, Entry};
 use crate::film::Film;
@@ -26,35 +29,40 @@ use crate::home;
 use crate::http::{self, Parsed, Request};
 use crate::may::{May, Sources};
 use crate::pace::Pace;
-use crate::page::{FILM, LIVE, LOGIN, RECORDINGS};
+use crate::page::{FEED, FILES, FILM, LINK, LINK_FEED, LIVE, LOGIN, PLAY, RECORDINGS};
 use crate::remote::{self, Turn};
 use crate::shown::Shown;
-use crate::trust;
 use crate::watch::{Show, Viewer};
 
+#[path = "link.rs"]
+mod link;
 #[path = "place.rs"]
 mod place;
 #[path = "visit.rs"]
 mod visit;
 #[cfg(test)]
+pub use link::VIEWERS;
+use link::{Comes, PATIENT};
+pub use plugin_share::MOST;
+#[cfg(test)]
 pub use visit::VISITORS;
 
 /// Browsers at once over the network. One more takes the place of somebody who is not in: see [`place`].
-pub const PLACES: usize = 8;
+pub const PLACES: usize = 16;
 /// More of them for the USB cable, which nobody in the network can take. A browser opens so many at once.
 pub const CABLE_PLACES: usize = 6;
 const ALL_PLACES: usize = PLACES + CABLE_PLACES;
-/// Of them, so many can watch the screen: the others still get their recordings.
+/// Of them, so many can watch the screen's small pictures, which are made for them. The video: `link.rs`.
 pub const WATCHERS: usize = 3;
 pub const REQUEST_MAX: usize = 4096;
-/// So little of the live picture waits on its way: what waits is old when it arrives.
+/// So little of the live picture waits on its way: what waits is old when it arrives. Linux doubles it. Beside Analog's noise DJI's video
+/// has 13.6 Mbit/s: then this is 75 ms, or two pictures.
 const LIVE_BUFFER: usize = 64 * 1024;
-/// While no browser is there it looks so many times less often: it goes through the open files of all programs.
+/// While no browser is there it looks so many times less often, and at the card while nothing of it is loaded: that goes through the open
+/// files of all programs.
 const AT_REST: u32 = 10;
 /// After DJI's video service refused or ended. After a page was loaded again, the video before may not be given back yet.
 const FILM_AGAIN: Duration = Duration::from_secs(1);
-/// Home makes this file, below `/` of the goggles, before it shows a password or the user name (`rust/app/src/secret.rs`).
-const SECRET: &str = "data/tinkerglass/run/home/secret";
 const HIDDEN: &str = "Login data on screen. Hidden";
 
 #[derive(Clone)]
@@ -76,8 +84,8 @@ pub struct Config {
     pub login: Login,
     /// As in [`tg_plugin::Network`]. See also [`Server::trusts`].
     pub trusted: Option<Trusted>,
-    /// Where the video of the screen comes from.
-    pub media: Arc<dyn Media>,
+    /// Where the video of the screen comes from, and who may see it.
+    pub share: Share,
     /// How often it looks whether it may go on.
     pub look: Duration,
     /// A browser that takes nothing for this long is dropped.
@@ -88,6 +96,8 @@ pub struct Config {
     pub remote: bool,
     /// Who has no login gets a receiver's picture, and nothing else.
     pub video: bool,
+    /// Bytes a second of the video for all together over the network, see [`MOST`].
+    pub most: usize,
 }
 
 impl Config {
@@ -115,10 +125,7 @@ pub enum Event {
 }
 
 /// What is another one now, while browsers are there.
-enum News {
-    Names(Vec<String>),
-    Trusted(Option<Trusted>),
-}
+struct Names(Vec<String>);
 
 /// It serves until this is dropped.
 pub struct Server {
@@ -128,7 +135,8 @@ pub struct Server {
     end: Option<UnixStream>,
     thread: Option<JoinHandle<()>>,
     announcer: Option<Announcer>,
-    news: Sender<News>,
+    news: Sender<Names>,
+    trusted: Arc<Mutex<Option<Trusted>>>,
 }
 
 impl Server {
@@ -164,7 +172,25 @@ impl Server {
         let mut door = Door::new(&config.login, config.address, address.port(), &config.host);
         door.named(&config.names);
         let root = config.root();
+        let trusted = Arc::new(Mutex::new(config.trusted.clone()));
+        let places = Places {
+            card: config.card.clone(),
+            root: root.clone(),
+            share: config.share.clone(),
+            port: address.port(),
+            trusted: trusted.clone(),
+        };
+        let ring = Arc::new(bell.try_clone()?);
+        // when it is full, it rings already
+        let told = move || drop((&*ring).write(&[1]));
+        let checks = Checks::start(places, config.look, told)?;
         let serving = Serving {
+            checks,
+            around: Around::closed(),
+            heard_at: None,
+            too_much: None,
+            silent: None,
+            begun: Instant::now(),
             token: home::token()?,
             door,
             heard,
@@ -181,14 +207,13 @@ impl Server {
             show: None,
             guests: None,
             next_guests: Instant::now(),
-            film: None,
+            films: [None, None],
             shown: Shown::new(root),
             delay: Delay::default(),
-            next_film: Instant::now(),
+            next_film: [Instant::now(); 2],
+            no_film_why: Default::default(),
             film_said: String::new(),
             next_look: Instant::now(),
-            is_silent: false,
-            is_secret: false,
             watched: 0,
             pace: Pace::new(Instant::now()),
             turn: Turn::default(),
@@ -201,19 +226,20 @@ impl Server {
             thread: Some(thread),
             announcer,
             news,
+            trusted,
         })
     }
 
     /// The goggles have others now. Browsers stay.
     pub fn named(&self, names: &[String]) {
         // when it has ended by itself, it was said
-        let _ = self.news.send(News::Names(names.into()));
+        let _ = self.news.send(Names(names.into()));
     }
 
     /// Whether anybody may come in without a login. Who did so before, and may not now, is sent away.
     pub fn trusts(&self, trusted: Option<Trusted>) {
-        // when it has ended by itself, it was said
-        let _ = self.news.send(News::Trusted(trusted));
+        let mut now = self.trusted.lock().unwrap_or_else(PoisonError::into_inner);
+        *now = trusted;
     }
 
     /// Afterwards its address is free.
@@ -269,16 +295,16 @@ struct Client {
     last: Instant,
     peer: IpAddr,
     over_cable: bool,
-    /// It was let in without a login: it never sees one.
-    is_free: bool,
-    /// With the login, over the cable or in a trusted network. Nobody is until the request was looked at.
-    is_in: bool,
+    /// Nobody is known until the request was looked at.
+    comes: Comes,
     request: Vec<u8>,
     does: Does,
 }
 
 enum Does {
     Ask,
+    /// First it is looked whether it may be answered.
+    Look(Asks),
     Take(Answer),
     Watch(Viewer),
     /// Without a login: only what [`Serving::guests`] makes.
@@ -289,12 +315,31 @@ enum Does {
     Leave,
 }
 
+#[derive(Clone)]
+struct Asks {
+    request: Request,
+    /// Only an answer to a later question counts.
+    since: Instant,
+    /// It was at the door already, and only the card is still looked at.
+    entry: Option<Entry>,
+}
+
 struct Serving {
     config: Config,
+    checks: Checks,
+    /// The last answer.
+    around: Around,
+    /// When it was asked. `None`: too long ago.
+    heard_at: Option<Instant>,
+    /// Since when all viewers together need more than [`MOST`].
+    too_much: Option<Instant>,
+    /// Since when no video comes for those that play it.
+    silent: Option<Instant>,
+    begun: Instant,
     /// In our pages, and nowhere else.
     token: String,
     door: Door,
-    heard: Receiver<News>,
+    heard: Receiver<Names>,
     near: Subnet,
     listener: TcpListener,
     cable: Option<UnixListener>,
@@ -312,19 +357,17 @@ struct Serving {
     guests: Option<Show>,
     /// Not earlier again.
     next_guests: Instant,
-    /// Only while somebody watches who can play it, and no receiver runs.
-    film: Option<Film>,
+    /// The whole view and the feed: each only while somebody watches it, and the sharing service allows it.
+    films: [Option<Film>; 2],
     /// For the video.
     shown: Shown,
     delay: Delay,
-    next_film: Instant,
+    next_film: [Instant; 2],
+    /// Why the last one ended, for the user.
+    no_film_why: [String; 2],
     /// Why there was no video, for the log once.
     film_said: String,
     next_look: Instant,
-    /// The Wi-Fi's program gave no answer at the last look.
-    is_silent: bool,
-    /// See [`SECRET`].
-    is_secret: bool,
     watched: usize,
     pace: Pace,
     /// Whose buttons count.
@@ -346,19 +389,27 @@ impl Serving {
     /// `Err`: it ended by itself.
     fn serve(&mut self) -> io::Result<()> {
         loop {
+            self.hear_checks();
             let now = Instant::now();
             if now >= self.next_look {
-                let rests = self.clients.iter().all(Option::is_none);
-                self.next_look = now + self.config.look * if rests { AT_REST } else { 1 };
+                let rests = self.clients.iter().all(Option::is_none) && self.around.is_there;
+                let look = self.config.look * if rests { AT_REST } else { 1 };
+                self.next_look = now + look;
+                self.checks.around.every(look);
                 self.hear_news();
                 self.mind_trust();
-                self.is_hidden(false);
-                self.look();
+                self.mind_card();
                 self.look_at_watchers();
                 self.look_at_visitors();
             }
             for client in &mut self.clients {
                 client.take_if(|c| {
+                    // there is nothing for a player while login data is on the screen
+                    let waits =
+                        matches!(&c.does, Does::Watch(v) if v.is_player() && v.rest().is_empty());
+                    if waits {
+                        c.last = now;
+                    }
                     let asks = matches!(c.does, Does::Ask);
                     let longest = if asks {
                         self.config.whole
@@ -378,11 +429,13 @@ impl Serving {
             }
             if ready.picture {
                 while matches!(self.rung.read(&mut [0; 64]), Ok(1..)) {}
+                self.hear_checks();
             }
             self.choose();
             self.mind_visitors();
             for i in 0..ALL_PLACES {
-                let watches = |c: &Client| matches!(c.does, Does::Watch(_) | Does::Visit(_));
+                let watches =
+                    |c: &Client| matches!(c.does, Does::Watch(_) | Does::Visit(_) | Does::Look(_));
                 if ready.clients[i]
                     || ready.picture && self.clients[i].as_ref().is_some_and(watches)
                 {
@@ -417,6 +470,8 @@ impl Serving {
             let Some(client) = client else { continue };
             let wants = match &client.does {
                 Does::Take(answer) if early && answer.is_download() => continue,
+                // the bell rings for it
+                Does::Look(_) => continue,
                 Does::Take(_) => PollFlags::OUT,
                 // also whether it is still there
                 Does::Watch(viewer) | Does::Visit(viewer) if !viewer.rest().is_empty() => {
@@ -452,12 +507,9 @@ impl Serving {
         let Some(mut client) = self.clients[i].take() else {
             return;
         };
-        if matches!(client.does, Does::Watch(_)) && self.is_hidden(client.is_free) {
-            // its page asks again, and gets the reason
-            return;
-        }
         let stays = match client.does {
             Does::Ask => self.listen_to(&mut client),
+            Does::Look(_) => self.go_on(&mut client),
             Does::Take(_) => client.give(&mut self.pace),
             Does::Watch(_) => self.picture_to(&mut client),
             Does::Visit(_) => self.feed_to(&mut client),
@@ -472,7 +524,7 @@ impl Serving {
     fn picture_to(&mut self, client: &mut Client) -> io::Result<()> {
         let now = Instant::now();
         let page = self.shown.page(self.delay.long(), now).map(str::to_string);
-        if let Some(film) = &self.film {
+        if let Some(film) = &self.films[Picture::View as usize] {
             let large = |at| film.large(at, at + delay::MOST);
             let before = self.delay.long();
             self.delay.look(self.shown.turned(), now, large);
@@ -484,7 +536,14 @@ impl Serving {
                 )));
             }
         }
-        client.show(self.show.as_ref(), self.film.as_ref(), page.as_deref())
+        let video = match &client.does {
+            Does::Watch(viewer) => viewer.video,
+            _ => None,
+        };
+        let film = video.and_then(|p| self.films[p as usize].as_ref());
+        // Home's pages are not in the feed: nothing is clicked there
+        let page = page.filter(|_| video != Some(Picture::Feed));
+        client.show(self.show.as_ref(), film, page.as_deref())
     }
 
     /// Only for devices in our own network: not over the goggles' other ones, such as the USB cable's.
@@ -518,8 +577,7 @@ impl Serving {
                 last: Instant::now(),
                 peer,
                 over_cable,
-                is_free: false,
-                is_in: false,
+                comes: Comes::Unknown,
                 request: vec![],
                 does: Does::Ask,
             });
@@ -544,77 +602,119 @@ impl Serving {
         // the login is in it
         client.request = vec![];
         client.last = Instant::now();
-        client.does = match parsed {
-            Parsed::Request(request) => self.answer(&request, client),
-            bad => Does::Take(answer::bad(&bad)),
-        };
-        match client.does {
-            Does::Watch(_) => self.picture_to(client),
-            Does::Visit(_) => self.feed_to(client),
-            Does::Wait(_) => Ok(()),
-            _ => client.give(&mut self.pace),
+        match parsed {
+            Parsed::Request(request) => {
+                let since = Instant::now();
+                let entry = None;
+                client.does = Does::Look(Asks {
+                    request,
+                    since,
+                    entry,
+                });
+                self.checks.around.ask();
+                Ok(())
+            }
+            bad => {
+                client.does = Does::Take(answer::bad(&bad));
+                client.give(&mut self.pace)
+            }
         }
     }
 
     fn hear_news(&mut self) {
-        while let Ok(news) = self.heard.try_recv() {
-            match news {
-                News::Names(names) => {
-                    self.door.named(&names);
-                    self.config.names = names;
-                }
-                News::Trusted(trusted) => self.config.trusted = trusted,
-            }
+        while let Ok(Names(names)) = self.heard.try_recv() {
+            self.door.named(&names);
+            self.config.names = names;
         }
     }
 
     /// In another network, or without the user's trust, who is there without a login has to go, also in the middle of a download.
     fn mind_trust(&mut self) {
-        let is_guest = |c: &Client| c.is_free && !c.over_cable;
-        let has_guests = self.clients.iter().flatten().any(is_guest);
-        // it may only have been busy
-        let was_silent = std::mem::take(&mut self.is_silent);
-        if !has_guests {
-            return;
-        }
-        let now = trust::now(self.config.trusted.as_ref());
-        self.is_silent = now.is_none();
-        if now == Some(false) || self.is_silent && was_silent {
+        // one silent answer does not count
+        if self.around.trust == Some(false) {
+            let is_guest = |c: &mut Client| c.comes == Comes::Trust && !c.over_cable;
             for client in &mut self.clients {
-                client.take_if(|c| is_guest(c));
+                client.take_if(is_guest);
             }
         }
     }
 
-    /// Whether the screen shows now what only somebody with the login may see. After it nobody gets the pictures from before.
-    fn is_hidden(&mut self, is_free: bool) -> bool {
-        let is_secret = self.config.root().join(SECRET).exists();
-        if std::mem::replace(&mut self.is_secret, is_secret) && !is_secret {
-            (self.show, self.film) = (None, None);
+    /// Another answer counts at once, also for who is there.
+    fn hear_checks(&mut self) {
+        let last = self.checks.around.last();
+        let at = last.as_ref().map(|(at, _)| *at);
+        if at != self.heard_at {
+            self.heard_at = at;
+            // too old: nobody knows it any more
+            self.around = last.map_or_else(Around::closed, |(_, around)| around);
+            self.next_look = Instant::now();
         }
-        is_free && is_secret
     }
 
-    fn answer(&mut self, request: &Request, client: &mut Client) -> Does {
+    /// The request, once it was looked whether it may be answered.
+    fn go_on(&mut self, client: &mut Client) -> io::Result<()> {
+        let asks = match &client.does {
+            Does::Look(asks) if self.heard_at.is_some_and(|at| at >= asks.since) => asks.clone(),
+            _ => return Ok(()),
+        };
+        client.does = self.answer(&asks, client);
+        if !matches!(client.does, Does::Look(_)) {
+            client.last = Instant::now();
+        }
+        match client.does {
+            Does::Watch(_) => self.picture_to(client),
+            Does::Visit(_) => self.feed_to(client),
+            Does::Wait(_) | Does::Look(_) => Ok(()),
+            _ => client.give(&mut self.pace),
+        }
+    }
+
+    /// Whether the screen shows now what only somebody with the login may see.
+    fn is_hidden(&self, client: &Client) -> bool {
+        self.around.is_secret && client.comes != Comes::Login
+    }
+
+    fn answer(&mut self, asks: &Asks, client: &mut Client) -> Does {
+        let request = &asks.request;
         self.hear_news();
+        if Self::word(request).is_some() {
+            return self.by_link(request, client);
+        }
         let now = Instant::now();
-        let entry = if client.over_cable {
+        let is_trusted = client.over_cable || self.around.trust == Some(true);
+        // a wrong login in a trusted network counts once
+        let known = asks.entry.clone();
+        let known = known.filter(|e| *e == Entry::In || *e == Entry::Free && is_trusted);
+        let entry = if let Some(entry) = known {
+            entry
+        } else if client.over_cable {
             self.door.ask_cable(request, client.peer, now)
         } else {
-            let trusted = self.config.trusted.as_ref();
-            let is_trusted = || trust::holds(trusted);
             self.door.ask(request, client.peer, is_trusted, now)
         };
         if let Entry::Wrong { is_told: true } = entry {
             self.tell(Event::Log(format!("a wrong login from {}", client.peer)));
         }
-        client.is_free = entry == Entry::Free;
-        client.is_in = matches!(entry, Entry::In | Entry::Free);
-        if !matches!(entry, Entry::In | Entry::Free) {
+        let asks = &Asks {
+            entry: Some(entry.clone()),
+            ..asks.clone()
+        };
+        client.comes = match entry {
+            Entry::In => Comes::Login,
+            Entry::Free => Comes::Trust,
+            _ => Comes::Unknown,
+        };
+        if !client.comes.is_in() {
             // the login page has them, too
             let letters = matches!(entry, Entry::Ask).then(|| answer::letters(request));
             if let Some(letters) = letters.flatten() {
                 return Does::Take(letters);
+            }
+            if let Some(does) = Some(&entry)
+                .filter(|e| **e == Entry::Ask)
+                .and_then(|_| self.openly(request, client))
+            {
+                return does;
             }
             if entry == Entry::Ask && self.config.video {
                 if let Some(does) = self.visit(request, client) {
@@ -623,30 +723,56 @@ impl Serving {
             }
             return Does::Take(answer::closed(request.head, &entry, self.way_in()));
         }
-        if self.config.video && request.path == LOGIN.as_bytes() {
+        if request.path == LOGIN.as_bytes() && self.has_visitors_page() {
             return Does::Take(answer::inside(request.head));
         }
-        let plays = request.path == FILM.as_bytes();
-        if plays || request.path == LIVE.as_bytes() {
-            return self.live(request, client, plays);
+        if let Some(picture) = Self::file(request) {
+            return self.play(request, client, picture);
+        }
+        let of = [(LINK, Picture::View), (LINK_FEED, Picture::Feed)];
+        let of = of.iter().find(|(path, _)| request.path == path.as_bytes());
+        if let Some((_, picture)) = of.filter(|_| request.is_ours) {
+            // a guest of the network would keep it when it goes
+            let may = client.comes == Comes::Login || client.over_cable;
+            let link = Some(self.around.rights.of(*picture).address.clone())
+                .filter(|a| may && !a.is_empty());
+            return Does::Take(answer::link(request.head, link));
+        }
+        if request.path == LIVE.as_bytes() {
+            return self.live(request, client, false, None);
+        }
+        for (path, wants) in [(FILM, None), (FEED, Some(Picture::Feed))] {
+            if request.path == path.as_bytes() {
+                return self.live(request, client, true, wants);
+            }
         }
         if let Some(body) = &request.body {
-            return self.ask_home(request, body, client);
+            return self.ask_home(asks, body, client);
         }
         if let Some(letters) = answer::letters(request) {
             return Does::Take(letters);
         }
+        let is_file = [PLAY, FILES]
+            .iter()
+            .any(|p| request.path.starts_with(p.as_bytes()));
+        let card = match self.card_for(asks) {
+            None if is_file => return Does::Look(asks.clone()),
+            card => card.unwrap_or(May::NoCard),
+        };
         let config = self.config.clone();
         let site = Site {
             token: &self.token.clone(),
             remote: config.remote,
+            feed: Picture::ALL
+                .iter()
+                .all(|p| self.around.rights.of(*p).mode != Mode::Off),
             name: &config.name,
             addresses: &config.addresses(),
             folder: &config.card.folder,
             root: &config.root(),
             peer: client.peer,
         };
-        let mut answer = Answer::new(request, &site, &mut || self.look());
+        let mut answer = Answer::new(request, &site, &card);
         if let Some(note) = answer.note.take() {
             self.tell(Event::Log(note));
         }
@@ -654,7 +780,8 @@ impl Serving {
     }
 
     /// For Settings and Logs.
-    fn ask_home(&mut self, request: &Request, body: &[u8], client: &Client) -> Does {
+    fn ask_home(&mut self, now: &Asks, body: &[u8], client: &Client) -> Does {
+        let request = &now.request;
         if !home::is_token(&self.token, &request.token) {
             return Does::Take(answer::refused("Page expired. Reload"));
         }
@@ -666,9 +793,12 @@ impl Serving {
         }
         // with the recordings comes whether they can be had now
         let may = if asks == b"clips" {
-            self.look()
+            match self.card_for(now) {
+                Some(may) => may,
+                None => return Does::Look(now.clone()),
+            }
         } else {
-            May::around(&self.config.card)
+            self.around.may.clone()
         };
         let sure = !password.is_empty();
         if sure {
@@ -709,44 +839,77 @@ impl Serving {
                 return Does::Take(answer::refused("Remote control in use"));
             }
         }
-        let may = May::around(&self.config.card);
-        match home::Question::keys(&self.config.root(), &may, asks) {
+        match home::Question::keys(&self.config.root(), &self.around.may, asks) {
             Ok(question) => Does::Wait(question),
             Err(_) => Does::Take(answer::refused("Home closed on the goggles")),
         }
     }
 
-    /// The screen, or why not. `plays`: this browser can play the video.
-    fn live(&mut self, request: &Request, client: &Client, plays: bool) -> Does {
+    /// The screen, or why not. `plays`: this browser can play the video. `wants`: this one, else the best there is.
+    fn live(
+        &mut self,
+        request: &Request,
+        client: &Client,
+        plays: bool,
+        wants: Option<Picture>,
+    ) -> Does {
         // it costs work, so another site's page cannot begin it
         if !request.is_ours {
             return Does::Take(answer::closed(request.head, &Entry::Foreign, RECORDINGS));
         }
-        let may = May::around(&self.config.card);
-        if let May::Not(why) = may {
+        let video = self.pick(client.comes, wants).filter(|_| plays);
+        let may_small = self.may_small(client.comes, wants);
+        if video.is_none() && !may_small {
+            let why = match &self.around.may {
+                May::Not(why) if wants.is_none() => why.clone(),
+                _ => self.why_no_video(client.comes, wants),
+            };
             return Does::Take(answer::busy(request.head, &why));
         }
-        if self.is_hidden(client.is_free) {
+        // the feed has nothing of Home in it
+        if self.is_hidden(client) && video != Some(Picture::Feed) {
             return Does::Take(answer::busy(request.head, HIDDEN));
         }
-        if self.watchers() >= WATCHERS {
+        let has_video = video.is_some() && !self.is_without_video();
+        if !has_video && self.small() >= WATCHERS && !self.has_small_place(client, request.head) {
             let why = format!("Viewer limit reached ({WATCHERS}).");
+            return Does::Take(answer::busy(request.head, &why));
+        }
+        if let Some(why) = self.is_full(client, request.head, video) {
             return Does::Take(answer::busy(request.head, &why));
         }
         if request.head {
             return Does::Take(answer::live_head());
         }
         self.make_room();
-        if plays {
-            self.film_for(&may);
+        if let Some(picture) = video {
+            self.film_for(picture);
         }
         // until the video comes it gets pictures
-        let has_film = plays && self.film.as_ref().is_some_and(Film::runs);
-        if !has_film && !self.has_show(&may) {
-            return Does::Take(answer::busy(request.head, "Not available."));
+        let film = video.and_then(|p| self.films[p as usize].as_ref());
+        let (has_film, waits) = (film.is_some_and(Film::runs), film.is_some());
+        let may_small = may_small && !self.is_hidden(client);
+        if !has_film && !(may_small && self.has_show()) && !waits {
+            let why = video.map_or("Not available", |p| self.film_why(p));
+            return Does::Take(answer::busy(request.head, why));
         }
         self.is_live(client);
-        Does::Watch(Viewer::new(answer::live_head().bytes, plays))
+        let mut viewer = Viewer::new(answer::live_head().bytes, plays);
+        viewer.is_known = client.comes == Comes::Login;
+        (viewer.wants, viewer.may_small) = (wants, may_small);
+        viewer.sees(video);
+        Does::Watch(viewer)
+    }
+
+    /// Who is in takes the place of somebody who is not. `only_asks`: that one stays for now.
+    fn has_small_place(&mut self, client: &Client, only_asks: bool) -> bool {
+        let goes = |c: &Client| c.has_small() && !c.comes.is_in();
+        let is_it = |c: &&mut Option<Client>| c.as_ref().is_some_and(goes);
+        let last = self.clients.iter_mut().rfind(is_it);
+        match last.filter(|_| client.comes.is_in()) {
+            Some(_) if only_asks => true,
+            last => last.and_then(Option::take).is_some(),
+        }
     }
 
     /// Without it there is only more on its way.
@@ -756,12 +919,13 @@ impl Serving {
         }
     }
 
-    fn has_show(&mut self, may: &May) -> bool {
+    fn has_show(&mut self) -> bool {
         if self.show.is_none() {
+            let slowly = self.around.may == May::Slowly;
             let started = self
                 .bell
                 .try_clone()
-                .and_then(|bell| Show::start(self.config.root(), *may == May::Slowly, bell));
+                .and_then(|bell| Show::start(self.config.root(), slowly, bell));
             match started {
                 Ok(show) => self.show = Some(show),
                 Err(e) => self.tell(Event::Log(format!("the screen cannot be shown: {e}"))),
@@ -770,25 +934,35 @@ impl Serving {
         self.show.is_some()
     }
 
-    /// While a receiver runs there is none: the few pictures take less of the radio and the processor.
-    fn film_for(&mut self, may: &May) {
-        if let Some(why) = self.film.as_ref().and_then(Film::trouble) {
-            self.no_film(why);
+    /// The sharing service says whether there is one now: beside a receiver only what was tried beside it.
+    fn film_for(&mut self, picture: Picture) {
+        let at = picture as usize;
+        if let Some(why) = self.films[at].as_ref().and_then(Film::trouble) {
+            self.no_film(picture, why);
         }
-        if *may != May::Yes {
-            self.film = None;
-        } else if self.film.is_none() && Instant::now() >= self.next_film {
+        if !self.around.rights.of(picture).is_there() {
+            self.films[at] = None;
+        } else if self.films[at].is_none() && Instant::now() >= self.next_film[at] {
             let bell = self.bell.try_clone();
-            match bell.and_then(|bell| Film::start(self.config.media.clone(), bell)) {
-                Ok(film) => self.film = Some(film),
-                Err(e) => self.no_film(e.to_string()),
+            let media = Arc::new(self.config.share.view(Who::Page, picture));
+            match bell.and_then(|bell| Film::start(media, bell, self.begun)) {
+                Ok(film) => self.films[at] = Some(film),
+                Err(e) => self.no_film(picture, e.to_string()),
             }
         }
     }
 
-    fn no_film(&mut self, why: String) {
-        self.film = None;
-        self.next_film = Instant::now() + FILM_AGAIN;
+    pub(super) fn film_why(&self, picture: Picture) -> &str {
+        match &self.no_film_why[picture as usize][..] {
+            "" => "Not available",
+            why => why,
+        }
+    }
+
+    fn no_film(&mut self, picture: Picture, why: String) {
+        self.films[picture as usize] = None;
+        self.next_film[picture as usize] = Instant::now() + FILM_AGAIN;
+        self.no_film_why[picture as usize].clone_from(&why);
         if why != self.film_said {
             self.tell(Event::Log(format!("no video of the screen: {why}")));
             self.film_said = why;
@@ -797,19 +971,31 @@ impl Serving {
 
     /// Video for those that play it, as long as it comes, and pictures for the others: they are made only when needed.
     fn choose(&mut self) {
-        let runs = self.film.as_ref().is_some_and(Film::runs);
-        let mut needs_show = false;
+        let runs = [0, 1].map(|at| self.films[at].as_ref().is_some_and(Film::runs));
+        let (mut needs_show, mut is_silent) = (false, false);
         for client in self.clients.iter_mut().flatten() {
             if let Does::Watch(viewer) = &mut client.does {
-                needs_show |= !viewer.takes(runs);
+                let gets = viewer.takes(viewer.video.is_some_and(|p| runs[p as usize]));
+                needs_show |= !gets && viewer.may_small;
+                is_silent |= !gets && viewer.plays;
             }
+        }
+        if !is_silent {
+            self.silent = None;
+        } else {
+            self.silent.get_or_insert_with(Instant::now);
         }
         if !needs_show {
             self.show = None;
         } else if self.show.is_none() {
-            let may = May::around(&self.config.card);
-            self.has_show(&may);
+            self.has_show();
         }
+    }
+
+    /// It did not come for a while, and not only for a moment.
+    fn is_without_video(&self) -> bool {
+        let longest = self.config.look * PATIENT;
+        self.silent.is_some_and(|since| since.elapsed() >= longest)
     }
 
     fn watchers(&self) -> usize {
@@ -817,11 +1003,17 @@ impl Serving {
         self.clients.iter().flatten().filter(watches).count()
     }
 
+    /// Of them, those with small pictures.
+    fn small(&self) -> usize {
+        let all = self.clients.iter().flatten();
+        all.filter(|c| c.has_small()).count()
+    }
+
     /// The last one is gone: nothing is made any more.
     fn count(&mut self) {
         let now = self.watchers();
         if now == 0 {
-            (self.show, self.film) = (None, None);
+            (self.show, self.films) = (None, [None, None]);
         }
         let now = now + self.visitors();
         if now != self.watched {
@@ -831,35 +1023,72 @@ impl Serving {
     }
 
     fn look_at_watchers(&mut self) {
-        let plays = |c: &Client| matches!(&c.does, Does::Watch(viewer) if viewer.plays);
+        self.checks.uses.store(self.uses(), Ordering::Relaxed);
         if self.watchers() == 0 {
             return;
         }
-        let may = May::around(&self.config.card);
+        self.mind_rights();
+        self.mind_rate();
         if let Some(show) = &self.show {
-            show.slowly(may == May::Slowly);
+            show.slowly(self.around.may == May::Slowly);
         }
-        if self.clients.iter().flatten().any(plays) {
-            self.film_for(&may);
+        for picture in Picture::ALL {
+            let sees = |c: &Client| matches!(&c.does, Does::Watch(v) if v.video == Some(picture));
+            if self.clients.iter().flatten().any(sees) {
+                self.film_for(picture);
+            } else {
+                self.films[picture as usize] = None;
+            }
+        }
+        // its video has ended and there is nothing else for it: its page asks again, and gets the reason
+        for client in &mut self.clients {
+            let films = &self.films;
+            client.take_if(|c| match &c.does {
+                Does::Watch(v) if !v.is_player() && !v.may_small => {
+                    v.video.is_none_or(|p| films[p as usize].is_none())
+                }
+                _ => false,
+            });
+        }
+        // the video has ended for all of them, and each small picture is one more copy over the Wi-Fi
+        let mut many = if self.is_without_video() {
+            self.small().saturating_sub(WATCHERS)
         } else {
-            self.film = None;
+            0
+        };
+        // who is not in goes first
+        for is_in in [false, true] {
+            for client in self.clients.iter_mut().rev() {
+                let goes = |c: &mut Client| c.has_small() && c.comes.is_in() == is_in;
+                many -= usize::from(many > 0 && client.take_if(goes).is_some());
+            }
         }
         for client in &mut self.clients {
-            if matches!(may, May::Not(_)) {
-                // its page asks again, and gets the reason
-                client.take_if(|c| matches!(c.does, Does::Watch(_)));
-            } else if let Some(Does::Watch(viewer)) = client.as_mut().map(|c| &mut c.does) {
+            if let Some(Does::Watch(viewer)) = client.as_mut().map(|c| &mut c.does) {
                 viewer.beat();
             }
         }
     }
 
-    /// Whoever finds out that it has to pause, the regular look or a request: it stops the downloads.
-    fn look(&mut self) -> May {
-        let may = May::look(&self.config.card);
-        self.pace.slowly(may == May::Slowly);
-        let why = match &may {
-            May::Not(why) => Some(why.clone()),
+    /// Whether it has to pause: that stops the downloads.
+    fn mind_card(&mut self) {
+        self.pace.slowly(self.around.may == May::Slowly);
+        let loads = |c: &Client| matches!(&c.does, Does::Take(answer) if answer.is_download());
+        let loads = self.clients.iter().flatten().any(loads);
+        self.checks
+            .card
+            .every(self.config.look * if loads { 1 } else { AT_REST });
+        let may = if loads {
+            self.checks.card.now()
+        } else {
+            self.checks.card.latest()
+        };
+        let may = match may.unwrap_or(May::Not("Starting".into())) {
+            May::Yes => self.around.may.clone(),
+            card => card,
+        };
+        let why = match may {
+            May::Not(why) => Some(why),
             // what is still open would keep the card from its computer
             May::NoCard => {
                 self.stop_downloads("no card");
@@ -875,7 +1104,21 @@ impl Serving {
                 self.stop_downloads(&why);
             }
         }
-        may
+    }
+
+    /// Whether the card may be read for this request. `None`: it is still looked.
+    fn card_for(&mut self, asks: &Asks) -> Option<May> {
+        let may = self.checks.card.since(asks.since);
+        if may.is_none() {
+            self.checks.card.ask();
+        } else {
+            self.mind_card();
+        }
+        // the card's own reason goes first
+        may.map(|card| match card {
+            May::Yes => self.around.may.clone(),
+            card => card,
+        })
     }
 
     fn stop_downloads(&mut self, why: &str) {
@@ -901,6 +1144,11 @@ struct Ready {
 }
 
 impl Client {
+    /// It gets small pictures now.
+    fn has_small(&self) -> bool {
+        matches!(&self.does, Does::Watch(viewer) if viewer.is_small())
+    }
+
     /// Sends what it takes, one piece of a download at most.
     fn give(&mut self, pace: &mut Pace) -> io::Result<()> {
         let Does::Take(answer) = &mut self.does else {
@@ -930,14 +1178,14 @@ impl Client {
         film: Option<&Film>,
         page: Option<&str>,
     ) -> io::Result<()> {
-        let is_visitor = matches!(self.does, Does::Visit(_));
+        let is_in = self.comes.is_in();
         let (Does::Watch(viewer) | Does::Visit(viewer)) = &mut self.does else {
             return Err(ErrorKind::NotConnected.into());
         };
         // it has nothing more to say
         let said = later(self.stream.read(&mut [0; 256]))?;
-        // a visitor who goes on talking would only keep us busy
-        if said == Some(0) || is_visitor && said.is_some() {
+        // who is not in and goes on talking would only keep us busy
+        if said == Some(0) || !is_in && said.is_some() {
             return Err(ErrorKind::UnexpectedEof.into());
         }
         for _ in 0..2 {
@@ -949,6 +1197,10 @@ impl Client {
                 self.last = Instant::now();
             }
             viewer.fill(show, film, page);
+            if viewer.is_out {
+                // its page asks again, and gets the reason
+                return Err(ErrorKind::NotConnected.into());
+            }
         }
         Ok(())
     }
