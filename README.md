@@ -1,7 +1,11 @@
 # Murmuration
 
-A new OS for the DJI Goggles 3 (`zv902`, firmware `01.00.1600`), based on [tinkerglass](https://github.com/tinkerglass-org/tinkerglass). DJI's own system stays underneath.
+A home screen for [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) on the DJI Goggles 3 (`zv902`, firmware `01.00.1600`). DJI's own system stays underneath.
 One screen starts DJI's own link, Analog, and fpvOS; network, web page, recordings and settings are in the same place.
+
+Murmuration builds on the work of the tinkerglass authors and of the people behind Analog and fpvOS. Without them it would not exist.
+It is a separate experiment and not an official tinkerglass project. If you want the original, go to
+[tinkerglass](https://github.com/tinkerglass-org/tinkerglass).
 
 **Experimental, not for flying.** Most of it was tested on a computer only. It takes the radio from DJI's software; fpvOS transmits on
 5.8 GHz. Use it on the bench, propellers off, at your own risk. No warranty (LICENSE, sections 15 and 16).
@@ -32,12 +36,10 @@ The recordings' player is written anew in Rust. It has not played on the goggles
 ## Motivation
 
 The DJI Goggles 3 can receive more than DJI's own link: the tinkerglass community has written mods for Analog and fpvOS.
-Murmuration began in December 2026 with one pair of goggles that was to be used with all three. With many mods installed,
-receivers started one after the other at power-on, and the interface seemed to restart between modes.
+Murmuration began in December 2026 with one pair of goggles that was to be used with all three.
 
-The aim is one clean system instead of a collection of mods: a home screen that decides what starts and when, one receiver at a
-time, and a shorter start. Safety is a condition: test from memory first, a rescue mode, a way back. Once it works well, parts of
-it may be offered to tinkerglass.
+The aim is a home screen from which all three can be started, one receiver at a time. Safety is a condition: test from memory
+first, a rescue mode, a way back. If parts of it turn out to be useful, they may be offered to tinkerglass.
 
 ## What is where
 
