@@ -1,7 +1,8 @@
 // A hidden browser: try.mjs [mac|phone|tall] STEP,STEP...   A step is a button (up, down, left, right, ok, back), hold:<button>:<ms>, touch:<selector>, wait:<ms>,
 // shot:<name>, web:<path>, js:<expression, % for a comma>, fps, or fps:moving, where each round has a picture. On the picture, in the goggles' pixels: click:<x>:<y>, right:<x>:<y>, tap:<x>:<y>, long:<x>:<y>,
 // wheel:<x>:<y>:<rows>, drag:<x>:<y>:<pixels up>, back-button. moves:<ms> or stands:<ms>: whether the picture changes meanwhile. motion:less or motion:any. later:<ms>: the page's clock. press:<selector>: a click on the web page. After it: new or same (whether Home's page is another one, or its rows moved), is:<expression>,
-// and before that say:<what it is about>.
+// and before that say:<what it is about>. soft:begin, soft:end:<panels>: whether in each picture between them a receiver's test picture is soft below
+// Home's panels, and sharp beside them and without them, and whether so many panels were seen.
 // SPEED: 1, or what speed.mjs says of a slower computer: the limits of the frame rate are then that computer's, and what waits for it waits longer.
 // PAGE: out/index.html. Pictures go to shots/. Ends with 1 when something is wrong. SPDX-License-Identifier: AGPL-3.0-or-later
 import { spawn } from "node:child_process";
@@ -55,6 +56,40 @@ try {
   // a sum over what Home shows, for moves and stands
   const seen = () => js(`(() => { const d = document.getElementById("page").contentDocument.querySelector("canvas"), p = d.getContext("2d").getImageData(0, 0, 1920, 1080).data; let s = 0; for (let i = 0; i < p.length; i += 4) s = (s * 31 + p[i] + p[i + 1] * 7 + p[i + 2] * 13) | 0; return s; })()`);
   const pictures = () => js("goggles.measured.pictures");
+  /** In the page: looks at each new picture where two bars of the test picture meet (c/page.c, test_picture), in rows beside each other.
+   *  A panel is where 60 pixels to the left the bar has another colour than its own */
+  function looksAtEdges() {
+    const BARS = [0xbfbfbf, 0xbfbf00, 0x00bfbf, 0x00bf00, 0xbf00bf, 0xbf0000, 0x0000bf, 0x101010].map((c) => [c >> 16, (c >> 8) & 255, c & 255]);
+    const { site, M, world } = goggles, show = site.show, seen = window.edges = { pictures: 0, panels: [], sharp: 0, changed: 0, soft: 0, still: 0 };
+    const apart = (a, b) => Math.max(...a.map((n, i) => Math.abs(n - b[i])));
+    const middle = (all) => all.sort((a, b) => a - b)[all.length >> 1];
+    let before = 0, last = "";
+    seen.end = () => { site.show = show; return seen; };
+    site.show = (at) => {
+      show(at);
+      if (!at) return;
+      seen.pictures++;
+      const px = (x, y) => { const i = at + (y * 1920 + x) * 4; return [M.HEAPU8[i], M.HEAPU8[i + 1], M.HEAPU8[i + 2]]; };
+      // Home takes its word back a moment before its panel goes: then the one before counts
+      const word = world.read("run/radio/behind") || last, [x, y, w, h] = ["x", "y", "w", "h"].map((k) => Number(word.match(new RegExp(`^${k}=(.*)$`, "m"))?.[1] ?? NaN));
+      last = word;
+      if (word && !seen.panels.includes(`${x},${y},${w},${h}`)) seen.panels.push(`${x},${y},${w},${h}`);
+      for (let bar = 1; bar < 8; bar++) {
+        const edge = bar * 240, bare = apart(BARS[bar - 1], BARS[bar]), isBelow = edge - 80 > x && edge + 80 < x + w;
+        const isBare = (row) => apart(px(edge - 60, row), BARS[bar - 1]) === 0 && apart(px(edge - 1, row), px(edge, row)) === bare;
+        const rows = Array.from({ length: 125 }, (_, i) => 110 + i * 4), within = rows.filter((row) => row > y + 30 && row < y + h - 30), beside = rows.filter((row) => row < y || row > y + h);
+        // no panel, or none here: the bare picture
+        if (!word || edge + 80 < x || edge - 80 > x + w) { seen.changed += Number(!rows.every(isBare)); continue; }
+        if (isBelow && !beside.every(isBare)) seen.changed++;
+        // it has gone, or is not there yet
+        if (!isBelow || !within.length || within.every(isBare)) continue;
+        // over a few pixels, as a button's thin edge may lie just there: of a soft one a quarter is between them
+        seen[middle(within.map((row) => apart(px(edge - 4, row), px(edge + 3, row)))) > bare * 0.45 ? "sharp" : "soft"]++;
+      }
+      // the line that goes through the greys, below a panel: whether what is soft goes with it
+      if (word && y + h > 900) { const now = Array.from({ length: 200 }, (_, i) => px(Math.round(x + 40 + i * (w - 80) / 200), Math.min(y + h - 20, 1010))[0]).join(); seen.still += Number(now === before); before = now; }
+    };
+  }
   let was = "", done = 0, about = "";
   const wrong = (text) => said.push(`WRONG ${text}`);
   for (const step of steps.split(",")) {
@@ -114,6 +149,12 @@ try {
     } else if (what === "motion") {   // as the computer's own setting: motion:less or motion:any
       await c("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: a === "less" ? "reduce" : "no-preference" }] });
       await sleep(300);
+    } else if (what === "soft") {
+      if (a === "begin") { await js(`(${looksAtEdges})()`); continue; }
+      const got = JSON.parse(await js("JSON.stringify(window.edges.end())"));
+      process.stdout.write(`${device}: ${about}: ${got.pictures} pictures, panels ${got.panels.join(" ")}, edges soft ${got.soft}, sharp ${got.sharp}, changed beside them ${got.changed}, as before ${got.still}\n`);
+      if (got.sharp || got.changed || !got.soft || got.panels.length < Number(b) || got.still > got.pictures / 2) wrong(`${device}, step ${done}, ${about || "soft"}: ${JSON.stringify(got)}`);
+      about = "";
     } else if (what === "say") {
       about = a;
     } else if (what === "wait") await sleep(Number(a) / speed);

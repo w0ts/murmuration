@@ -4,7 +4,9 @@
 cd "$(dirname "$0")/.." || exit 1
 D='document.getElementById("page").contentDocument'
 # the two words of the bar: inside the window, not cut, on none of its buttons, in one row where it lies across
-WORDS="say:Murmuration and Demo in full in the bar,is:(()=>{const r=e=>e.getBoundingClientRect()%b=[...document.querySelectorAll('header button')].map(r)%w=['name'%'demo'].map(i=>document.getElementById(i))%h=r(document.querySelector('header'));return w.every(e=>{const q=r(e);return e.textContent.length>3&&q.width>20&&e.scrollWidth<=Math.ceil(q.width)&&q.left>=0&&q.right<=innerWidth&&q.right<=h.right&&b.every(o=>o.right<=q.left||o.left>=q.right||o.bottom<=q.top||o.top>=q.bottom)})&&(h.height>200||h.height<70)})()"
+WORDS="say:Murmuration and Demo in full in the bar,is:(()=>{const r=e=>e.getBoundingClientRect()%b=[...document.querySelectorAll('header button%header a')].map(r)%w=['name'%'demo'].map(i=>document.getElementById(i))%h=r(document.querySelector('header'));return w.every(e=>{const q=r(e);return e.textContent.length>3&&q.width>20&&e.scrollWidth<=Math.ceil(q.width)&&q.left>=0&&q.right<=innerWidth&&q.right<=h.right&&b.every(o=>o.right<=q.left||o.left>=q.right||o.bottom<=q.top||o.top>=q.bottom)})&&(h.height>200||h.height<70)})()"
+# the way back to the page about all this: the first one in the bar, whole, and nothing is wider than the window
+AWAY="say:Back is the first in the bar and leads to the page,is:(()=>{const a=document.querySelector('header').firstElementChild%q=a.getBoundingClientRect();return a.matches('a')&&a.getAttribute('href')==='../'&&a.title==='About Murmuration'&&q.width>30&&q.height>28&&q.left>=0&&q.top>=0&&q.bottom<=innerHeight&&a.scrollWidth<=Math.ceil(q.width)&&document.documentElement.scrollWidth<=innerWidth&&[...document.querySelectorAll('header button')].every(b=>b.getBoundingClientRect().bottom<=innerHeight)})()"
 V="$D.querySelector('#player video')"
 FILM='goggles.programs.film'
 NOTES='goggles.sound.measured'
@@ -17,16 +19,25 @@ run() { [ ${#pids[@]} -lt "${AT_ONCE:-4}" ] || settle; node web/try.mjs "$@" & p
 # a chosen row, blue, in the lower part of the picture
 LOW="is:(()=>{const p=$D.querySelector('canvas').getContext('2d').getImageData(953%700%1%380).data;return Array.from({length:380}%(_%y)=>y*4).some(i=>p[i+2]>100&&p[i+2]-p[i]>45)})()"
 # Settings and the wheel, the wheel over the recordings, a right click on a drone, Power as only the wearer may, the bar's Back
-run mac "wait:1800,$WORDS,shot:computer,click:1556:76,new,wheel:1200:600:11,say:the wheel chooses a row further down,$LOW,shot:wheel,click:181:602,new,shot:power,back-button,wait:300,back,wait:500,click:1312:838,new,wheel:900:600:5,new,back-button,new,right:290:400,new,shot:right,say:no Remote control off,is:$D.getElementById('off').hidden,say:six buttons beside the picture on a computer,is:(()=>{const c=$D.querySelector('canvas').getBoundingClientRect()%b=[...$D.querySelectorAll('#pad button')].map(e=>e.getBoundingClientRect());return b.length===6&&b.every(q=>q.width>15&&q.height>15&&q.left>=c.right-1&&q.right<=$D.documentElement.clientWidth+1)})(),fps"
+run mac "wait:1800,$WORDS,$AWAY,shot:computer,click:1556:76,new,wheel:1200:600:11,say:the wheel chooses a row further down,$LOW,shot:wheel,click:181:602,new,shot:power,back-button,wait:300,back,wait:500,click:1312:838,new,wheel:900:600:5,new,back-button,new,right:290:400,new,shot:right,say:no Remote control off,is:$D.getElementById('off').hidden,say:six buttons beside the picture on a computer,is:(()=>{const c=$D.querySelector('canvas').getBoundingClientRect()%b=[...$D.querySelectorAll('#pad button')].map(e=>e.getBoundingClientRect());return b.length===6&&b.every(q=>q.width>15&&q.height>15&&q.left>=c.right-1&&q.right<=$D.documentElement.clientWidth+1)})(),fps"
 # a receiver's picture, and its buttons
 run mac "wait:1500,click:739:613,new,wait:1200,click:1052:905,wait:1500,say:a receiver has a picture,is:goggles.world.air()==='picture',say:and it is what one sees,is:(()=>{const p=$D.querySelector('canvas').getContext('2d').getImageData(300%500%1%1).data;return p[0]>120&&p[1]>120&&p[2]<60})(),shot:air,down,wait:600,shot:bar,back-button,wait:800,back-button,wait:900,shot:back,say:no Remote control off,is:$D.getElementById('off').hidden"
+# white letters in the lower part of the strip, which the large panel begins over: nothing else there is so light
+STRIP="(()=>{const p=$D.querySelector('canvas').getContext('2d').getImageData(660%36%760%9).data;let n=0;for(let i=0;i<p.length;i+=4)n+=Number(Math.min(p[i]%p[i+1]%p[i+2])>140);return n})()"
+# below each panel over a receiver's picture that is soft, and sharp beside it, in every picture while they open and close. On a phone the slowest: the largest one
+for receiver in Analog:739:1052:905 fpvOS:959:849:291 HDZero:1312:1073:291; do
+    IFS=: read -r name tile x y <<< "$receiver"
+    run mac "wait:1500,click:$tile:613,wait:1200,click:$x:$y,wait:2600,say:$name has a picture,is:goggles.world.air()==='picture',soft:begin,right,wait:700,shot:$name-channels,back,wait:400,up,wait:600,back,wait:400,left,wait:900,shot:$name-settings,say:the strip is whole below the panel,is:$STRIP>20,back,wait:400,down,wait:400,back,wait:500,say:soft below the panels over $name,soft:end:4"
+done
+for device in phone tall; do run $device "wait:2500,tap:739:613,wait:1200,tap:1052:905,wait:2000,left,wait:700,shot:soft,fps:moving"; done
+settle
 # the page beside them: its tabs, its Screen with a click
 run mac "wait:1500,web:/,say:recordings on the web page,is:$D.querySelectorAll('.clip').length>5,shot:recordings,web:/logs,shot:logs,web:/settings,say:sections on the web page,is:$D.querySelectorAll('#sections a').length>5,shot:web,web:/screen,wait:500,say:Home on the web page's Screen,is:$D.body.classList.contains('live'),click:1556:76,new,shot:screen,back,wait:300"
 settle
 # each tab that is there opens by a click, and is then the one that is lit
 run mac "wait:1500,web:/,js:(async()=>{for(const to of [...$D.querySelectorAll('.tabs nav a')].map(a=>a.getAttribute('href'))){$D.querySelector('.tabs a[href=\"'+to+'\"]').click();await new Promise(r=>setTimeout(r%900));if($D.querySelector('.tabs a[aria-current]')?.getAttribute('href')!==to)return window.tabs=to}window.tabs=true})(),say:every tab opens,is:window.tabs,shot:tab"
-run phone "wait:2500,$WORDS,say:a phone across is not turned,is:!$D.body.classList.contains('turned'),shot:across,tap:1312:838,new,drag:900:950:800,new,drag:900:950:800,shot:drag,back-button,new,long:290:400,new,shot:long"
-run tall "wait:2500,$WORDS,say:a phone upright is turned,is:$D.body.classList.contains('turned'),shot:turned,tap:1312:838,new,drag:900:950:800,new,drag:900:950:800,shot:drag,back-button,new,long:290:400,new,shot:long,back-button,new,js:$D.getElementById('turn').click(),wait:500,say:upright view with buttons,is:!$D.body.classList.contains('turned')&&!$D.getElementById('pad').hidden,shot:upright,fps"
+run phone "wait:2500,$WORDS,$AWAY,say:a phone across is not turned,is:!$D.body.classList.contains('turned'),shot:across,tap:1312:838,new,drag:900:950:800,new,drag:900:950:800,shot:drag,back-button,new,long:290:400,new,shot:long"
+run tall "wait:2500,$WORDS,$AWAY,say:a phone upright is turned,is:$D.body.classList.contains('turned'),shot:turned,tap:1312:838,new,drag:900:950:800,new,drag:900:950:800,shot:drag,back-button,new,long:290:400,new,shot:long,back-button,new,js:$D.getElementById('turn').click(),wait:500,say:upright view with buttons,is:!$D.body.classList.contains('turned')&&!$D.getElementById('pad').hidden,shot:upright,fps"
 settle
 # the background behind Home without the front camera, which is on as delivered: a sky, not one colour. It stands still, and nothing is drawn while nobody presses
 SKY="is:(()=>{const p=$D.querySelector('canvas').getContext('2d').getImageData(960%0%1%1080).data;return new Set(Array.from({length:1080}%(_%y)=>p[y*4+2])).size>12})()"

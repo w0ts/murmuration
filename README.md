@@ -1,57 +1,23 @@
 # Murmuration
 
-A home screen for [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) on the DJI Goggles 3 (`zv902`, firmware `01.00.1600`). DJI's own system stays underneath.
-One screen for DJI's own link, Analog and fpvOS (locked in this version); network, web page, recordings and settings are in the same place.
+A fresh multiprotocol experience for the DJI Goggles 3 (`zv902`, firmware `01.00.1600`).
 
-Murmuration builds on the work of the tinkerglass authors and of the people behind Analog and fpvOS. Without them it would not exist.
-It is a separate experiment and not an official tinkerglass project. If you want the original, go to
-[tinkerglass](https://github.com/tinkerglass-org/tinkerglass).
+One unified, streamlined interface for your drones and every video receiver on the goggles. Receivers are plugins:
+DJI's own link, Analog, fpvOS (tested with the BETAFPV P1 AIO) and HDZero (untested with real hardware, not published yet).
+Pull requests with new receiver plugins are gladly welcome. Please test yours with the real video transmitter first: we do not have them all.
 
-**Experimental, not for flying.** Most of it was tested on a computer only. It takes the radio from DJI's software.
-Use it on the bench, propellers off, at your own risk. No warranty (LICENSE, sections 15 and 16).
-
-**fpvOS is a receiver under test.** It is locked as delivered: it does not transmit, and no session starts, so there is no fpvOS picture.
-The earlier versions published here (up to load-nineteen) have no such lock and can transmit. Do not use fpvOS with them: their heat protection is not proven, and up to load-eighteen it read old temperature values.
+Murmuration is a fork of [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) and stands on its base. It builds on the work
+of the tinkerglass authors and of the people behind Analog and fpvOS. Without them it would not exist.
+It is not an official tinkerglass project.
 
 **Page:** https://w0ts.github.io/murmuration/
-**Demo in the browser:** https://w0ts.github.io/murmuration/demo/ (everything in it is made up).
-This is its source: the version of both is in `os/package/VERSION`. The demo also shows HDZero, which is not in this source.
-In the demo fpvOS starts and shows a test picture. On the goggles it is locked.
+**Demo in the browser:** https://w0ts.github.io/murmuration/demo/ (everything in it is made up)
+
+**Experimental, not for flying yet.** For the bench, propellers off, at your own risk. No warranty (LICENSE, sections 15 and 16).
+fpvOS does not transmit in the present source. Do not use fpvOS from older versions in this repository.
+DJI's own system stays underneath. Its firmware updates are blocked as delivered; that can be switched off.
 
 Not affiliated with, authorized or endorsed by DJI or any other maker named here.
-
-Betaflight setup (off as delivered) is for the bench only. It was tried with Betaflight's simulator, never with a real flight controller.
-The same is true for its new full backup and restore.
-
-DJI's firmware updates are blocked as delivered, and the goggles tell DJI's apps the installed firmware version in the updater's place; another version can be chosen. Both can be switched off.
-
-**Tried on the goggles** on 1 January 2027, from memory only: version 30 started, passed its own health check and opened Home. That build also had parts that are not in this source, and still the old colours.
-
-New in this version, tested on a computer only and not yet confirmed on the goggles:
-
-- **Armed drone:** before another receiver, DJI, pairing or a recording ends its picture, Home asks.
-- **Update from a computer:** refused while a drone is known to be armed.
-- **Web page over Wi-Fi:** a change needs only the password, no login first, also while a receiver runs.
-- **Analog:** goggles switched off while it runs: it does not start by itself at the next power-on, unless Auto-start last receiver is on. The last channel stays chosen.
-- **fpvOS:** power and bandwidth of the air unit are one setting for Home, channel list and web page. No effect while fpvOS is locked.
-
-Not available, or not confirmed on the goggles yet:
-
-- **The web page over the USB cable** is not available in this version.
-- **The left panel over DJI's picture** is new and on as delivered. The other panels there are DJI's.
-- **Sharing with the front camera on** is new and has not been tried. The program that makes this video is not in this source.
-- **Video sharing beside a receiver** is locked. The program that would send the receiver's picture alone is not in this source.
-- **The search for all drones** is off. Its radio part is not in this source, so switching it on does nothing.
-- **"Start on: Scan"** for Analog. As delivered it starts on its last channel.
-- **Analog's Noise reduction and Sharpness** (on as delivered), **Grain filter and Cross-colour filter** (off).
-
-## Motivation
-
-The DJI Goggles 3 can receive more than DJI's own link: the tinkerglass community has written receivers for Analog and fpvOS.
-Murmuration began in December 2026 with one pair of goggles that was to be used with all three.
-
-The aim is a home screen from which all three can be started, one receiver at a time. Safety is a condition: test from memory
-first, a rescue mode, a way back. If parts of it turn out to be useful, they may be offered to tinkerglass.
 
 ## What is where
 

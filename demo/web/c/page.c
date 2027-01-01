@@ -19,6 +19,7 @@
 
 #include "behind.h"
 #include "scene.h"
+#include "soft.h"
 #include "tgc.h"
 #include "ui_internal.h"
 
@@ -151,7 +152,7 @@ static bh_t g_behind;
 static int text_of(const char *name, char *out, size_t n) {
     char path[TGC_PATH_MAX];
     const char *root = getenv("HOME_ROOT");
-    snprintf(path, sizeof path, "%s/run/display/%s", root ? root : "", name);
+    snprintf(path, sizeof path, "%s/run/%s", root ? root : "", name);
     const int fd = open(path, O_RDONLY | O_CLOEXEC);
     const ssize_t got = fd < 0 ? 0 : read(fd, out, n - 1);
     if (fd >= 0) close(fd);
@@ -159,14 +160,17 @@ static int text_of(const char *name, char *out, size_t n) {
     return got > 0;
 }
 
-/* The small picture that DJI's video service gives home_over (mods/realview_wide, soft.c): here from g_scene, whose pixels are 2 px of
- * the screen. fine: a cell for each of them, as for a small radius on the goggles */
-static void small_room(bh_small *s, int fine, int64_t now) {
-    const int step = fine ? 1 : 2, cols = SW / step, rows = SH / step;
+/* The small picture that DJI's video service gives home_over (mods/realview_wide, soft.c), and a receiver itself (its view/panel_blur.h):
+ * here from g_scene, whose pixels are 2 px of the screen, or from g_ground_px, where there is no landscape. fine: a cell is 2 px and not 4,
+ * as for a small radius on the goggles */
+static void small_picture(bh_small *s, int fine, int is_landscape, int64_t now) {
+    const int cols = fine ? SW : SW / 2, rows = fine ? SH : SH / 2;
+    const uint32_t *all = is_landscape ? g_scene : g_ground_px;
+    const int wide = is_landscape ? SW : W, step = wide / cols, other = step / 2;
     for (int y = 0; y < rows; y++)
         for (int x = 0; x < cols; x++) {
-            const uint32_t *at = g_scene + (size_t)(y * step) * SW + x * step;
-            const uint32_t p = fine ? *at : half(half(at[0], at[1]), half(at[SW], at[SW + 1]));
+            const uint32_t *at = all + (size_t)(y * step) * (size_t)wide + x * step;
+            const uint32_t p = half(half(at[0], at[other]), half(at[other * wide], at[other * wide + other]));
             const int r = p >> 16 & 255, g = p >> 8 & 255, b = p & 255;     /* BT.709, 16 to 235, as bh_rgb() reads it */
             s->luma[y][x] = (uint8_t)(16 + ((47 * r + 157 * g + 16 * b + 128) >> 8));
             if ((y | x) & 1) continue;
@@ -180,18 +184,44 @@ static void small_room(bh_small *s, int fine, int64_t now) {
     s->at = now;
 }
 
-/* What is blurred behind Home's buttons. The room moves slowly: ten times a second is enough, and at once when it is new */
-enum { SOFT_MS = 100, FINE_PX = 4 };
-static void behind(int64_t now, int is_new) {
+/* Where Home's one panel lies over a receiver's picture, as the receivers read it (run/radio/behind: view/panel_blur.h). How many */
+static int panel_of(const char *text, int64_t now, bh_rect *out, int *px) {
+    int level = 0;
+    bh_rect b = { 0 };
+    *px = 0;
+    char word[160];
+    const char *at = strstr(text, "at=");
+    if (!at || sscanf(text, "level=%d px=%d x=%d y=%d w=%d h=%d r=%d", &level, px, &b.x, &b.y, &b.w, &b.h, &b.r) != 7 || level <= 0) return 0;
+    snprintf(word, sizeof word, "rect=%d,%d,%d,%d,%d\npx=%d\n%s", b.x, b.y, b.w, b.h, b.r, *px, at);
+    uint32_t page;
+    return bh_parse(word, now, out, px, &page);
+}
+
+/* What is blurred behind Home's buttons over the room, and behind its panel over a receiver's picture. At once when Home's page is new.
+ * The room moves slowly: ten times a second is enough. What a receiver shows is soft in step with it, and half as often where that is dear */
+enum { SOFT_MS = 100, SELDOM_MS = 50, FINE_PX = 4 };
+static void behind(int64_t now, int is_new, int is_landscape, int is_dear, uint32_t shown) {
     static bh_small small;
+    static uint32_t of;                 /* Home's page that the places were said for */
+    static int which;
     static int64_t made;
-    if (!is_new && now - made < SOFT_MS) return;
+    if (!is_new && now - made < (g_ground == GROUND_ROOM ? SOFT_MS : is_dear ? SELDOM_MS : 0)) return;
     made = now;
     char text[2048];
     uint32_t page;                      /* its page is always the one that is shown next: nothing to wait for */
-    g_behind.n = text_of("buttons", text, sizeof text) ? bh_parse(text, now, g_behind.rect, &g_behind.px, &page) : 0;
+    if (g_ground == GROUND_ROOM) g_behind.n = text_of("display/buttons", text, sizeof text) ? bh_parse(text, now, g_behind.rect, &g_behind.px, &page) : 0;
+    else {
+        /* Home takes its word back a moment before its panel goes: until then nothing sharp is seen through it */
+        const int stays = g_behind.n && which == g_ground && shown && shown == of;
+        bh_rect rect;
+        int px;
+        if (text_of("radio/behind", text, sizeof text) && panel_of(text, now, &rect, &px)) { g_behind.n = 1; g_behind.rect[0] = rect; g_behind.px = px; }
+        else if (!stays) g_behind.n = 0;
+    }
     if (!g_behind.n) return;
-    small_room(&small, g_behind.px <= FINE_PX, now);
+    of = shown;
+    which = g_ground;
+    small_picture(&small, g_behind.px <= FINE_PX, is_landscape, now);
     if (bh_take(&g_behind, &small, now)) bh_blur(&g_behind);
     else g_behind.n = 0;
 }
@@ -213,22 +243,11 @@ SHOWN const uint8_t *page_small(int look, int ms) {
     return out;
 }
 
-/* `h`: premultiplied, over g_ground_px. soft: what is soft behind its buttons, or NULL */
-static void lay(const tg_popup_hdr *h, const bh_t *soft) {
-    static uint32_t row[W];
+/* `h`: premultiplied, over g_ground_px */
+static void lay(const tg_popup_hdr *h) {
     for (int y = 0; y < h->h; y++) {
-        const uint32_t *from = (const uint32_t *)(h + 1) + (size_t)y * (size_t)h->w;
-        if (soft && soft->n && h->w == W) {
-            memcpy(row, from, sizeof row);
-            bh_lay(soft, row, h->y + y);
-            from = row;
-        }
         uint32_t *to = g_ground_px + (size_t)(h->y + y) * W + h->x;
-        for (int x = 0; x < h->w; x++) {
-            const uint32_t p = from[x], left = 255 - (p >> 24), under = to[x];
-            const uint32_t rb = (under & 0xff00ff) * left + 0x800080, g = (under >> 8 & 0xff) * left + 0x80;
-            to[x] = p + ((rb + (rb >> 8 & 0xff00ff)) >> 8 & 0xff00ff) + (((g + (g >> 8)) >> 8) << 8);
-        }
+        soft_over(to, (const uint32_t *)(h + 1) + (size_t)y * (size_t)h->w, to, h->w);
     }
 }
 
@@ -240,6 +259,8 @@ enum { EACH_MS = 10, SECOND_MS = 26 };
 #define RESTS_MS 120000
 /* From here on a landscape has half as many columns, for as long as it is there */
 #define SPARE_MS 13.0
+/* And from here on what is soft over a receiver's picture is made for every second one */
+#define SOFT_DEAR_MS 20.0
 
 /* What is on the screen, R G B A for a canvas; NULL: the same as last time */
 SHOWN const uint32_t *page_picture(void) {
@@ -268,9 +289,10 @@ SHOWN const uint32_t *page_picture(void) {
     else if (g_ground == GROUND_ROOM) scene_room((int64_t)room, g_scene, SW, SH);
     else memset(g_ground_px, 0, sizeof g_ground_px);
     if (is_landscape) enlarge();
-    if (g_ground == GROUND_ROOM) behind(now, is_new);
-    if (strip) lay(strip, NULL);
-    if (home) lay(home, g_ground == GROUND_ROOM ? &g_behind : NULL);
+    if (g_ground != GROUND_DARK) behind(now, is_new, is_landscape, takes > SOFT_DEAR_MS, is[0]);
+    if (home && g_ground != GROUND_DARK) for (int y = 0; y < H; y++) soft_row(&g_behind, g_ground_px + (size_t)y * W, y);
+    if (strip) lay(strip);
+    if (home) lay(home);
     for (int i = 0; i < W * H; i++) {
         const uint32_t p = g_ground_px[i];
         g_out[i] = 0xff000000u | (p & 0xff) << 16 | (p & 0xff00) | (p >> 16 & 0xff);

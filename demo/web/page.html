@@ -11,9 +11,10 @@ html,body{height:100%;margin:0}
 body{display:flex;flex-direction:column;background:var(--back);color:var(--text);font:17px Letters,sans-serif}
 header{display:flex;align-items:center;gap:8px;padding:calc(8px + env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) 8px max(14px,env(safe-area-inset-left))}
 header button{white-space:nowrap}header p{flex:1;display:flex;align-items:baseline;gap:8px;margin:0 4px;white-space:nowrap}#demo{color:var(--dim);font-size:15px}#about b{display:none}
-button{font:inherit;color:inherit;background:var(--tile);border:1px solid var(--edge);border-radius:9px;padding:7px 14px;cursor:pointer}
+button,#to-page{font:inherit;color:inherit;background:var(--tile);border:1px solid var(--edge);border-radius:9px;padding:7px 14px;cursor:pointer}
+#to-page{display:flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;text-decoration:none}#to-page svg{flex:none;width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 button[aria-pressed=true]{background:var(--lit);border-color:var(--accent)}
-button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button:focus-visible,#to-page:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 main{position:relative;flex:1;min-width:0;min-height:0;padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);background:#000}
 #page{display:block;width:100%;height:100%;border:0}
 #say{position:absolute;inset:0;display:grid;place-items:center;margin:0;color:var(--dim);background:var(--back)}
@@ -25,12 +26,13 @@ pre{white-space:pre-wrap;font:13px/1.45 ui-monospace,monospace;color:var(--dim)}
 @media(max-height:460px){header{padding-block:4px}}
 @media(max-height:460px) and (min-aspect-ratio:1/1){.wearer{flex-direction:row}
 .wearer header{flex-direction:column;align-items:stretch;padding:8px 6px 8px max(6px,env(safe-area-inset-left))}
-.wearer header button{font-size:13px;padding:7px 6px}.wearer header p{flex-direction:column;align-items:center;gap:2px;margin:0;font-size:14px}.wearer #demo{font-size:13px}
+.wearer header :is(button,a){font-size:13px;padding:7px 6px}.wearer header p{flex-direction:column;align-items:center;gap:2px;margin:0;font-size:14px}.wearer #demo{font-size:13px}
 .wearer main{padding-left:0}}
-/* a phone upright: both words in full */
-@media(max-width:520px){header{gap:6px}header button{padding:7px 11px}.long,#about span{display:none}#about b{display:inline;font-weight:400;padding:0 4px}}
+/* a phone upright: both words in full, and of the way back its arrow */
+@media(max-width:520px){header{gap:5px;padding-inline:max(8px,env(safe-area-inset-left)) max(8px,env(safe-area-inset-right))}header :is(button,a){padding:7px 9px}#to-page{align-self:stretch;min-width:38px}#to-page span{display:none}.long,#about span{display:none}#about b{display:inline;font-weight:400;padding:0 4px}}
+@media(max-width:389px){header{gap:4px}header :is(button,a){padding:7px 6px;font-size:15px}#to-page{min-width:34px}header p{margin:0 2px;gap:5px;font-size:15px}#demo{font-size:13px}}
 </style></head><body class="wearer">
-<header><button id="to-goggles" aria-pressed="true">Goggles</button><button id="to-web" aria-pressed="false" aria-label="Web page">Web<span class="long"> page</span></button><p><span id="name">Murmuration</span><span id="demo">Demo</span></p><button id="about" aria-label="Licences" title="Licences"><span>Licences</span><b>i</b></button></header>
+<header><a id="to-page" href="../" title="About Murmuration" aria-label="Back: About Murmuration"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M14 8H2M7 3 2 8l5 5"/></svg><span>Back</span></a><button id="to-goggles" aria-pressed="true">Goggles</button><button id="to-web" aria-pressed="false" aria-label="Web page">Web<span class="long"> page</span></button><p><span id="name">Murmuration</span><span id="demo">Demo</span></p><button id="about" aria-label="Licences" title="Licences"><span>Licences</span><b>i</b></button></header>
 <main><iframe id="page" title="Goggles" allow="fullscreen"></iframe><p id="say">Loading</p></main>
 <dialog id="licences"><form method="dialog"><button>Close</button></form><p>Source: <a href="https://github.com/w0ts/murmuration" target="_blank" rel="noopener">github.com/w0ts/murmuration</a></p><pre>@licences@</pre></dialog>
 <script>@programs@</script>

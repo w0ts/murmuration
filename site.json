@@ -1,6 +1,27 @@
 {
-  "site": {"name": "Murmuration", "prefix": "murmuration", "repo": "https://github.com/w0ts/murmuration"},
+  "site": {
+    "name": "Murmuration",
+    "prefix": "murmuration",
+    "repo": "https://github.com/w0ts/murmuration"
+  },
+  "nav": [
+    {
+      "href": "",
+      "label": "About"
+    },
+    {
+      "href": "demo/",
+      "label": "Demo"
+    },
+    {
+      "href": "installer.html",
+      "label": "Installer"
+    }
+  ],
   "build": [
-    {"copy": "site/", "why": "the page and the demo (site/demo/index.html, one file); the w0ts header goes into <!--w0ts:header-->"}
+    {
+      "copy": "site/",
+      "why": "the page and the demo (site/demo/index.html, one file); the w0ts header goes into <!--w0ts:header-->"
+    }
   ]
 }

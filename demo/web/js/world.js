@@ -114,7 +114,7 @@ const files = (version) => ({
   "run/radio/seen.dji": `boot=${BOOT} seq=0 source=none\nend=nothing listened_ms=0\n`,
   "run/radio/given": `boot=${BOOT}\nbuzzer=ok\n`,
 });
-const FOLDERS = ["tg/display", "run/display", "data/tinkerglass/run/display", "data/tinkerglass/run/menu", "tmp", "run/radio", "run/home", "data/open_ofdm", "data/analog", "run/twotoz_analog", "run/fpvos", "run/open_ofdm"];
+const FOLDERS = ["tg/display", "run/menu", "run/display", "data/tinkerglass/run/display", "data/tinkerglass/run/menu", "tmp", "run/radio", "run/home", "data/open_ofdm", "data/analog", "run/twotoz_analog", "run/fpvos", "run/open_ofdm"];
 
 /** @param data what the build has put into the page: fonts, the index, menu and settings of what is installed, the services */
 function makeWorld(M, data) {
