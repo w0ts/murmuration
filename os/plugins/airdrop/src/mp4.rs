@@ -3,8 +3,11 @@
 
 /// Of the panel: when the video does not say it in a way that we read. Players take the true one from the video itself.
 pub const SIZE: [u16; 2] = [1920, 1080];
-/// What a picture is said to last, in ms: the next one's time counts.
+/// What the first picture is said to last, in ms, and the most that one is after a pause.
 const LONG: u32 = 21;
+const LONGEST: u32 = 200;
+/// Of each new distance between two pictures so much counts.
+const PART: u32 = 8;
 const SPS: u8 = 7;
 const PPS: u8 = 8;
 /// It marks where a picture begins, which each piece says already.
@@ -121,20 +124,19 @@ impl Bits {
 /// What one player has had.
 #[derive(Default)]
 pub struct Mp4 {
-    /// Said in the beginning.
-    size: [u16; 2],
+    /// The parameters that were said in the beginning, one after the other.
+    said: Vec<u8>,
+    /// Others came: from then on each key picture brings its own. Another encoder makes the video, or one of another size.
+    is_changed: bool,
     pieces: u32,
     /// The time of the last picture: the goggles', and in the file.
     last: u32,
     at: u64,
+    /// How far apart they come lately, in ms times [`PART`]. 0: not known yet.
+    apart: u32,
 }
 
 impl Mp4 {
-    /// The next key picture has another size, which the beginning cannot take back.
-    pub fn is_other(&self, size: [u16; 2]) -> bool {
-        self.pieces > 0 && self.size != size
-    }
-
     /// `ms`: the goggles' clock, which begins again after 49 days. `parts`: as [`parts`] finds them in `data`. Nothing comes before
     /// the first key picture.
     pub fn add(
@@ -147,6 +149,7 @@ impl Mp4 {
     ) {
         let of = |(from, to): &(u32, u32)| &data[*from as usize..*to as usize];
         let kind = |part: &[u8]| part[0] & 31;
+        let is_set = |part: &[u8]| [SPS, PPS].contains(&kind(part));
         if self.pieces == 0 {
             let find = |wanted| parts.iter().map(of).find(|p| kind(p) == wanted);
             let (true, Some(sps), Some(pps)) = (is_key, find(SPS), find(PPS)) else {
@@ -155,18 +158,30 @@ impl Mp4 {
             if sps.len() < 4 {
                 return;
             }
-            self.size = size(data, parts).unwrap_or(SIZE);
-            beginning(out, self.size, sps, pps);
+            self.said = [sps, pps].concat();
+            let size = size(data, parts).unwrap_or(SIZE);
+            beginning(out, size, sps, pps);
         } else {
-            self.at += u64::from(ms.wrapping_sub(self.last).max(1));
+            let since = ms.wrapping_sub(self.last).max(1);
+            self.at += u64::from(since);
+            let since = since.min(LONGEST);
+            self.apart = match self.apart {
+                0 => since * PART,
+                before => before - before / PART + since,
+            };
         }
+        if is_key && !self.is_changed {
+            let own = parts.iter().map(of).filter(|p| is_set(p));
+            self.is_changed = !own.clone().flatten().eq(&self.said) && own.count() > 0;
+        }
+        let brings = is_key && self.is_changed;
         self.last = ms;
         self.pieces = self.pieces.wrapping_add(1).max(1);
         let kept = || {
             parts
                 .iter()
                 .map(of)
-                .filter(|p| ![SPS, PPS, MARK].contains(&kind(p)))
+                .filter(|p| kind(p) != MARK && (brings || !is_set(p)))
         };
         let long: usize = kept().map(|p| p.len() + 4).sum();
         self.head(out, is_key, long as u32);
@@ -175,6 +190,14 @@ impl Mp4 {
         for part in kept() {
             put(out, &[part.len() as u32]);
             out.extend(part);
+        }
+    }
+
+    /// What the next picture's time says better, once it is there. Too little, and players show it late.
+    fn lasts(&self) -> u32 {
+        match self.apart {
+            0 => LONG,
+            apart => apart.div_ceil(PART),
         }
     }
 
@@ -191,7 +214,10 @@ impl Mp4 {
                 boxed(out, b"trun", |out| {
                     put(out, &[0x0701, 1]);
                     offset_at = out.len();
-                    put(out, &[0, LONG, long, if is_key { KEY } else { NO_KEY }]);
+                    put(
+                        out,
+                        &[0, self.lasts(), long, if is_key { KEY } else { NO_KEY }],
+                    );
                 });
             });
         });
@@ -400,5 +426,55 @@ mod tests {
         assert_eq!(time[4..], 21u64.to_be_bytes());
         let offset = u32::from_be_bytes(run[8..12].try_into().unwrap()) as usize;
         assert_eq!(&second[offset..], all[1].1);
+    }
+
+    /// The front camera opens or closes: another encoder makes the video, of another size. The player's connection stays.
+    #[test]
+    fn from_other_parameters_on_each_key_picture_brings_its_own() {
+        let mut mp4 = Mp4::default();
+        let first = [SETS, b"\0\0\x01\x65key"].concat();
+        add(&mut mp4, 0, true, &first);
+        let only = |piece: &[u8]| boxes(piece)[1].1.to_vec();
+        assert_eq!(
+            only(&add(&mut mp4, 20, true, &first)),
+            b"\0\0\0\x04\x65key",
+            "the same"
+        );
+        let other = b"\0\0\x01\x67\x64\0\x1f\xac\0\0\x01\x68\xee\x3c\0\0\x01\x65oth";
+        let brings = b"\0\0\0\x05\x67\x64\0\x1f\xac\0\0\0\x03\x68\xee\x3c\0\0\0\x04\x65oth";
+        assert_eq!(only(&add(&mut mp4, 40, true, other)), brings);
+        assert_eq!(
+            only(&add(&mut mp4, 60, false, b"\0\0\x01\x41abc")),
+            b"\0\0\0\x04\x41abc"
+        );
+        // and back: the beginning is long forgotten by the player's decoder
+        assert!(only(&add(&mut mp4, 80, true, &first)).len() > 8);
+    }
+
+    /// VLC shows a picture too late when the ones before it were said to last less than they did.
+    #[test]
+    fn a_picture_lasts_as_long_as_they_come_apart() {
+        let long = |piece: &[u8]| {
+            let all = boxes(piece);
+            let traf = boxes(all.iter().find(|(name, _)| name == "moof").unwrap().1)[1].1;
+            u32::from_be_bytes(boxes(traf)[2].1[12..16].try_into().unwrap())
+        };
+        for apart in [21, 33, 66, 100] {
+            let mut mp4 = Mp4::default();
+            let mut last = long(&add(
+                &mut mp4,
+                0,
+                true,
+                &[SETS, b"\0\0\x01\x65key"].concat(),
+            ));
+            assert_eq!(last, LONG, "nobody knows yet");
+            for n in 1..=48 {
+                last = long(&add(&mut mp4, n * apart, false, b"\0\0\0\x01\x41abc"));
+            }
+            assert!(last.abs_diff(apart) <= 1, "{apart}: {last}");
+            // after a pause it is not a long one
+            let after = add(&mut mp4, 48 * apart + 60_000, false, b"\0\0\0\x01\x41abc");
+            assert!(long(&after) <= LONGEST);
+        }
     }
 }

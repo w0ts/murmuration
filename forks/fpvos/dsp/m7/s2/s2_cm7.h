@@ -196,7 +196,7 @@ static inline void s2_ap_mpu_init_fpvos(void)
 }
 
 /*
- * MPU setup for standalone fpvOS CP (416 MHz Cortex-M7):
+ * MPU setup for standalone fpvOS CP (624 MHz Cortex-M7):
  *   - Local ITCM/DTCM (0x00000000 / 0x20000000): 0-wait-state TCMs (all hot working state
  *     and uncached control block @ 0x20000100 live directly in 440 KiB DTCM)
  *   - Full SHARERAM 0x73000000 (4 MiB): Normal Non-Cacheable RW/XN (Cortex-M7 write-combining

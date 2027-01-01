@@ -2,6 +2,7 @@
  * worker turn at a time, with a writer that leaves a request while the worker reads another.
  * argv: <request prefix> <app>; the app is the run of every line added. stdin, one per line:
  *   line <menu line, "|" for a tab>   add an entry from the menu file: "added", "bad" or "full"
+ *   overlong      a menu file with a line too long, whose rest looks like an entry, and a good one: "slots <n> <last id>"
  *   more <id>     whether the entry goes into the More menu: "more 1" or "more 0"
  *   entries       how many of ours the More menu would get now: "entries <n>"
  *   put <line>    a writer's request
@@ -107,6 +108,18 @@ int main(int argc, char **argv) {
             /* the file's run is install-relative; the test's app is anywhere */
             if (r > 0) snprintf(g_slots[g_nslots - 1].run, sizeof g_slots[0].run, "%s", g_app);
             printf("%s\n", r > 0 ? "added" : r == 0 ? "bad" : "full");
+        } else if (!strcmp(line, "overlong")) {
+            FILE *f = tmpfile();
+            if (!f) { perror("tmpfile"); return 1; }
+            int k = fprintf(f, "long.0\t1\tLong\t\t\tmods/long/bin/app\t");
+            for (; k < 1023; k++) fputc('x', f);
+            fprintf(f, "rest.0\t1\tRest\t\t\tmods/rest/bin/app\t\n");
+            fprintf(f, "good.0\t1\tGood\t\t\tmods/good/bin/app\t\n");
+            rewind(f);
+            g_nslots = 0;
+            load_menu_stream(f);
+            fclose(f);
+            printf("slots %d %s\n", g_nslots, g_nslots ? g_slots[g_nslots - 1].id : "-");
         } else if (!strncmp(line, "more ", 5)) {
             int on = -1;
             for (int i = 0; i < g_nslots; i++) if (!strcmp(g_slots[i].id, line + 5)) on = in_more_menu(&g_slots[i], home_is_way_in());

@@ -100,6 +100,29 @@ mod tests {
         assert_eq!((parse("", ""), parse("nonsense", "b1")), (None, None));
     }
 
+    /// Word for word what dji_seen_say writes: mods/home/test/seen_test.c has the same lines
+    #[test]
+    fn as_dji_says_it() {
+        let id = "0123456789abcdef";
+        let text = format!("boot=b1 seq=0 source=none\nseen id={id} channel=- mhz=0 dbm=- age_ms=0 state=busy name=\nend=ok listened_ms=0\n");
+        assert_eq!(parse(&text, "b1"), Some(Seen { source: Source::Dji, seq: 0, ids: vec![id.into()] }));
+        let nobody = Seen { source: Source::Dji, seq: 0, ids: vec![] };
+        assert_eq!(parse("boot=b1 seq=0 source=none\nend=nothing listened_ms=0\n", "b1"), Some(nobody));
+    }
+
+    #[test]
+    fn who_is_there() {
+        let of = |source, ids: &[&str]| Seen { source, seq: 0, ids: ids.iter().map(|s| (*s).into()).collect() };
+        let f = of(Source::Fpvos, &["a1"]).bind(&fleet::parse("craft=none||mini\ncraft=fpvos|CH 15|c\n")).unwrap();
+        let has = |seen: Seen| [seen.has(&f.crafts[0]), seen.has(&f.crafts[1])];
+        assert_eq!((has(of(Source::Fpvos, &["a1"])), has(of(Source::Fpvos, &[])), has(of(Source::Dji, &["a1"]))), ([false, true], [false; 2], [false; 2]));
+        assert_eq!(of(Source::Fpvos, &["a1"]).bind(&f), None, "known already");
+        let first = tie(&f, 0, "S1", true);
+        assert_eq!(of(Source::Dji, &["S2"]).who(&first, Some(0)), None, "a second one does not take the first one's place");
+        assert_eq!(of(Source::Dji, &["S2"]).who(&tie(&f, 0, "S1", false), None), Some(0));
+        assert_eq!(of(Source::Dji, &["S1", "S2"]).who(&f, None), None, "DJI has one");
+    }
+
     #[test]
     fn whose_it_is() {
         let of = |source, ids: &[&str]| Seen { source, seq: 0, ids: ids.iter().map(|s| (*s).into()).collect() };

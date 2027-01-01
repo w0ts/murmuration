@@ -28,7 +28,7 @@
 #define SAY_WOBBLE   2                      /* dB either way that are no change, as on the HUD */
 
 typedef struct {
-    char text[128];         /* what the file says; "": there is none of ours */
+    char text[160];         /* what the file says; "": there is none of ours */
     int64_t at;             /* the last write, or the last change of channel */
     char channel[8];
     int clear;              /* this channel had a clear picture: until then the viewer's video=1 only means "not known yet" */
@@ -38,7 +38,7 @@ typedef struct {
 /* The file's text for a whole analog.status; "" when that is not about a picture */
 static inline void radio_say_text(radio_say *s, const char *me, const char *status, char *out, size_t n)
 {
-    char channel[sizeof s->channel], mhz[8], video[8], link[8], db[8], at[24], bars[16] = "";
+    char channel[sizeof s->channel], mhz[8], video[8], link[8], db[8], at[24], faint[4], bars[40] = "";
     out[0] = 0;
     if (strncmp(status, "state=viewing\n", 14) || !radio_field(status, "channel", channel, sizeof channel) || !channel[0] ||
         !radio_field(status, "freq_mhz", mhz, sizeof mhz) || !radio_field(status, "video", video, sizeof video)) {
@@ -55,7 +55,9 @@ static inline void radio_say_text(radio_say *s, const char *me, const char *stat
         const int now = atoi(db);
         if (!s->heard || abs(now - s->db) > SAY_WOBBLE) s->db = now;
         s->heard = 1;
-        snprintf(bars, sizeof bars, "signal=%d\n", picture ? signal_bars(s->db) : 0);     /* as the HUD: no picture, no bars */
+        const int weak = radio_field(status, "weak", faint, sizeof faint) && atoi(faint);    /* something is there: never "nothing" */
+        const int n4 = picture ? signal_bars(s->db) : 0;                                     /* as the HUD: no picture, no bars */
+        snprintf(bars, sizeof bars, "signal=%d\n", weak && !n4 ? 1 : n4);
     }
     const int k = snprintf(out, n, "source=%s\nchannel=%s\nmhz=%d\nvideo=%d\n%s", me, channel, atoi(mhz), picture, bars);
     if (k < 0 || (size_t)k >= n || radio_status_end(out, n, -1, radio_field(status, "at", at, sizeof at) ? strtoll(at, NULL, 10) : 0) != 0) out[0] = 0;

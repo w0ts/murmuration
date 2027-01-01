@@ -20,7 +20,7 @@
 
 | Path | Role |
 |---|---|
-| `mod.json` | Schema 3 tinkerglass manifest (`zv902` fw `1.0.1600`, `sdk: ^1.0.0`) |
+| `mod.json` | Schema 3 tinkerglass manifest (`zv902` fw `1.0.1600`, `zv300` fw `1.0.900`, `sdk: ^1.0.0`) |
 | `contract.json` | Mod-local constants → `gen/tg_fpvos_contract.h` |
 | `include/` | Shared C headers (`open8030_mac.h`, DSP/USB wire structs) |
 | `channels.c` | The channel list (`tg_ui`) |
@@ -28,7 +28,7 @@
 | `service/` | Out-of-process `fpvos_view` binary (session supervisor, radio loader, Open8030 MAC, video/HUD) |
 | `dsp/` | Sparrow2 CEVA-XC DSP & Cortex-M7 bridge sources / assembler tooling |
 | `test/` | Host C unit tests (`cc -std=c11 -Wall -Wextra -Werror`) |
-| `docs/` | `architecture.md` (how it works, air interface) and `status.md` (state, how to run it, open items) |
+| `docs/` | `architecture.md` (how it works, air interface), `status.md` (state, how to run it, open items), `n3.md` (Goggles N3) and `tx_power_and_cal.md` (transmit power) |
 
 ## Verification before committing
 

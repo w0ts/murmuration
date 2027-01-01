@@ -7,7 +7,14 @@
  *
  * Pure logic with no I/O or clock, for the host test.
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later
+ * Parts of this file are ported from kestrel-gnd and kestrel-air, the receiver and the air unit of fpvOS (https://github.com/gehee):
+ * kestrel-gnd system/air/power.hpp, kestrel-air src/radio/power_levels.h and src/unit/model.c.
+ * Copyright (C) 2026 gehee and the kestrel-gnd and kestrel-air contributors.
+ * Those parts are free software under the GNU General Public License, version 3, as published by the Free
+ * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
+ * since 2026-12-27.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
  */
 #ifndef FPVOS_AIR_H
 #define FPVOS_AIR_H
@@ -34,8 +41,8 @@ typedef struct {
 
 enum { FPVOS_AIR_ASK_POWER = 1, FPVOS_AIR_ASK_LOW = 2 };                     /* bits */
 enum { FPVOS_AIR_SAY_NONE = 0, FPVOS_AIR_SAY_LOW, FPVOS_AIR_SAY_HOT, FPVOS_AIR_SAY_FULL, FPVOS_AIR_SAY_WARM,
-       FPVOS_AIR_SAY_LOST, FPVOS_AIR_SAY_BACK /* takes LOST away */,
-       FPVOS_AIR_SAY_OWN_WARM, FPVOS_AIR_SAY_OWN_LOW, FPVOS_AIR_SAY_OWN_STOP, FPVOS_AIR_SAY_OWN_BLIND /* the goggles': fpvos_goggles_heat.h */ }; /* also on the wire to the preload */
+       FPVOS_AIR_SAY_OWN_WARM, FPVOS_AIR_SAY_OWN_LOW, FPVOS_AIR_SAY_OWN_STOP, FPVOS_AIR_SAY_OWN_BLIND /* the goggles': fpvos_goggles_heat.h */,
+       FPVOS_AIR_SAY_OVER /* more than the region allows, and it does not take less */ }; /* also on the wire to the preload */
 
 typedef struct {
     fpvos_air_want want;
@@ -79,12 +86,13 @@ static inline int fpvos_air_parse(const char *s, int other) {
  * 0: it has not said yet in this link whether it has it */
 static inline int fpvos_air_fit(int power, const fpvos_air *a, const ar8030_air_report *r) {
     int i = fpvos_air_level(power);
-    if (i < 0 || k_fpvos_air[i].who == FPVOS_AIR_ALL) return power;
+    const int fine_200 = i >= 0 && power == 201; /* "up to 200" came with the finer ones: without them it is "up to 500" */
+    if (i < 0 || (k_fpvos_air[i].who == FPVOS_AIR_ALL && !fine_200)) return power;
     if (r->versions == a->versions || (k_fpvos_air[i].who == FPVOS_AIR_PWR400 && r->infos == a->infos)) return 0;
     if (k_fpvos_air[i].who == FPVOS_AIR_GT && r->models == a->models) return 0;
     const int up_to = power != k_fpvos_air[i].mw;
     while ((k_fpvos_air[i].who == FPVOS_AIR_GT && !strstr(r->model, "GT Pro")) || (k_fpvos_air[i].who == FPVOS_AIR_PWR400 && !(r->has & AR8030_AIR_PWR400)) || (k_fpvos_air[i].who != FPVOS_AIR_ALL && r->fine_power != 1) ||
-           (up_to && r->fine_power != 1 && k_fpvos_air[i].mw == 200)) i--; /* ("up to 200" came with the finer ones) */
+           (up_to && r->fine_power != 1 && k_fpvos_air[i].mw == 200)) i--; /* (as above) */
     return k_fpvos_air[i].mw + up_to;
 }
 
@@ -152,6 +160,16 @@ static inline int fpvos_air_due(unsigned *tries, uint64_t *last, uint64_t now) {
     return 1;
 }
 
+/* There is no link, or another unit's: what was reported until now is nobody's */
+static inline void fpvos_air_new(fpvos_air *a, const ar8030_air_report *r) {
+    a->heard = 0;
+    a->count = r->count;
+    a->models = r->models;
+    a->infos = r->infos;
+    a->versions = r->versions;
+    a->power_tries = a->low_tries = 0u;
+}
+
 static inline int fpvos_air_power(fpvos_air *a, const fpvos_air_want *want, const ar8030_air_report *r, int linked, uint64_t now,
                                  int *say, int *value) {
     *say = FPVOS_AIR_SAY_NONE;
@@ -160,12 +178,7 @@ static inline int fpvos_air_power(fpvos_air *a, const fpvos_air_want *want, cons
     if (a->want.low_power != want->low_power) a->low_tries = 0u;
     a->want = *want;
     if (!linked) {
-        a->heard = 0;
-        a->count = r->count;
-        a->models = r->models;
-        a->infos = r->infos;
-        a->versions = r->versions;
-        a->power_tries = a->low_tries = 0u;
+        fpvos_air_new(a, r);
         return 0;
     }
     if (r->count == a->count && !a->heard) return 0; /* an old one */
@@ -212,18 +225,18 @@ static inline int fpvos_air_text(int say, int value, char *out, size_t cap) {
     if (cap) out[0] = 0;
     switch (say) {
     case FPVOS_AIR_SAY_LOW: return snprintf(out, cap, "Air unit: low power until armed") > 0;
-    case FPVOS_AIR_SAY_HOT: return snprintf(out, cap, "Air unit hot (%d C): low power", value) > 0;
-    case FPVOS_AIR_SAY_WARM: return snprintf(out, cap, "Air unit hot (%d C): video may stop", value) > 0;
+    case FPVOS_AIR_SAY_HOT: return snprintf(out, cap, "Drone VTX hot: %d C, low power", value) > 0;
+    case FPVOS_AIR_SAY_WARM: return snprintf(out, cap, "Drone VTX hot: %d C", value) > 0;
     case FPVOS_AIR_SAY_FULL: {
         /* 101, 201 ...: up to 100, 200 mW, as the link needs (kestrel-air's power_levels.h) */
         const int row = fpvos_air_level(value), most = row > 0 && value != k_fpvos_air[row].mw;
         return snprintf(out, cap, "Air unit: full power, %s%d mW", most ? "up to " : "", value - most) > 0;
     }
-    case FPVOS_AIR_SAY_LOST: return snprintf(out, cap, "Signal lost") > 0;
     case FPVOS_AIR_SAY_OWN_WARM: return snprintf(out, cap, "Goggles hot (%d C): video may stop", value) > 0;
     case FPVOS_AIR_SAY_OWN_LOW: return snprintf(out, cap, "Goggles hot (%d C): low power", value) > 0;
     case FPVOS_AIR_SAY_OWN_STOP: return snprintf(out, cap, "Goggles too hot (%d C): video stops", value) > 0;
     case FPVOS_AIR_SAY_OWN_BLIND: return snprintf(out, cap, "Goggles: no temperature, video stops") > 0;
+    case FPVOS_AIR_SAY_OVER: return snprintf(out, cap, "VTX over limit: %d mW", value) > 0;
     default: return 0;
     }
 }

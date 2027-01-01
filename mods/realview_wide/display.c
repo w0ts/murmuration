@@ -170,6 +170,7 @@ static bool g_view_open;                /* g_only is there */
 static bool g_swapped;                  /* the open view is swapped */
 static bool g_over;                     /* Home lies over the open view */
 #define N_PLANES 6
+#define WATCH_MS 500                    /* Home's word counts for 1.5 s (soft.c): DJI's screen is back after 2 s at most */
 /* The planes DJI's sinks hold: the cameras' (one, or one per eye) and the UI plane. */
 static struct view_plane {
     const uint8_t *sink;                /* NULL: free */
@@ -407,10 +408,43 @@ static struct blend_arg small_picture(const struct view_plane *p) {
     return b;
 }
 
+static bool g_watched;
+static pthread_cond_t g_clears = PTHREAD_COND_INITIALIZER;
+
+static bool is_cleared(void) {
+    for (int i = 0; i < N_PLANES; i++) if (g_planes[i].sink && g_planes[i].cleared) return true;
+    return g_over;
+}
+
+/* Home may stop in the same moment as the cameras and DJI's screen: then no picture comes that would give DJI's own back. So a clock
+ * looks, for as long as it is cleared; else it sleeps. A refusal is tried again, too */
+static void *watch(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&g_mu);
+    for (;;) {
+        while (!is_cleared()) pthread_cond_wait(&g_clears, &g_mu);
+        pthread_mutex_unlock(&g_mu);
+        usleep(WATCH_MS * 1000);
+        pthread_mutex_lock(&g_mu);
+        if (is_cleared() && !soft_over()) over(false);
+    }
+    return NULL;
+}
+
+/* Without it nothing is cleared */
+static bool watch_begins(void) {
+    pthread_t t;
+    const int rc = pthread_create(&t, NULL, watch, NULL);
+    if (rc) logf_("cannot start the clock for DJI's screen, it stays as it is: %s", strerror(rc));
+    else pthread_detach(t);
+    return !rc;
+}
+
 /* Home came or went: at once, DJI's screen may not draw for long. A refusal is tried again with the next picture of the cameras.
  * Call with g_mu held. */
 static void over(bool on) {
     static const struct crop_arg off;
+    if (on && !g_watched && !(g_watched = watch_begins())) on = false;
     g_over = on;
     for (int i = 0; i < N_PLANES; i++) {
         struct view_plane *p = &g_planes[i];
@@ -419,6 +453,7 @@ static void over(bool on) {
         place(p, &off, &b);
         p->cleared = memcmp(&p->blend, &p->base, sizeof p->base) != 0;
     }
+    if (is_cleared()) pthread_cond_signal(&g_clears);
 }
 
 /* The sink's registrations, from its init(). Only a Real View sink's go through soft.c: `user` is the sink */
@@ -495,7 +530,7 @@ static int hook_release(void *h, uint8_t plane) {
     pthread_mutex_unlock(&g_mu);
     if (room) soft_leave(h, plane);
     int r = real_release(h, plane);
-    if (room) soft_gone(h, plane);
+    if (room) soft_gone(h, plane, r == 0);
     return r;
 }
 
@@ -685,6 +720,7 @@ __attribute__((visibility("default"))) int rvw_display_arm(const char *conf) {
     }
     static struct soft_hal soft;
 #define SOFT(name, what) (*(void **)&soft.name = dlsym(hal, "duss_hal_" what))
+    (void)SOFT(mem_free, "mem_free");
     if (SOFT(device_open, "device_open") && SOFT(device_start, "device_start") && SOFT(mem_alloc, "mem_alloc") && SOFT(mem_map, "mem_map") &&
         SOFT(create, "2d_create_instance") && SOFT(draw, "2d_draw")) soft_begin(&soft, logf_);
 #undef SOFT

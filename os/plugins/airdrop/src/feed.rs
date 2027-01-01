@@ -52,7 +52,7 @@ impl Feed {
     /// `root`: `/` on the goggles. `None`: no receiver's picture.
     pub fn find(root: &Path) -> Option<Self> {
         let now = now();
-        let (program, _) = holder(root)?;
+        let program = holder(root)?;
         Some(Feed {
             root: root.into(),
             program,
@@ -76,25 +76,38 @@ impl Feed {
         !self.is_over && self.said > self.since
     }
 
-    /// Ask before a picture is read, and once more before it is given away.
+    /// Ask before a picture is given away.
     pub fn look(&mut self) -> Is {
+        let root = self.root.clone();
+        self.look_while(|| Some((tg_panel::video_at(&root)?, ()))).0
+    }
+
+    /// The same for who needs to know more of the picture than where it lies. `read` gives that place and the rest; the display is asked
+    /// whose layer it is before and after it. Each of its
+    /// lists takes the goggles about half a millisecond, so none is read more often than that.
+    pub fn look_while<T>(&mut self, read: impl FnOnce() -> Option<(u64, T)>) -> (Is, Option<T>) {
         let now = now();
-        let at = tg_panel::video_at(&self.root);
-        let same = holder(&self.root).filter(|(program, _)| *program == self.program);
-        let (Some((_, said)), false) = (same, self.is_over) else {
+        let was_its = !self.is_over && tg_panel::has_video(&self.root, self.program);
+        let (at, more) = was_its.then(read).flatten().unzip();
+        let said = was_its
+            .then(|| says(&self.root, self.program))
+            .flatten()
+            .filter(|_| tg_panel::has_video(&self.root, self.program));
+        let Some(said) = said else {
             self.is_over = true;
-            return Is::Over;
+            return (Is::Over, None);
         };
         if now - self.looked > GAP_MS {
             (self.since, self.first, self.has_drawn) = (now, at, false);
         }
         (self.looked, self.said) = (now, said);
         self.has_drawn |= at.is_some() && self.first.is_some() && at != self.first;
-        if self.has_drawn && said >= self.since + SETTLED_MS {
+        let is = if self.has_drawn && said >= self.since + SETTLED_MS {
             Is::Sure
         } else {
             Is::Soon
-        }
+        };
+        (is, more)
     }
 }
 
@@ -104,9 +117,16 @@ fn now() -> i64 {
     now.tv_sec * 1000 + now.tv_nsec / 1_000_000
 }
 
-/// The receiver's program whose picture is in the layer, and when it last said so.
-fn holder(root: &Path) -> Option<(u32, i64)> {
+/// The receiver's program whose picture is in the layer.
+fn holder(root: &Path) -> Option<u32> {
     let program = tg_panel::video_user(root)?;
+    says(root, program)?;
+    // the layer once more: all this took its time
+    tg_panel::has_video(root, program).then_some(program)
+}
+
+/// When this program last said that it has a picture. `None`: it is no receiver's, or not the one that Home wants, or it says nothing.
+fn says(root: &Path, program: u32) -> Option<i64> {
     let file = fs::read_link(root.join(format!("proc/{program}/exe"))).ok()?;
     let name = file.file_name()?.to_str()?;
     let (receiver, _) = RECEIVERS.iter().find(|(_, view)| *view == name)?;
@@ -122,8 +142,7 @@ fn holder(root: &Path) -> Option<(u32, i64)> {
         && value(&status, "video")? == "1"
         && (0..=OLD_MS).contains(&(now() - said))
         && is_missing(&root.join(RADIO).join("paused"));
-    // the layer once more: all this took its time
-    (is_on && tg_panel::video_user(root) == Some(program)).then_some((program, said))
+    is_on.then_some(said)
 }
 
 /// Of a line `key=value`. A line without its end is not whole.

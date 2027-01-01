@@ -32,6 +32,8 @@ const STATUS_OLD_MS: i64 = 5000;
 const CHANGE_MS: i64 = 5000;
 const TEXT: usize = 40;
 const WARNINGS: usize = 3;
+/// The air unit does not take the region's limit (fpvos_air.h). For after the landing
+const VTX_LIMIT: &str = "VTX over limit";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Signs {
@@ -96,15 +98,20 @@ impl Signs {
     /// What is said until a channel's first picture, alike for all receivers. `status`: run/radio/status, where each of them says
     /// whether a picture comes, and the frequency. A picture that was there before is lost, not searched for
     pub fn searches(&self, status: &str, now: i64) -> Option<String> {
+        let mhz = self.mhz(status, now)?;
+        if field(status, "video") != Some("0") || self.lost.is_some() || self.away {
+            return None;
+        }
+        Some(format!("Searching on {} {mhz} MHz", self.channel))
+    }
+
+    /// The frequency of this channel, while run/radio/status is this receiver's and fresh
+    pub fn mhz(&self, status: &str, now: i64) -> Option<i64> {
         let is = |key| field(status, key);
         let name = RECEIVERS.iter().find(|r| r.0 == self.source)?.1;
         let ours = is("source") == Some(name) && is("channel") == Some(&*self.channel);
         let told = number(is("at")?).is_some_and(|(at, _)| (0..STATUS_OLD_MS).contains(&(now - at)));
-        if !ours || !told || is("video") != Some("0") || self.lost.is_some() || self.away {
-            return None;
-        }
-        let (mhz, _) = number(is("mhz")?)?;
-        Some(format!("Searching on {} {mhz} MHz", self.channel))
+        number(is("mhz")?).map(|(mhz, _)| mhz).filter(|_| ours && told)
     }
 
     pub fn is_fresh(&self, now: i64) -> bool {
@@ -185,11 +192,13 @@ pub fn warnings(s: &Signs, g: &Goggles, now: i64) -> Vec<Warning> {
     all.extend(s.lost.map(|since| Warning::red(lost((now - since) / 1000))));
     all.extend(g.trouble.iter().map(Warning::red));
     all.extend(s.searching.iter().map(Warning::amber));
-    all.extend(s.warn.iter().map(Warning::amber));
+    let (limit, others): (Vec<_>, Vec<_>) = s.warn.iter().partition(|w| w.starts_with(VTX_LIMIT));
+    all.extend(others.into_iter().map(Warning::amber));
     all.extend((g.card == Some(Space::Full)).then(|| Warning::amber("SD card full")));
     if let Some((percent, false)) = g.battery.filter(|b| b.0 <= LOW_BATTERY) {
         all.push(Warning { text: format!("Goggles battery {percent}%"), red: percent <= LOW_BATTERY / 3 });
     }
+    all.extend(limit.into_iter().map(Warning::amber));
     all.sort_by_key(|w| !w.red);
     all.truncate(WARNINGS);
     all
@@ -203,10 +212,17 @@ struct Told {
     at: Option<i64>,
 }
 
+/// The temperature of the VTX: from WARM on it is shown, also with its sign off, until it is below COOL; from HOT on in red. The P1
+/// alone on a desk had 88 °C after some minutes, and 94 °C on a walk
+const WARM: i32 = 80;
+const COOL: i32 = 76;
+pub const HOT: i32 = 88;
+
 /// Remembers what changed
 #[derive(Clone, Debug, Default)]
 pub struct Shown {
     told: [Told; SIGNS],
+    warm: bool,
 }
 
 impl Shown {
@@ -228,6 +244,8 @@ impl Shown {
     }
 
     pub fn step(&mut self, s: &Signs, g: &Goggles, set: &Set, now: i64) -> Osd {
+        self.warm = s.heat.is_some_and(|c| c >= WARM || (self.warm && c >= COOL));
+        let warm = self.warm;
         let mut is =
             |sign: Sign, number: Option<i64>, by: i64, text: &str| sign.is_of(s.source) && self.news(sign, set.when[sign as usize], number, by, text, now);
         let wide = |v: Option<i32>| v.map(i64::from);
@@ -251,7 +269,8 @@ impl Shown {
                 Space::Away => is(Sign::Card, None, 1, "away"),
             }),
             picture: s.picture.clone().filter(|_| is(Sign::Picture, None, 1, picture)),
-            heat: s.heat.filter(|_| is(Sign::Heat, wide(s.heat), 5, "")),
+            heat: s.heat.filter(|_| is(Sign::Heat, wide(s.heat), 5, "") || warm),
+            warm,
             loss: s.loss.filter(|_| is(Sign::Loss, wide(s.loss), 10, "")),
             aircraft: s.aircraft.filter(|_| is(Sign::Aircraft, wide(s.aircraft), 10, "")),
             warnings: warnings(s, g, now).into_iter().chain(s.note.iter().map(Warning::amber)).take(WARNINGS).collect(),
@@ -314,6 +333,21 @@ mod tests {
         assert!(!Sign::ALL.iter().any(|sign| o.has(*sign)));
     }
 
+    /// Nobody can do anything about it in flight
+    #[test]
+    fn the_limit_of_the_region_comes_last() {
+        assert!(include_str!("../../../forks/fpvos/include/fpvos_air.h").contains(&format!("\"{VTX_LIMIT}: %d mW\"")), "as the receiver says it");
+        let of = |warn: &[&str], percent| {
+            let s = Signs { warn: warn.iter().map(|w| (*w).into()).collect(), ..Signs::default() };
+            warnings(&s, &Goggles { battery: Some((percent, false)), card: Some(Space::Full), ..Goggles::default() }, 0)
+        };
+        let (heat, limit) = ("Goggles hot (88 C): low power", "VTX over limit: 500 mW");
+        assert_eq!(of(&[limit], 12), [Warning::amber("SD card full"), Warning::amber("Goggles battery 12%"), Warning::amber(limit)]);
+        assert_eq!(of(&[limit], 5)[0], Warning::red("Goggles battery 5%"));
+        assert_eq!(of(&[heat, limit], 12), [Warning::amber(heat), Warning::amber("SD card full"), Warning::amber("Goggles battery 12%")], "heat stays first");
+        assert_eq!(of(&[heat, limit], 90)[2], Warning::amber(limit));
+    }
+
     #[test]
     fn the_time_left_as_dji_counts_it_and_then_as_measured() {
         let mut r = Rate::default();
@@ -339,6 +373,23 @@ mod tests {
         assert_eq!(Shown::default().step(&s(Source::Analog), &g, &off, 1000).warnings, [Warning::amber("SD card full")]);
         let dji = Shown::default().step(&s(Source::Dji), &g, &set, 1000);
         assert_eq!((dji.card, dji.clock), (None, None));
+    }
+
+    /// Its sign is off as delivered: nobody would see it coming
+    #[test]
+    fn a_hot_vtx_is_shown_until_it_is_cool() {
+        let (mut shown, off) = (Shown::default(), Set::default());
+        let mut at = |c: Option<i32>, set: &Set| {
+            let s = Signs { source: Source::Fpvos, heat: c, ..Signs::default() };
+            let o = shown.step(&s, &Goggles::default(), set, 1000);
+            (o.heat, o.warm, o.seen(set).when[Sign::Heat as usize])
+        };
+        let (none, is) = ((None, false, When::Off), |c| (Some(c), true, When::Always));
+        assert_eq!([79, 80, 88, 76, 75, 79].map(|c| at(Some(c), &off)), [none, is(80), is(88), is(76), none, none]);
+        assert_eq!((at(Some(94), &off), at(None, &off), at(Some(78), &off)), (is(94), none, none), "another link");
+        let always = Set { when: [When::Always; SIGNS], ..off };
+        assert_eq!(at(Some(60), &always), (Some(60), false, When::Always));
+        assert_eq!(Signs::parse("source=analog\nheat=94\nat=1\n").unwrap().heat, None);
     }
 
     #[test]

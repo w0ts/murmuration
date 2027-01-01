@@ -159,7 +159,32 @@ going = False
 t.join()
 if os.path.exists(answer):
     os.remove(answer)
-code, out, err, shown = run(seconds=1.5)
+code, out, err, shown, took = timed(seconds=0.5)
+check("Back while it waits for the screen: it ends at once", code == 1 and took < 0.9 and not os.path.exists(lease), (code, out, err, took))
+code, out, err, shown, took = timed(seconds=0.5, wishes=[(0.2, "pause\n")])
+check("the same after a wish", code == 1 and took < 1.1 and not os.path.exists(lease), (code, out, err, took))
+code, out, err, shown = run(seconds=4)
 check("no answer from the screen: refused", code == 1 and "does not answer" in out and not os.path.exists(lease), (code, out))
+why = folder + "/tg/display/gui_hide.why"
+with open(why, "w") as f:
+    f.write("cameras\n")
+code, out, err, shown = run(seconds=4)
+check("the front camera stays open: it is named", code == 1 and "why Front camera on" in out, (code, out))
+os.remove(why)
+
+
+def closes_later():
+    while not held():
+        time.sleep(0.01)
+    time.sleep(2)               # the longest that the camera view takes to close
+    open(answer, "w").close()
+
+
+late = threading.Thread(target=closes_later, daemon=True)
+late.start()
+code, out, err, shown = run(seconds=5)
+check("the front camera closes in 2 s: it plays", len(shown) > 40, (code, out, err))
+late.join()
+os.remove(answer)
 print(bad, "bad")
 sys.exit(bad != 0)

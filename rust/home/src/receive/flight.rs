@@ -8,7 +8,7 @@
 
 use home_radio::Phase;
 
-use super::{Crash, Doing, Receive, Turn};
+use super::{About, Crash, Doing, Receive, Turn};
 use crate::channels::Source;
 use crate::fleet::Craft;
 use crate::home::{Ground, Place, Wish};
@@ -20,24 +20,39 @@ const QUIET_MS: i64 = 1000;
 pub(super) type Was = Option<bool>;
 
 impl Receive {
-    /// Something is armed, as far as anybody can tell
+    /// A drone on DJI's link is armed
     pub fn in_flight(&self, t: &Turn) -> bool {
         t.radio.says_armed() || self.dji_now(t).armed == Some(true)
     }
 
-    /// Why the web page may only look: a drone is there or may be, or nobody has said that this one is disarmed. Read this moment
+    /// Why who has not logged in may only look: DJI's link says so, or the drone on the receiver is surely armed. Read this moment. The web
+    /// server lets no guest's button through at all (os/plugins/airdrop/src/serve.rs)
     pub fn why_only_look(&mut self, t: &mut Turn) -> Option<&'static str> {
+        // what the user has said of a loss was said in front of the goggles
+        self.why_not(t, self.dji_now(t).screen_if_known()).or_else(|| self.is_armed(t).then_some("drone armed"))
+    }
+
+    /// Why it may not even change a plain setting, which touches neither the radio nor the picture of a receiver of ours: something is
+    /// armed, or DJI's link has a drone, has lost an armed one, or says nothing any more beside one that was linked
+    pub fn why_no_setting(&self, t: &Turn) -> Option<&'static str> {
+        self.why_not(t, self.dji_now(t).screen_of_guest())
+    }
+
+    fn why_not(&self, t: &Turn, dji: Ground) -> Option<&'static str> {
         if self.in_flight(t) {
             return Some("drone armed");
         }
-        // what the user has said of a loss was said in front of the goggles
-        match self.dji_now(t).ground(0) {
-            Ground::Linked => return Some("drone connected"),
-            Ground::Lost => return Some("drone connection lost"),
-            Ground::Unknown => return Some("drone state unknown"),
-            Ground::Free => {}
+        match dji {
+            Ground::Linked => Some("drone connected"),
+            Ground::Lost => Some("drone lost while armed"),
+            Ground::Unknown => Some("drone state unknown"),
+            Ground::Free => None,
         }
-        self.may_fly(t).then_some("drone may be armed")
+    }
+
+    /// The other channels beside the picture: no DJI drone is there, and that is known. The receiver's own drone: `says_of_drone`
+    pub fn may_listen_beside(&self, t: &Turn) -> bool {
+        !self.in_flight(t) && self.dji_now(t).screen_if_known() == Ground::Free
     }
 
     /// Linked, lost, armed, or nobody knows. A loss that the user has answered for counts, too: closing costs nothing
@@ -95,10 +110,11 @@ impl Receive {
         t.a.now < self.quiet_until && self.in_flight(t)
     }
 
-    /// Left over DJI's picture opens Settings, a whole page, only when it is sure that there is no drone. core.display asks the same
-    /// before it starts us; since then one can have come
+    /// Left over DJI's picture opens Settings, a whole page, only when no drone is there. core.display asks the same before it starts us;
+    /// since then one can have come. Where nobody knows the user is asked: asks_for_settings()
     pub fn no_settings(&self, t: &Turn) -> bool {
-        !self.receives() && (self.in_flight(t) || self.dji_now(t).ground(self.asking.answered) != Ground::Free)
+        let stands = self.dji_now(t).screen(self.asking.answered, self.asking.unsure);
+        !self.receives() && (self.in_flight(t) || !matches!(stands, Ground::Free | Ground::Unknown))
     }
 
     /// Back on the first page. Whether Home is out of the way
@@ -126,11 +142,13 @@ impl Receive {
         goes
     }
 
-    /// Questions about the radio, and a recording: not over an aircraft that is armed
+    /// Questions about the radio, and a recording: not over an aircraft that is armed. The one before Settings: not over one that is there
     fn clear_the_way(&mut self, t: &mut Turn) {
         let place = t.a.place;
         let in_the_way = matches!(place, Place::Ground | Place::Failed | Place::PlayAsk | Place::Play | Place::Sure);
-        if !in_the_way || self.receives() || !self.in_flight(t) {
+        let is_armed = self.in_flight(t);
+        let is_settled = place == Place::Ground && matches!(self.asking.about, About::Settings(_)) && self.no_settings(t);
+        if !in_the_way || self.receives() || !(is_armed || is_settled) {
             return;
         }
         match place {
@@ -139,7 +157,9 @@ impl Receive {
             Place::Failed => t.go(Place::Home, 0),
             _ => t.wishes.push(Wish::LeavePlayer),
         }
-        t.say("Drone armed");
+        if is_armed {
+            t.say("Drone armed");
+        }
     }
 
     /// `closes`: Home goes away by itself when the aircraft is armed. Whether it did

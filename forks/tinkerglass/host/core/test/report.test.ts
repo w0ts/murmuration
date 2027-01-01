@@ -81,8 +81,10 @@ anywhere("no part of the report has what is private", () => {
 anywhere("the names and serial numbers come from the goggles, before the logs, and an error there ends the report", async () => {
   const files: Record<string, string> = {
     "/data/tinkerglass/data/home/aircraft": "craft=analog|R5|Made Up Whoop\n",
+    "/data/tinkerglass/data/home/aircraft.broken": "craft=analog|R5|Made Up Heron\n",
+    "/data/tinkerglass/data/home/aircraft.broken2": "craft=analog|R5|Made Up Osprey",
     "/data/tinkerglass/data/core/choices.json": '{"network":{"ssid":"Made Up Attic","psk":"made-up-1"}}',
-    "/data/tinkerglass/run/pcdisplay/bridge.log": "1 bridge for Made Up Attic\n",
+    "/data/tinkerglass/run/pcdisplay/bridge.log": "1 bridge for Made Up Attic\n2 Made Up Heron\n3 Made Up Osprey\n",
   };
   const asked: string[] = [];
   let breaksAt = Infinity;
@@ -96,11 +98,15 @@ anywhere("the names and serial numbers come from the goggles, before the logs, a
       ask(path);
       return path in files ? new TextEncoder().encode(files[path]) : null;
     },
-    link: { shellExec: async (cmd: string) => ask(cmd) ?? ({ code: 0, out: "[ro.serialno]: [abc-9999]\n" }) },
+    link: {
+      shellExec: async (cmd: string) => ask(cmd) ?? ({
+        code: 0, out: cmd.startsWith("getprop") ? "[ro.serialno]: [abc-9999]\n" : "aircraft\naircraft.broken\naircraft.broken2\naircraft.brokenx\naircraft.own.broken\npictures\n",
+      }),
+    },
   } as unknown as LinkGoggles;
   const make = () => collectReport(g, { client: "test", firmware: null, status: null });
   const r = await make();
-  assert.deepEqual(r.logs, { "tinkerglass.log": ["on (left out)", "unit (left out) is up"], "pcdisplay/bridge.log": ["1 bridge for (left out)"] });
+  assert.deepEqual(r.logs, { "tinkerglass.log": ["on (left out)", "unit (left out) is up"], "pcdisplay/bridge.log": ["1 bridge for (left out)", "2 (left out)", "3 (left out)"] });
   assert.equal(r.left_out, 1);
   assert.ok(asked.length < 30, `${asked.length} files are read`);
   const logsAt = asked.indexOf("log");

@@ -4,6 +4,7 @@
 
 mod dji;
 mod file;
+pub mod modules;
 
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
@@ -60,13 +61,20 @@ impl Receivers {
             all: Receiver::built_in(),
             fault: None,
         };
-        let mods = folders(&root.join(MODS)).unwrap_or_else(|e| {
+        let mut mods = folders(&root.join(MODS)).unwrap_or_else(|e| {
             found.fault = Some(format!("Receiver list not readable: {e}"));
             vec![]
         });
+        let modules = modules::running(root);
+        mods.extend(modules.iter().map(|(_, folder)| folder.clone()));
         let mut seen: Vec<String> = vec![];
         for one in mods {
-            let name = one.file_name().unwrap_or_default().to_string_lossy();
+            // a module's folder is named after its version
+            let module = modules.iter().find(|(_, folder)| *folder == one);
+            let name = match module {
+                Some((name, _)) => name.into(),
+                None => one.file_name().unwrap_or_default().to_string_lossy(),
+            };
             let said = match file::read(&one.join(FILE)) {
                 Ok(None) => continue,
                 Ok(Some(said)) if seen.contains(&said.id) => Err("duplicate name".into()),
@@ -117,7 +125,7 @@ impl Receivers {
             .is_some_and(|id| id != NONE)
     }
 
-    /// Whether this one says that its aircraft is armed.
+    /// Whether this one says that a DJI aircraft on DJI's own link is armed.
     pub fn is_armed(receiver: &Receiver, home: &Path) -> bool {
         is_there(&home.join(&receiver.folder).join(FLYING))
     }
@@ -144,8 +152,8 @@ impl Receivers {
             Err(e) => return e.kind() != ErrorKind::NotFound,
         };
         // without the device: some file systems name another one here. The same number on two disks only makes us wait.
-        let mut fields = locks.lines().flat_map(str::split_whitespace);
-        fields.any(|field| field.ends_with(&inode))
+        let mut held = locks.lines().filter(|line| !is_a_look(line));
+        held.any(|line| line.split_whitespace().any(|field| field.ends_with(&inode)))
     }
 
     /// One that left its traces, but said nothing of itself.
@@ -227,6 +235,12 @@ fn is_marked(file: &Path, boot: &str) -> bool {
         // a folder of that name is no mark
         Err(e) => e.kind() != ErrorKind::NotFound && !file.is_dir(),
     }
+}
+
+/// Who only looks whether a receiver runs (Home, the camera view's part) shares its lock for a moment. A receiver has it alone.
+fn is_a_look(line: &str) -> bool {
+    let has = |word| line.split_whitespace().any(|field| field == word);
+    has("FLOCK") && has("READ")
 }
 
 /// Without the kernel's list only a try can tell.

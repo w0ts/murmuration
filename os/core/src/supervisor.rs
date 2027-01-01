@@ -1,6 +1,8 @@
 //! Starts plugins, watches them and stops them. Nothing else does.
 
+mod comes_back;
 mod rest;
+mod unsure;
 
 use std::fs;
 use std::io;
@@ -10,9 +12,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use tg_plugin::wire::{self, ToCore, ToPlugin};
+use tg_plugin::NETWORK_OFF_KEY;
 use tg_plugin::{login, Info, Kind, Need, Network, Page, Setting, Settings, Status, INTERFACE};
 
-use crate::before_share;
 use crate::clearing::{self, Clearing};
 use crate::device_login;
 use crate::family;
@@ -20,7 +22,7 @@ use crate::limit::Limit;
 use crate::memory::Memory;
 use crate::needs::{Needs, CARD_GOES, LOOKS_EVERY};
 use crate::running::{Errors, Heard, Program, Running};
-use crate::store::Store;
+use crate::store::{Found, Store};
 use rest::Rest;
 
 /// Messages that may wait for the core; a plugin that says more has to wait itself.
@@ -28,6 +30,16 @@ const QUEUE: usize = 256;
 
 /// The network makes room once in this time for one that comes before it, unless the user presses for it.
 const AGAIN: Duration = Duration::from_secs(600);
+/// Why it does not make room now, for the log. The last time was this long ago.
+fn no_room(since: Duration) -> Option<String> {
+    let left = AGAIN.checked_sub(since).filter(|left| !left.is_zero())?;
+    let minutes = |time: Duration| time.as_secs().div_ceil(60);
+    Some(format!(
+        "Network not restarted: once in {} min, next in {} min",
+        minutes(AGAIN),
+        minutes(left)
+    ))
+}
 /// The program of the video feed (not in this source) gets so much longer to end: DJI's encoder may take 20 s to open or close, and a hard end in between can
 /// leave it unusable until the goggles start again. Not when the goggles go off.
 const ENDS_SLOWLY: (&str, Duration) = ("feed", Duration::from_secs(10));
@@ -54,6 +66,18 @@ pub enum Phase {
 impl Phase {
     pub fn is_on(&self) -> bool {
         matches!(self, Phase::Waiting | Phase::Starting | Phase::On)
+    }
+}
+
+/// For the user: what needs it did not start at power-on.
+const NETWORK_OFF: &str = "Wi-Fi off";
+
+/// As a switch in the settings.
+fn switched(on: bool) -> &'static str {
+    if on {
+        "on"
+    } else {
+        "off"
     }
 }
 
@@ -96,6 +120,12 @@ struct Entry {
     logged: Phase,
     /// After this stop it waits for what it needs again.
     again: bool,
+    /// The user has it on, also while it waits or has failed. Not of one that follows others.
+    wanted: bool,
+    /// The user switched it off since the goggles are on.
+    off_by_hand: bool,
+    /// It starts by itself in a moment, see `comes_back`.
+    queued: bool,
     /// It was on when the network was switched off: it comes back with it, or goes off then when it sends the picture.
     with_network: bool,
     status: Status,
@@ -141,13 +171,26 @@ pub struct Supervisor {
     needs: Option<Needs>,
     looked: Instant,
     network: Option<Network>,
+    /// The user switched it off by hand, and nobody switched it on since. Not kept: at power-on its own choice counts.
+    network_off: bool,
+    /// What those that also run without it know: it is off, not only out of reach.
+    told_off: bool,
     /// Since when the network's start waits for one that comes before it.
     held: Option<Instant>,
+    /// For this start of the network those that watch over it were started.
+    guards_asked: bool,
+    /// What one says that starts in a moment.
+    queued: Status,
     /// When it last made room, see [`AGAIN`].
     made_room: Option<Instant>,
     runs: u64,
     tell: SyncSender<Heard>,
     told: Receiver<Heard>,
+    /// See [`Self::was_damaged`].
+    was_damaged: bool,
+    /// When the choices that cannot be read were last tried.
+    tried: Instant,
+    unsure: unsure::Says,
 }
 
 impl Supervisor {
@@ -176,31 +219,8 @@ impl Supervisor {
         }
         plugins.sort_by(|a, b| a.id.cmp(&b.id));
         let (tell, told) = mpsc::sync_channel(QUEUE);
-        let mut store = Store::open(&places.choices);
-        if let Some(new) = device_login::taken_over(&store.now) {
-            // else it is tried again at the next start
-            match store.keep(new) {
-                Ok(()) => eprintln!("the login is taken over from a service"),
-                Err(e) => eprintln!("the login is not taken over yet: {e}"),
-            }
-        }
-        let shares = |key: &str| {
-            let mut all = plugins.iter().filter(|p| p.id == before_share::ID);
-            all.any(|p| p.info.settings.iter().any(|s| s.key == key))
-        };
-        let noted =
-            before_share::noted(&store.now, store.was_read).filter(|_| shares(before_share::KEY));
-        let feed = before_share::feed_noted(noted.as_ref().unwrap_or(&store.now))
-            .filter(|_| shares(before_share::FEED));
-        if let Some(new) = feed.or(noted) {
-            if !store.was_read {
-                // written with the first that is kept, and never over a file that only could not be read now
-                store.now = new;
-            } else if let Err(e) = store.keep(new) {
-                eprintln!("who may see the screen is not noted yet: {e}");
-            }
-        }
-        Ok(Supervisor {
+        let store = Store::open(&places.choices);
+        let mut core = Supervisor {
             plugins,
             places,
             store,
@@ -210,12 +230,21 @@ impl Supervisor {
             needs: None,
             looked: Instant::now(),
             network: None,
+            network_off: false,
+            told_off: true,
             held: None,
+            guards_asked: false,
+            queued: comes_back::queued(),
             made_room: None,
             runs: 0,
             tell,
             told,
-        })
+            was_damaged: false,
+            tried: Instant::now(),
+            unsure: unsure::Says::new(),
+        };
+        core.settle();
+        Ok(core)
     }
 
     /// From now on services end before DJI's programs when memory runs out, and none starts when little is left; both only
@@ -233,8 +262,12 @@ impl Supervisor {
         self.plugins.iter().map(|p| View {
             id: &p.id,
             info: &p.info,
-            phase: &p.phase,
-            status: &p.status,
+            phase: p.shown_phase(),
+            status: if p.is_queued() {
+                &self.queued
+            } else {
+                self.says(p).unwrap_or(&p.status)
+            },
             page: &p.page,
             at_power_on: self.store.now.at_power_on.contains(&p.id),
         })
@@ -244,25 +277,9 @@ impl Supervisor {
         self.network.as_ref()
     }
 
-    /// The core calls this once per power-on: after a crash of the core nothing starts by itself.
-    pub fn power_on(&mut self) {
-        for id in self.store.now.at_power_on.clone() {
-            self.switch(&id, true);
-        }
-    }
-
-    /// Instead of [`Self::power_on`]: what would have started says why it did not.
-    pub fn no_power_on(&mut self, why: &str) {
-        for p in &mut self.plugins {
-            if self.store.now.at_power_on.contains(&p.id) {
-                p.phase = Phase::Failed(why.into());
-            }
-        }
-    }
-
     /// Whether nobody has chosen anything on these goggles yet.
     pub fn is_new(&self) -> bool {
-        self.store.new
+        self.store.found == Found::New
     }
 
     /// From now on it is not new, also when all of it is the default.
@@ -302,14 +319,20 @@ impl Supervisor {
     }
 
     pub fn keep_at_power_on(&mut self, id: &str, on: bool) -> io::Result<()> {
-        self.find(id).ok_or(io::ErrorKind::NotFound)?;
+        let i = self.find(id).ok_or(io::ErrorKind::NotFound)?;
         let mut new = self.store.now.clone();
         if on {
             new.at_power_on.insert(id.into());
+            new.lost &= !self.plugins[i].info.gives.contains(&Need::Network);
         } else {
             new.at_power_on.remove(id);
         }
-        self.store.keep(new)
+        self.store.keep(new)?;
+        if on {
+            let chosen = self.plugins.iter_mut().filter(|p| p.id == id);
+            chosen.for_each(|p| p.off_by_hand = false);
+        }
+        Ok(())
     }
 
     /// Stored, and told to the plugin when it runs.
@@ -320,12 +343,16 @@ impl Supervisor {
     /// Of the whole device, see [`tg_plugin::login`]. `Err`: why not, for the user.
     pub fn set_login(&mut self, key: &str, value: &str) -> Result<(), String> {
         login::check(key, value)?;
+        self.give_up_for(key, value);
         let mut new = self.store.now.clone();
         let ours = new.settings.entry(login::ID.into()).or_default();
-        ours.insert(key.into(), value.into());
-        self.store
-            .keep(new)
-            .map_err(|e| format!("Not saved: {e}"))?;
+        let is_other = ours.insert(key.into(), value.into()).as_deref() != Some(value);
+        let kept = if is_other {
+            self.store.keep_and_clear(new)
+        } else {
+            self.store.keep(new)
+        };
+        kept.map_err(|e| format!("Not saved: {e}"))?;
         let given = device_login::given(&self.store.now);
         let is_it = |k: &String| k.strip_prefix("login.") == Some(key);
         for (key, value) in given.into_iter().filter(|(k, _)| is_it(k)) {
@@ -351,6 +378,9 @@ impl Supervisor {
         let mut all = self.settings(&p.id);
         if p.info.login {
             all.extend(device_login::given(&self.store.now));
+        }
+        if p.info.uses_network {
+            all.insert(NETWORK_OFF_KEY.into(), switched(self.told_off).into());
         }
         all
     }
@@ -385,19 +415,24 @@ impl Supervisor {
         for gone in &along {
             chosen.remove(&gone.key);
         }
+        new.lost &= !self.plugins[i].info.gives.contains(&Need::Network);
         let forgotten: Settings = along
             .iter()
             .map(|s| (s.key.clone(), s.default.clone()))
             .collect();
-        self.store.keep(new)?;
         changes.extend(forgotten);
+        if drops_a_secret(all, self.store.now.settings.get(id), &changes) {
+            self.store.keep_and_clear(new)?;
+        } else {
+            self.store.keep(new)?;
+        }
         for (key, value) in changes {
             self.plugins[i].send(&ToPlugin::Setting { key, value });
         }
         Ok(())
     }
 
-    /// Every setting of a plugin: what the user chose where that is still allowed, else the default.
+    /// Every setting of a plugin: what the user chose. Where that is not allowed: its closed value if it has one, else the default.
     pub fn settings(&self, id: &str) -> Settings {
         let chosen = self.store.now.settings.get(id);
         let Some(i) = self.find(id) else {
@@ -405,10 +440,12 @@ impl Supervisor {
         };
         let all = self.plugins[i].info.settings.iter();
         all.map(|s| {
-            let value = chosen
-                .and_then(|c| c.get(&s.key))
-                .filter(|v| s.allows(v))
-                .unwrap_or(&s.default);
+            let closed = || s.unsure.as_ref().unwrap_or(&s.default);
+            let value = match chosen.and_then(|c| c.get(&s.key)) {
+                Some(value) if s.allows(value) => value,
+                Some(_) => closed(),
+                None => &s.default,
+            };
             (s.key.clone(), value.clone())
         })
         .collect()
@@ -445,6 +482,11 @@ impl Supervisor {
     pub fn switch(&mut self, id: &str, on: bool) {
         let Some(i) = self.find(id) else { return };
         let gives = self.giver() == Some(i);
+        let p = &mut self.plugins[i];
+        (p.wanted, p.off_by_hand) = (on, !on);
+        if gives {
+            self.network_off = !on;
+        }
         if gives && !on {
             let network = self.network.is_some();
             for p in &mut self.plugins {
@@ -453,22 +495,66 @@ impl Supervisor {
             }
         }
         self.switch_one(i, on);
+        if !on {
+            self.forget_failure(i);
+        }
         if gives && on {
             for other in 0..self.plugins.len() {
                 if self.plugins[other].with_network {
                     let sends = self.plugins[other].info.sends_screen;
+                    self.plugins[other].wanted = !sends;
                     self.switch_one(other, !sends);
                 }
             }
         }
     }
 
+    /// Off, and no longer failed: who needs it waits for one that failed.
+    fn forget_failure(&mut self, i: usize) {
+        let p = &mut self.plugins[i];
+        if matches!(p.phase, Phase::Failed(_)) {
+            // it may still be busy with its end
+            p.phase = match p.running {
+                Some(_) => Phase::Stopping,
+                None => Phase::Off,
+            };
+            p.status = Status::default();
+        }
+    }
+
+    /// To those that also run without it: they say why there is none.
+    fn tell_network_off(&mut self) {
+        let off = self
+            .giver()
+            .is_some_and(|g| self.plugins[g].phase == Phase::Off);
+        if self.told_off == off {
+            return;
+        }
+        self.told_off = off;
+        let value = switched(off);
+        for p in self.plugins.iter_mut().filter(|p| p.info.uses_network) {
+            p.send(&ToPlugin::Setting {
+                key: NETWORK_OFF_KEY.into(),
+                value: value.into(),
+            });
+        }
+    }
+
     fn switch_one(&mut self, i: usize, on: bool) {
+        // a new start of the network, not one more who needs it
+        if self.giver() == Some(i) && !(on && self.plugins[i].phase.is_on()) {
+            self.guards_asked = false;
+            self.held = None;
+        }
         let p = &mut self.plugins[i];
         p.crashed = None;
         p.with_network = false;
+        p.queued = false;
         if !on {
             p.again = false;
+            if p.phase == Phase::Off {
+                p.status = Status::default();
+            }
             self.stop(i, false);
         } else if p.running.is_some() && !matches!(p.phase, Phase::Starting | Phase::On) {
             // still busy with its end
@@ -479,6 +565,8 @@ impl Supervisor {
             p.status = Status::default();
             if p.info.needs.contains(&Need::Network) && self.network.is_none() {
                 self.switch_giver_on(i);
+            } else if p.info.uses_network && self.network.is_none() && !self.network_off {
+                self.switch_giver_on_if_any();
             }
             self.look(i);
             if self.plugins[i].info.before_network {
@@ -506,11 +594,17 @@ impl Supervisor {
         if self.giver() != Some(i) {
             return true;
         }
+        self.start_guards();
         let is_open = |p: &Entry| {
-            let starts = p.phase.is_on() && p.missing.is_none() && p.status.text.is_empty();
+            let is_there = if p.info.guards_network {
+                p.phase == Phase::On
+            } else {
+                !p.status.text.is_empty()
+            };
+            let starts = p.phase.is_on() && p.missing.is_none() && !is_there;
             starts || p.phase == Phase::Stopping || p.clearing.is_some() || p.due
         };
-        let first = |p: &&Entry| p.info.before_network;
+        let first = |p: &&Entry| p.info.before_network || p.info.guards_network;
         if !self.plugins.iter().filter(first).any(is_open) {
             self.held = None;
             return true;
@@ -521,6 +615,14 @@ impl Supervisor {
             self.held = None;
         }
         is_late
+    }
+
+    /// For one that also runs without it.
+    fn switch_giver_on_if_any(&mut self) {
+        if let Some(g) = self.giver() {
+            let id = self.plugins[g].id.clone();
+            self.switch(&id, true);
+        }
     }
 
     fn switch_giver_on(&mut self, i: usize) {
@@ -535,7 +637,7 @@ impl Supervisor {
 
     /// Call it often. True: something the user can see changed.
     pub fn step(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.read_again();
         for _ in 0..QUEUE {
             let Ok((run, message)) = self.told.try_recv() else {
                 break;
@@ -561,6 +663,7 @@ impl Supervisor {
             changed |= self.plugins[i].phase != was;
             self.plugins[i].log_phase();
         }
+        self.tell_network_off();
         changed
     }
 
@@ -600,7 +703,9 @@ impl Supervisor {
                 return false;
             }
             Some(ToCore::Again { pressed }) if p.info.before_network && p.phase == Phase::On => {
-                if !pressed && self.made_room.is_some_and(|at| at.elapsed() < AGAIN) {
+                let last = self.made_room.filter(|_| !pressed);
+                if let Some(why) = last.and_then(|at| no_room(at.elapsed())) {
+                    p.said.say(&p.id, &why);
                     return false;
                 }
                 self.made_room = Some(Instant::now());
@@ -612,7 +717,10 @@ impl Supervisor {
                 self.rest(i, pressed);
                 return false;
             }
-            Some(ToCore::Close) => self.stop(i, false),
+            Some(ToCore::Close) => {
+                p.wanted = false;
+                self.stop(i, false)
+            }
         }
         true
     }
@@ -651,7 +759,10 @@ impl Supervisor {
             Phase::Failed(why) => Phase::Failed(why),
             Phase::Stopping if std::mem::take(&mut p.again) => Phase::Waiting,
             Phase::Stopping => Phase::Off,
-            _ if well => Phase::Off,
+            _ if well => {
+                p.wanted = false;
+                Phase::Off
+            }
             _ => {
                 p.crashed = Some(Instant::now());
                 Phase::Failed("Crashed".into())
@@ -742,7 +853,8 @@ impl Supervisor {
     fn watch(&mut self, i: usize) {
         let (now, limits) = (Instant::now(), self.limits);
         let network = self.network.is_some();
-        let has_turn = self.plugins[i].phase != Phase::Waiting || self.has_its_turn(i);
+        let has_turn =
+            self.plugins[i].phase != Phase::Waiting || !self.holds(i) && self.has_its_turn(i);
         let p = &mut self.plugins[i];
         if let Some(clearing) = p.clearing.take() {
             p.clearing = clearing.step(&p.id, &p.program);
@@ -769,18 +881,31 @@ impl Supervisor {
         }
     }
 
-    /// The network went: who needs it stops, and waits when it may come back
+    /// The network went: who needs it stops, and waits unless the user switched the network off. One that failed comes back when
+    /// it is tried again, and is its own fault, not theirs
     fn follow_network(&mut self, i: usize) {
-        if self.network.is_some() || !self.plugins[i].info.needs.contains(&Need::Network) {
+        if !self.plugins[i].info.needs.contains(&Need::Network) {
             return;
         }
-        let comes_back = self
-            .giver()
-            .is_some_and(|g| self.plugins[g].phase.is_on() || self.plugins[g].again);
+        let comes_back = self.giver().is_some_and(|g| {
+            let p = &self.plugins[g];
+            p.phase.is_on() || p.again || matches!(p.phase, Phase::Failed(_))
+        });
+        let gone = self.network.is_none();
         let p = &mut self.plugins[i];
+        if p.phase == Phase::Off && p.wanted && !p.queued && !comes_back {
+            // it ran until then; the user has it on
+            p.status.text = NETWORK_OFF.into();
+        }
+        if !gone {
+            return;
+        }
         p.with_network |= p.phase.is_on() && !comes_back;
         match p.phase {
-            Phase::Waiting if !comes_back => p.phase = Phase::Failed("Network error".into()),
+            Phase::Waiting if !comes_back => {
+                p.phase = Phase::Off;
+                p.status.text = NETWORK_OFF.into();
+            }
             Phase::Starting | Phase::On => self.stop(i, comes_back),
             _ => {}
         }
@@ -797,6 +922,10 @@ impl Supervisor {
     /// However little memory is left.
     fn launch_now(&mut self, i: usize) {
         self.runs += 1;
+        if self.giver() == Some(i) {
+            self.guards_asked = false;
+            self.tell_unguarded();
+        }
         let id = &self.plugins[i].id;
         let folder = self.places.folders.join(id);
         let made = if self.plugins[i].info.clears {
@@ -916,6 +1045,22 @@ impl Entry {
     }
 }
 
+/// Whether a password that was kept is deleted or changed with these, or the name that it goes with. One that belongs to no name (a login,
+/// a phrase) counts also when none is known: it may be in a copy. A network that is added drops nothing.
+fn drops_a_secret(all: &[Setting], was: Option<&Settings>, changes: &Settings) -> bool {
+    let is_secret = |s: &Setting| s.kind == Kind::Text { secret: true };
+    let names_one = |key: &str| all.iter().any(|s| is_secret(s) && s.goes_with == key);
+    let mut concerned = all
+        .iter()
+        .filter(|s| is_secret(s) || names_one(&s.key))
+        .filter_map(|s| Some((s, changes.get(&s.key)?)));
+    concerned.any(|(s, new)| {
+        let old = was.and_then(|w| w.get(&s.key)).unwrap_or(&s.default);
+        let is_alone = is_secret(s) && s.goes_with.is_empty();
+        old != new && (is_alone || !old.is_empty())
+    })
+}
+
 fn load(places: &Places, item: &Path) -> Result<Entry, Box<dyn std::error::Error>> {
     let alone = item.is_dir();
     let name = if alone {
@@ -964,6 +1109,9 @@ fn load(places: &Places, item: &Path) -> Result<Entry, Box<dyn std::error::Error
         missing: None,
         crashed: None,
         had_card: false,
+        wanted: false,
+        off_by_hand: false,
+        queued: false,
         with_network: false,
         clearing: None,
         due: false,
@@ -972,4 +1120,21 @@ fn load(places: &Places, item: &Path) -> Result<Entry, Box<dyn std::error::Error
         earlier: None,
         rest: Rest::default(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_restart_of_network_is_said() {
+        let at = |s| no_room(Duration::from_secs(s));
+        let said = |left| {
+            Some(format!(
+                "Network not restarted: once in 10 min, next in {left} min"
+            ))
+        };
+        assert_eq!((at(0), at(241), at(599)), (said(10), said(6), said(1)));
+        assert_eq!((at(600), at(5000)), (None, None));
+    }
 }

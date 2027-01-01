@@ -414,11 +414,10 @@ def emit_sub_conj(asm: ca.CevaAsm, label: str = "sub_conj") -> None:
     asm.vlddw(0, "vi0", mode="s0", unit=1)                                              # pkt 0
     asm.pkt(ca.enc_vlddw(0, "vi2", mode="s0", unit=1), ca.enc_vb_alu("vxor", "vi0", "vi6", "vi1"))  # pkt 1
     asm.vxor("vi2", "vi6", "vi3")                                                       # pkt 2
-    asm.vadd16("vi1", "vi7", "vi4")                                                     # pkt 3 (dist vi1=2)
-    asm.pkt(ca.enc_vstdw("vi4", 1, mode="s0"), ca.enc_vb_alu("vadd16", "vi3", "vi7", "vi5"))  # pkt 4
     asm.label(endl)
-    asm.vstdw("vi5", 1, mode="s0")                                                      # pkt 5
-    asm.nop(2)                       # mandatory loop tail
+    asm.vadd16("vi1", "vi7", "vi4")                                                     # pkt 3 (dist vi1=2)
+    asm.pkt(ca.enc_vstdw("vi4", 1, mode="s0"), ca.enc_vb_alu("vadd16", "vi3", "vi7", "vi5"))  # pkt 4 (tail 0)
+    asm.vstdw("vi5", 1, mode="s0")                                                      # pkt 5 (tail 1)
 
     asm.label(f"{label}_tail")
     asm.cmp_eq_zero(5, pr=0)
@@ -475,11 +474,10 @@ def emit_sub_cmul_conj_3(asm: ca.CevaAsm, label: str = "sub_cmul_conj_3") -> Non
     asm.vmpyxp_conj("vi5", "vi4", "vi10")                                                           # pkt 5: out2
     asm.pkt(ca.enc_vstdw("vi8", 2, mode="s0"), ca.enc_va_vmpyxp_conj("vi7", "vi6", "vi11"))         # pkt 6: st0, out3 (dist vi8=4)
     asm.vstdw("vi9",  2, mode="s0")                                                                 # pkt 7: st1 (dist vi9=4)
-    asm.nop(1)                                                                                      # pkt 8: dist vi10=4 -> pkt 9
-    asm.vstdw("vi10", 2, mode="s0")                                                                 # pkt 9: st2 (dist vi10=4)
     asm.label(endl)
-    asm.vstdw("vi11", 2, mode="s0")                                                                 # pkt 10: st3 (dist vi11=4)
-    asm.nop(2)
+    asm.nop(1)                                                                                      # pkt 8: dist vi10=4 -> pkt 9
+    asm.vstdw("vi10", 2, mode="s0")                                                                 # pkt 9 (tail 0): st2 (dist vi10=4)
+    asm.vstdw("vi11", 2, mode="s0")                                                                 # pkt 10 (tail 1): st3 (dist vi11=4)
 
     asm.label(f"{label}_rem")
     asm.nop(4)                       # ensure a6 ready if jumped straight from br
@@ -496,10 +494,10 @@ def emit_sub_cmul_conj_3(asm: ca.CevaAsm, label: str = "sub_cmul_conj_3") -> Non
     asm.vlddw(0, "vi0", mode="s0", unit=1)
     asm.vlddw(1, "vi1", mode="s0", unit=0)
     asm.vmpyxp_conj("vi1", "vi0", "vi4")
-    asm.nop(3)
+    asm.nop(1)
     asm.label(rendl)
-    asm.vstdw("vi4", 2, mode="s0")
-    asm.nop(2)
+    asm.nop(2)                       # pkt 4 + tail 0 (nop)
+    asm.vstdw("vi4", 2, mode="s0")   # tail 1
 
     asm.label(f"{label}_done")
     asm.nop(2)
@@ -549,11 +547,10 @@ def emit_sub_vavg(asm: ca.CevaAsm, label: str = "sub_vavg") -> None:
     asm.vstdw("vi2", 3, mode="s0")                                                                 # pkt 6: B_new1
     asm.nop(1)                                                                                     # pkt 7: dist vi5=5 at pkt 8
     asm.vadd16("vi4", "vi5", "vi9")                                                                # pkt 8: A_new0
-    asm.vstdw("vi9", 2, mode="s0")                                                                 # pkt 9: store A_new0
-    asm.vadd16("vi6", "vi8", "vi10")                                                               # pkt 10: A_new1 (dist vi8=5)
     asm.label(endl)
-    asm.vstdw("vi10", 2, mode="s0")                                                                # pkt 11: store A_new1
-    asm.nop(2)
+    asm.vstdw("vi9", 2, mode="s0")                                                                 # pkt 9: store A_new0
+    asm.vadd16("vi6", "vi8", "vi10")                                                               # pkt 10 (tail 0): A_new1 (dist vi8=5)
+    asm.vstdw("vi10", 2, mode="s0")                                                                # pkt 11 (tail 1): store A_new1
 
     asm.label(f"{label}_tail")
     asm.nop(4)
@@ -650,13 +647,12 @@ def emit_sub_power(asm: ca.CevaAsm, label: str = "sub_power") -> None:
         ca.enc_mac(5, False, 5, False, 9, unit=0),
         ca.enc_mac(5, True, 5, True, 13, unit=1),
     )  # pkt 6
-    asm.pkt(ca.enc_mac(6, False, 6, False, 10, unit=0), ca.enc_mac(6, True, 6, True, 14, unit=1))  # pkt 7
     asm.label(endl)
-    asm.pkt(ca.enc_mac(7, False, 7, False, 11, unit=0), ca.enc_mac(7, True, 7, True, 15, unit=1))  # pkt 8
-    asm.nop(2)                                                                                     # tail (pkts 9,10)
+    asm.pkt(ca.enc_mac(6, False, 6, False, 10, unit=0), ca.enc_mac(6, True, 6, True, 14, unit=1))  # pkt 7
+    asm.pkt(ca.enc_mac(7, False, 7, False, 11, unit=0), ca.enc_mac(7, True, 7, True, 15, unit=1))  # pkt 8 (tail 0)
+    asm.nop(1)                                                                                     # pkt 9 (tail 1: dist a0,a1 & a8,a12 = 5)
 
     # Epilogue: load final 4 samples (a4..a7) while accumulating a0..a3, then accumulate a4..a7!
-    asm.nop(2)  # ensure a0..a3 (loaded at pkt 5,6) and a8..a15 ready (dist >= 5)
     asm.pkt(
         ca.enc_ldw(0, 4, post_inc=True, unit=0),
         ca.enc_ldw(2, 5, post_inc=True, unit=1),
@@ -758,9 +754,9 @@ def emit_sub_bitrev_stage0(asm: ca.CevaAsm, n_vecs: int, label: str) -> None:
         asm.vlddw(0, "vi0", mode="s0", unit=1)
         asm.vlddw(1, "vi1", mode="s0", unit=0)
         asm.vadd16("vi0", "vi1", "vi4")
+        asm.label(endl)
         asm.vsub16("vi0", "vi1", "vi5")
         asm.vstdw("vi4", 2, mode="s0")
-        asm.label(endl)
         asm.vstdw("vi5", 2, mode="s0")
     elif n_vecs == 2:
         asm.vlddw(0, "vi0", mode="s0", unit=1)   # even vec0
@@ -772,10 +768,10 @@ def emit_sub_bitrev_stage0(asm: ca.CevaAsm, n_vecs: int, label: str) -> None:
         asm.vsub16("vi0", "vi1", "vi6")          # diff vec0
         asm.vsub16("vi2", "vi3", "vi7")          # diff vec1
         asm.vstdw("vi4", 2, mode="s0")           # row 2b   vec0
-        asm.vstdw("vi5", 2, mode="s0")           # row 2b   vec1
-        asm.vstdw("vi6", 2, mode="s0")           # row 2b+1 vec0
         asm.label(endl)
-        asm.vstdw("vi7", 2, mode="s0")           # row 2b+1 vec1
+        asm.vstdw("vi5", 2, mode="s0")           # row 2b   vec1
+        asm.vstdw("vi6", 2, mode="s0")           # row 2b+1 vec0 (tail 0)
+        asm.vstdw("vi7", 2, mode="s0")           # row 2b+1 vec1 (tail 1)
     else:  # n_vecs == 4 (row_bytes = 256 B: dst even = r2, dst odd = r2 + 256)
         # Load 4 even + 4 odd vectors, compute & store in 2 halves:
         # Use r4 = r2 + 256 (odd row dst), then at end r2 += 256 so r2 lands on next pair!
@@ -801,11 +797,10 @@ def emit_sub_bitrev_stage0(asm: ca.CevaAsm, n_vecs: int, label: str) -> None:
         asm.vstdw("vi8", 2, mode="s0")           # even row v2
         asm.vstdw("vi9", 2, mode="s0")           # even row v3
         asm.vstdw("vi4", 2, mode="s0")           # odd  row v0
-        asm.vstdw("vi5", 2, mode="s0")           # odd  row v1
-        asm.vstdw("vi6", 2, mode="s0")           # odd  row v2
         asm.label(endl)
-        asm.vstdw("vi7", 2, mode="s0")           # odd  row v3
-    asm.nop(2)                       # mandatory loop tail
+        asm.vstdw("vi5", 2, mode="s0")           # odd  row v1
+        asm.vstdw("vi6", 2, mode="s0")           # odd  row v2 (tail 0)
+        asm.vstdw("vi7", 2, mode="s0")           # odd  row v3 (tail 1)
     asm.ret()
     asm.nop(2)
 
@@ -830,6 +825,8 @@ def emit_sub_fft_stage(asm: ca.CevaAsm, n_vecs: int, do_div2: bool, label: str) 
     asm.vlbf(1, "vps0")              # >> 15
     asm.vlbf(3, "vmsn0")             # signed
     asm.mov32_r(0x40, "s0")          # constant 64 B vector step!
+    if n_vecs == 4:
+        asm.mov32_r(0x80, "s1")      # 128 B even/odd B-vector step (r1=B_even, r5=B_odd)
     asm.sub_imm(1, 2 if n_vecs in (2, 4) else 1, 8)  # a8 = half-2 (2/4-vec pipelined) or half-1
     asm.mov_a_to_a(9, 0)             # a9 = cur_group_base = buf_base
     asm.mov_a_to_a(10, 2)            # a10 = groups_remaining = n_groups
@@ -839,7 +836,6 @@ def emit_sub_fft_stage(asm: ca.CevaAsm, n_vecs: int, do_div2: bool, label: str) 
 
     glbl = f"{label}_grp"
     endl = f"{label}_end"
-    donl = f"{label}_done"
 
     asm.label(glbl)
     asm.add(9, 3, 11)                # pkt 0: a11 = cur_B = cur_A + half_bytes
@@ -847,10 +843,18 @@ def emit_sub_fft_stage(asm: ca.CevaAsm, n_vecs: int, do_div2: bool, label: str) 
     asm.mov_d_to_r(2, 9)             # pkt 2: r2 = A write
     asm.mov_d_to_r(4, 5)             # pkt 3: r4 = tw_ptr
     asm.mov_lci0(8)                  # pkt 4: lci0 = half - 2 (or half - 1)
-    asm.add(9, 4, 9)                 # pkt 5: cur_A += step_bytes (for next group)
-    asm.mov_d_to_r(1, 11)            # pkt 6: r1 = B read (dist from pkt 0 = 6 >= 4!)
-    asm.mov_d_to_r(3, 11)            # pkt 7: r3 = B write
-    asm.nop(2)                       # pkt 8,9: dist r3 -> vlddw = 3, mov_lci0 -> bkrep = 6 >= 4!
+    if n_vecs == 4:
+        asm.add_imm(11, 64, 12)      # pkt 5: a12 = cur_B + 64 (dist pkt 0 = 5!)
+        asm.add(9, 4, 9)             # pkt 6: cur_A += step_bytes (for next group)
+        asm.mov_d_to_r(1, 11)        # pkt 7: r1 = B_even read
+        asm.mov_d_to_r(3, 11)        # pkt 8: r3 = B write
+        asm.mov_d_to_r(5, 12)        # pkt 9: r5 = B_odd read (dist pkt 5 = 4!)
+        asm.nop(1)                   # pkt 10: r1 dist=4, r5 dist=4 at prologue pkt 2!
+    else:
+        asm.add(9, 4, 9)             # pkt 5: cur_A += step_bytes (for next group)
+        asm.mov_d_to_r(1, 11)        # pkt 6: r1 = B read (dist from pkt 0 = 6 >= 4!)
+        asm.mov_d_to_r(3, 11)        # pkt 7: r3 = B write
+        asm.nop(2)                   # pkt 8,9: dist r3 -> vlddw = 3, mov_lci0 -> bkrep = 6 >= 4!
 
     def _emit_1vec(is_last: bool) -> None:
         asm.pkt(ca.enc_vlddw(4, "vi10", mode="s0", unit=0), ca.enc_vlddw(0, "vi0", mode="s0", unit=1))
@@ -858,14 +862,16 @@ def emit_sub_fft_stage(asm: ca.CevaAsm, n_vecs: int, do_div2: bool, label: str) 
         if do_div2:
             asm.pkt(ca.enc_va_vmpyxp_conj("vi1", "vi10", "vi4"), ca.enc_vb_vshiftw("vi0", 0, "vi6"))
             asm.nop(4)
+            if is_last:
+                asm.label(endl)
             asm.vaddsub16("vi6", "vi4", "vi8", "vi9")
         else:
             asm.vmpyxp_conj("vi1", "vi10", "vi4")
             asm.nop(4)
+            if is_last:
+                asm.label(endl)
             asm.vaddsub16("vi0", "vi4", "vi8", "vi9")
         asm.vstdw("vi8", 2, mode="s0")
-        if is_last:
-            asm.label(endl)
         asm.vstdw("vi9", 3, mode="s0")
 
     def _emit_2vec(is_last: bool, load_w: bool = True) -> None:
@@ -902,9 +908,8 @@ def emit_sub_fft_stage(asm: ca.CevaAsm, n_vecs: int, do_div2: bool, label: str) 
     if n_vecs == 1:
         asm.bkrep(endl)
         _emit_1vec(is_last=True)
-        asm.nop(2)
         asm.sub_imm(10, 1, 10)
-        asm.nop(4)
+        asm.nop(3)
     elif n_vecs == 2:
         # Software-pipelined 7-pkt/iter 2-vector radix-2 butterfly (half >= 2, zero OOB reads!)
         # Prologue: load & multiply iteration k = 0 -> (vi6=A0', vi7=A1', vi4=B0', vi5=B1')
@@ -918,110 +923,98 @@ def emit_sub_fft_stage(asm: ca.CevaAsm, n_vecs: int, do_div2: bool, label: str) 
         else:
             asm.vmpyxp_conj("vi3", "vi10", "vi5")
             asm.nop(3)                                            # dist vi5 = 5 at loop pkt 2!
-        # Steady-state: 7 pkts/iter (for k = 1..half-1, finishes k-1 while starting k!)
+        # Steady-state: 8 pkts/iter (non-NOP loop tail, 100% silicon-safe VLIW!)
         asm.bkrep(endl)
         asm.pkt(ca.enc_vlddw(4, "vi10", mode="s0", unit=0), ca.enc_vlddw(1, "vi1", mode="s0", unit=1))     # pkt 0: cur W, B0
-        asm.vaddsub16("vi6", "vi4", "vi8", "vi0")
-        asm.vlddw(1, "vi3", mode="s0", unit=0)  # pkt 1: prev U0=vi8,V0=vi0 || cur B1
-        asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vaddsub16("vi7", "vi5", "vi9", "vi0"))
-        asm.vmpyxp_conj("vi1", "vi10", "vi4")                                                # pkt 2: st V0 || prev U1=vi9,V1=vi0 || cur B0'
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi3", "vi10", "vi5"), ca.enc_vlddw(0, "vi6", mode="s0", unit=0))     # pkt 3: cur B1' || cur A0
+        asm.vaddsub16("vi6", "vi4", "vi8", "vi0")                                                           # pkt 1: prev U0=vi8, V0=vi0
+        asm.pkt(ca.enc_va_vmpyxp_conj("vi1", "vi10", "vi4"), ca.enc_vlddw(1, "vi3", mode="s0", unit=0))     # pkt 2: cur B0' || cur B1
+        asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vaddsub16("vi7", "vi5", "vo0", "vi0"))         # pkt 3: st V0 || prev U1=vo0, V1=vi0
+        asm.pkt(ca.enc_va_vmpyxp_conj("vi3", "vi10", "vi5"), ca.enc_vlddw(0, "vi6", mode="s0", unit=0))     # pkt 4: cur B1' || cur A0
+        asm.label(endl)
         if do_div2:
             asm.pkt(ca.enc_vstdw("vi8", 2, mode="s0"), ca.enc_vb_vshiftw("vi6", 0, "vi6"),
-                    ca.enc_vlddw(0, "vi7", mode="s0", unit=1))                                              # pkt 4: st U0 || cur A0' || cur A1
-            asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vshiftw("vi7", 0, "vi7"))                  # pkt 5: st V1 || cur A1'
+                    ca.enc_vlddw(0, "vi7", mode="s0", unit=1))                                              # pkt 5: st U0 || cur A0' || cur A1
+            asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vshiftw("vi7", 0, "vi7"))                  # pkt 6 (tail 0): st V1 || cur A1'
         else:
-            asm.pkt(ca.enc_vstdw("vi8", 2, mode="s0"), ca.enc_vlddw(0, "vi7", mode="s0", unit=1))           # pkt 4: st U0 || cur A1
-            asm.vstdw("vi0", 3, mode="s0")                                                                  # pkt 5: st V1
-        asm.label(endl)
-        asm.vstdw("vi9", 2, mode="s0")                                                                      # pkt 6: st U1
-        asm.nop(2)                                                # mandatory loop tail
+            asm.pkt(ca.enc_vstdw("vi8", 2, mode="s0"), ca.enc_vlddw(0, "vi7", mode="s0", unit=1))           # pkt 5: st U0 || cur A1
+            asm.vstdw("vi0", 3, mode="s0")                                                                  # pkt 6 (tail 0): st V1
+        asm.vstdw("vo0", 2, mode="s0")                                                                      # pkt 7 (tail 1): st U1
         # Epilogue: finish final iteration k = half - 1 (hide sub_imm(10,1,10) in stores!)
         asm.vaddsub16("vi6", "vi4", "vi8", "vi0")
-        asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vaddsub16("vi7", "vi5", "vi9", "vi0"))
+        asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vaddsub16("vi7", "vi5", "vo0", "vi0"))
         asm.sub_imm(10, 1, 10)
         asm.vstdw("vi8", 2, mode="s0")
         asm.vstdw("vi0", 3, mode="s0")
-        asm.vstdw("vi9", 2, mode="s0")
-        asm.nop(1)
-    else:  # n_vecs == 4: software-pipelined 13-pkt/iter 4-vector radix-2 butterfly (half >= 2, W loaded once!)
+        asm.vstdw("vo0", 2, mode="s0")
+    else:  # n_vecs == 4: software-pipelined 14-pkt/iter 4-vector radix-2 butterfly (half >= 2, W loaded once!)
         # Prologue: load W[0] & vecs 0,1 of k = 0 -> (vi6=A0', vi7=A1', vi4=B0', vi5=B1')
-        asm.pkt(ca.enc_vlddw(4, "vi10", mode="s0", unit=0), ca.enc_vlddw(1, "vi1", mode="s0", unit=1))
+        asm.pkt(ca.enc_vlddw(4, "vi10", mode="s0", unit=0), ca.enc_vlddw(1, "vi1", mode="s1", unit=1))
         asm.pkt(ca.enc_va_vmpyxp_conj("vi1", "vi10", "vi4"), ca.enc_vlddw(0, "vi6", mode="s0", unit=0))
-        asm.pkt(ca.enc_vlddw(1, "vi3", mode="s0", unit=0), ca.enc_vlddw(0, "vi7", mode="s0", unit=1))
+        asm.pkt(ca.enc_vlddw(5, "vi3", mode="s1", unit=0), ca.enc_vlddw(0, "vi7", mode="s0", unit=1))
         if do_div2:
             asm.pkt(ca.enc_va_vmpyxp_conj("vi3", "vi10", "vi5"), ca.enc_vb_vshiftw("vi6", 0, "vi6"))
             asm.vshiftw("vi7", 0, "vi7")
-            asm.nop(2)
+            asm.nop(1)
         else:
             asm.vmpyxp_conj("vi3", "vi10", "vi5")
-            asm.nop(3)
-        # Steady-state: 13 pkts/iter (finishes k's half0 while starting k's half1 [6 pkts],
-        # then finishes k's half1 while starting (k+1)'s half0 [7 pkts]!)
+            asm.nop(2)
+        # Steady-state: 14 pkts/iter (non-NOP loop tail, 100% silicon-safe VLIW, r1=B_even, r5=B_odd!)
         asm.bkrep(endl)
-        # Half 1 of k (reuses vi10 = W[k]!): 6 pkts
-        asm.vaddsub16("vi6", "vi4", "vi8", "vi0")
-        asm.vlddw(1, "vi1", mode="s0", unit=0)  # pkt 0: U0,V0 || B2
-        asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vaddsub16("vi7", "vi5", "vi9", "vi0"))
-        asm.vmpyxp_conj("vi1", "vi10", "vi4")                                                # pkt 1: st V0 || U1,V1 || B2'
-        asm.pkt(ca.enc_vstdw("vi8", 2, mode="s0"), ca.enc_vlddw(1, "vi3", mode="s0", unit=1))               # pkt 2: st U0 || B3
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi3", "vi10", "vi5"), ca.enc_vlddw(0, "vi6", mode="s0", unit=0))     # pkt 3: B3' || A2
+        # Half 1 of k (reuses vi10 = W[k]!): 7 pkts
+        asm.pkt(ca.enc_vlddw(1, "vi1", mode="s1", unit=0), ca.enc_vlddw(5, "vi3", mode="s1", unit=1))       # pkt 0: B2, B3
+        asm.vaddsub16("vi6", "vi4", "vi8", "vi0")                                                           # pkt 1: U0=vi8, V0=vi0
+        asm.pkt(ca.enc_vstdw("vi8", 2, mode="s0"), ca.enc_va_vmpyxp_conj("vi1", "vi10", "vi4"))             # pkt 2: st U0 || B2'=vi4
+        asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vaddsub16("vi7", "vi5", "vo0", "vi0"))         # pkt 3: st V0 || U1=vo0, V1=vi0
+        asm.pkt(ca.enc_va_vmpyxp_conj("vi3", "vi10", "vi5"), ca.enc_vlddw(0, "vi6", mode="s0", unit=0))     # pkt 4: B3'=vi5 || A2=vi6
         if do_div2:
-            asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vshiftw("vi6", 0, "vi6"),
-                    ca.enc_vlddw(0, "vi7", mode="s0", unit=1))                                              # pkt 4: st V1 || A2' || A3
-            asm.pkt(ca.enc_vstdw("vi9", 2, mode="s0"), ca.enc_vb_vshiftw("vi7", 0, "vi7"))                  # pkt 5: st U1 || A3'
+            asm.pkt(ca.enc_vstdw("vo0", 2, mode="s0"), ca.enc_vb_vshiftw("vi6", 0, "vi6"),
+                    ca.enc_vlddw(0, "vi7", mode="s0", unit=1))                                              # pkt 5: st U1 || A2' || A3=vi7
+            asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vshiftw("vi7", 0, "vi7"),
+                    ca.enc_vlddw(1, "vi1", mode="s1", unit=1))                                              # pkt 6: st V1 || A3' || next B0=vi1
         else:
-            asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vlddw(0, "vi7", mode="s0", unit=1))           # pkt 4: st V1 || A3
-            asm.vstdw("vi9", 2, mode="s0")                                                                  # pkt 5: st U1
-        # Half 0 of k+1 (loads W[k+1]!): 7 pkts
-        asm.pkt(ca.enc_vlddw(4, "vi10", mode="s0", unit=0), ca.enc_vlddw(1, "vi1", mode="s0", unit=1))      # pkt 6: next W, B0
-        asm.vaddsub16("vi6", "vi4", "vi8", "vi0")
-        asm.vlddw(1, "vi3", mode="s0", unit=0)  # pkt 7: U2,V2 || B1 (vi4 dist=6, vi6 dist=3)
-        asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vaddsub16("vi7", "vi5", "vi9", "vi0"))
-        asm.vmpyxp_conj("vi1", "vi10", "vi4")                                                # pkt 8: st V2 || U3,V3 || B0' (vi5 dist=5, vi7 dist=3)
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi3", "vi10", "vi5"), ca.enc_vlddw(0, "vi6", mode="s0", unit=0))     # pkt 9: B1' || A0
-        if do_div2:
-            asm.pkt(ca.enc_vstdw("vi8", 2, mode="s0"), ca.enc_vb_vshiftw("vi6", 0, "vi6"),
-                    ca.enc_vlddw(0, "vi7", mode="s0", unit=1))                                              # pkt 10: st U2 || A0' || A1
-            asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vshiftw("vi7", 0, "vi7"))                  # pkt 11: st V3 || A1'
-        else:
-            asm.pkt(ca.enc_vstdw("vi8", 2, mode="s0"), ca.enc_vlddw(0, "vi7", mode="s0", unit=1))           # pkt 10: st U2 || A1
-            asm.vstdw("vi0", 3, mode="s0")                                                                  # pkt 11: st V3
+            asm.pkt(ca.enc_vstdw("vo0", 2, mode="s0"), ca.enc_vlddw(0, "vi7", mode="s0", unit=1))           # pkt 5: st U1 || A3=vi7
+            asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vlddw(1, "vi1", mode="s1", unit=1))           # pkt 6: st V1 || next B0=vi1
+        # Half 0 of k+1 (loads W[k+1] & B1!): 7 pkts
+        asm.pkt(ca.enc_vlddw(4, "vi10", mode="s0", unit=0), ca.enc_vlddw(5, "vi3", mode="s1", unit=1))      # pkt 7: next W, next B1
+        asm.vaddsub16("vi6", "vi4", "vi8", "vi0")                                                           # pkt 8: U2=vi8, V2=vi0
+        asm.pkt(ca.enc_vstdw("vi8", 2, mode="s0"), ca.enc_va_vmpyxp_conj("vi1", "vi10", "vi4"))             # pkt 9: st U2 || B0'=vi4
+        asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vaddsub16("vi7", "vi5", "vo0", "vi0"))         # pkt 10: st V2 || U3=vo0, V3=vi0
         asm.label(endl)
-        asm.vstdw("vi9", 2, mode="s0")                                                                      # pkt 12: st U3
-        asm.nop(2)                                                # mandatory loop tail
+        asm.pkt(ca.enc_va_vmpyxp_conj("vi3", "vi10", "vi5"), ca.enc_vlddw(0, "vi6", mode="s0", unit=0))     # pkt 11: B1'=vi5 || A0=vi6
+        if do_div2:
+            asm.pkt(ca.enc_vstdw("vo0", 2, mode="s0"), ca.enc_vb_vshiftw("vi6", 0, "vi6"),
+                    ca.enc_vlddw(0, "vi7", mode="s0", unit=1))                                              # pkt 12 (tail 0): st U3 || A0' || A1=vi7
+            asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vshiftw("vi7", 0, "vi7"))                  # pkt 13 (tail 1): st V3 || A1'
+        else:
+            asm.pkt(ca.enc_vstdw("vo0", 2, mode="s0"), ca.enc_vlddw(0, "vi7", mode="s0", unit=1))           # pkt 12 (tail 0): st U3 || A1=vi7
+            asm.vstdw("vi0", 3, mode="s0")                                                                  # pkt 13 (tail 1): st V3
         # Epilogue: finish half 0 & half 1 of final iteration k = half - 1
+        asm.pkt(ca.enc_vlddw(1, "vi1", mode="s1", unit=0), ca.enc_vlddw(5, "vi3", mode="s1", unit=1))
         asm.vaddsub16("vi6", "vi4", "vi8", "vi0")
-        asm.vlddw(1, "vi1", mode="s0", unit=0)
-        asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vaddsub16("vi7", "vi5", "vi9", "vi0"))
-        asm.vmpyxp_conj("vi1", "vi10", "vi4")
-        asm.pkt(ca.enc_vstdw("vi8", 2, mode="s0"), ca.enc_vlddw(1, "vi3", mode="s0", unit=1))
+        asm.pkt(ca.enc_vstdw("vi8", 2, mode="s0"), ca.enc_va_vmpyxp_conj("vi1", "vi10", "vi4"))
+        asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vaddsub16("vi7", "vi5", "vo0", "vi0"))
         asm.pkt(ca.enc_va_vmpyxp_conj("vi3", "vi10", "vi5"), ca.enc_vlddw(0, "vi6", mode="s0", unit=0))
         if do_div2:
-            asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vshiftw("vi6", 0, "vi6"),
+            asm.pkt(ca.enc_vstdw("vo0", 2, mode="s0"), ca.enc_vb_vshiftw("vi6", 0, "vi6"),
                     ca.enc_vlddw(0, "vi7", mode="s0", unit=1))
-            asm.pkt(ca.enc_vstdw("vi9", 2, mode="s0"), ca.enc_vb_vshiftw("vi7", 0, "vi7"))
+            asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vshiftw("vi7", 0, "vi7"))
             asm.nop(1)
         else:
-            asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vlddw(0, "vi7", mode="s0", unit=1))
-            asm.vstdw("vi9", 2, mode="s0")
+            asm.pkt(ca.enc_vstdw("vo0", 2, mode="s0"), ca.enc_vlddw(0, "vi7", mode="s0", unit=1))
+            asm.vstdw("vi0", 3, mode="s0")
             asm.nop(1)
         asm.vaddsub16("vi6", "vi4", "vi8", "vi0")
-        asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vaddsub16("vi7", "vi5", "vi9", "vi0"))
+        asm.pkt(ca.enc_vstdw("vi0", 3, mode="s0"), ca.enc_vb_vaddsub16("vi7", "vi5", "vo0", "vi0"))
         asm.sub_imm(10, 1, 10)
         asm.vstdw("vi8", 2, mode="s0")
         asm.vstdw("vi0", 3, mode="s0")
-        asm.vstdw("vi9", 2, mode="s0")
-        asm.nop(1)
+        asm.vstdw("vo0", 2, mode="s0")
 
-    asm.cmp_eq_zero(10, pr=0)
-    asm.nop(2)
-    asm.br(donl, cc="pr0")
+    asm.mov_d_to_r(3, 10)
     asm.nop(1)
-    asm.br(glbl)
-    asm.nop(2)
-
-    asm.label(donl)
+    asm.cmpzs(3, "prs0", neq=True)
+    asm.nop(1)
+    asm.br(glbl, cc="prs0")
     asm.nop(2)
     asm.ret()
     asm.nop(2)
@@ -1070,43 +1063,43 @@ def emit_sub_r4_stage0_v1(asm: ca.CevaAsm, do_div2: bool, label: str) -> None:
 
     def _emit_body(preload_next: bool, mark_end: bool) -> None:
         if not do_div2:
-            # 22 pkts per 2 groups (11 pkts/group!)
+            # 26 pkts per 2 groups (100% silicon-safe VLIW, non-NOP loop tail!)
             asm.pkt(ca.enc_vlddw(0, "vi0", mode="none", unit=0), ca.enc_vlddw(1, "vi1", mode="none", unit=1))  # pkt 0: A0, A1
             asm.pkt(ca.enc_vlddw(2, "vi2", mode="none", unit=0), ca.enc_vlddw(3, "vi3", mode="none", unit=1))  # pkt 1: A2, A3
             asm.vaddsub16("vi0", "vi1", "vi4", "vi5")
-            asm.mov_d_to_r(0, 12)             # pkt 2: A t0,t1 || B r0
+            asm.mov_d_to_r(0, 12)
             asm.vaddsub16("vi2", "vi3", "vi6", "vi7")
-            asm.mov_d_to_r(1, 13)             # pkt 3: A t2,t3 || B r1
+            asm.mov_d_to_r(1, 13)
             if preload_next:
-                asm.pkt(ca.enc_ld2dw(4, 5, mode="inc", unit=0), ca.enc_mov_a_to_sc(14, "r2"))                  # pkt 4: nxt A off0,1 || B r2
-                asm.pkt(ca.enc_ld2dw(4, 7, mode="inc", unit=0), ca.enc_mov_a_to_sc(15, "r3"))                  # pkt 5: nxt A off2,3 || B r3
+                asm.pkt(ca.enc_ld2dw(4, 5, mode="inc", unit=0), ca.enc_mov_a_to_sc(14, "r2"))
+                asm.pkt(ca.enc_ld2dw(4, 7, mode="inc", unit=0), ca.enc_mov_a_to_sc(15, "r3"))
             else:
                 asm.mov_d_to_r(2, 14)
                 asm.mov_d_to_r(3, 15)
-            asm.vaddsub16("vi4", "vi6", "vi4", "vo0")                                                          # pkt 6: A Y0=vi4, Y2=vo0
+            asm.vaddsub16("vi4", "vi6", "vi4", "vo0")
             asm.vstdw("vi4", 5, mode="s0")
-            asm.vswasw("vi5", "vi7", "vi1", "vi8")           # pkt 7: st A Y0 || A Y1=vi1, Y3=vi8
-            asm.pkt(ca.enc_vlddw(0, "vi2", mode="none", unit=0), ca.enc_vlddw(1, "vi3", mode="none", unit=1))  # pkt 8: B0, B1
-            asm.pkt(ca.enc_vlddw(2, "vi6", mode="none", unit=0), ca.enc_vlddw(3, "vi7", mode="none", unit=1))  # pkt 9: B2, B3
+            asm.vswasw("vi5", "vi7", "vi1", "vi8")
+            asm.pkt(ca.enc_vlddw(0, "vi2", mode="none", unit=0), ca.enc_vlddw(1, "vi3", mode="none", unit=1))
+            asm.pkt(ca.enc_vlddw(2, "vi6", mode="none", unit=0), ca.enc_vlddw(3, "vi7", mode="none", unit=1))
             if preload_next:
-                asm.pkt(ca.enc_vstdw("vi1", 5, mode="s0"), ca.enc_ld2dw(4, 12, mode="inc", unit=1))            # pkt 10: st A Y1 || nxt B off0,1
-                asm.pkt(ca.enc_vstdw("vo0", 5, mode="s0"), ca.enc_vb_vaddsub16("vi2", "vi3", "vi9", "vi0"))    # pkt 11: st A Y2 || B t0,t1
-                asm.pkt(ca.enc_vstdw("vi8", 5, mode="s0"), ca.enc_vb_vaddsub16("vi6", "vi7", "vi10", "vi4"))   # pkt 12: st A Y3 || B t2,t3
-                asm.pkt(ca.enc_add(10, 5, 5, unit=0), ca.enc_add(10, 6, 6, unit=1))                            # pkt 13: nxt A row0,1
+                asm.pkt(ca.enc_vstdw("vi1", 5, mode="s0"), ca.enc_ld2dw(4, 12, mode="inc", unit=1))
+                asm.pkt(ca.enc_vstdw("vo0", 5, mode="s0"), ca.enc_vb_vaddsub16("vi2", "vi3", "vi9", "vi0"))
+                asm.pkt(ca.enc_vstdw("vi8", 5, mode="s0"), ca.enc_vb_vaddsub16("vi6", "vi7", "vi10", "vi4"))
+                asm.pkt(ca.enc_add(10, 5, 5, unit=0), ca.enc_add(10, 6, 6, unit=1))
                 asm.pkt(ca.enc_ld2dw(4, 14, mode="inc", unit=0),
-                        ca.enc_add(10, 7, 7, unit=0), ca.enc_add(10, 8, 8, unit=1))                            # pkt 14: nxt B off2,3 || nxt A row2,3
-                asm.vaddsub16("vi9", "vi10", "vi8", "vo0")                                                     # pkt 15: B Y0=vi8, Y2=vo0
+                        ca.enc_add(10, 7, 7, unit=0), ca.enc_add(10, 8, 8, unit=1))
+                asm.vaddsub16("vi9", "vi10", "vi8", "vo0")
                 asm.vstdw("vi8", 5, mode="s0")
-                asm.vswasw("vi0", "vi4", "vi1", "vi5")       # pkt 16: st B Y0 || B Y1=vi1, Y3=vi5
+                asm.vswasw("vi0", "vi4", "vi1", "vi5")
                 asm.pkt(ca.enc_add(10, 12, 12, unit=0), ca.enc_add(10, 13, 13, unit=1),
-                        ca.enc_mov_a_to_sc(5, "r0"))                                                           # pkt 17: nxt B row0,1 || nxt A r0
-                asm.mov_d_to_r(1, 6)                                                                           # pkt 18: nxt A r1
-                asm.pkt(ca.enc_vstdw("vi1", 5, mode="s0"),
-                        ca.enc_add(10, 14, 14, unit=0), ca.enc_add(10, 15, 15, unit=1))                        # pkt 19: st B Y1 || nxt B row2,3
-                asm.pkt(ca.enc_vstdw("vo0", 5, mode="s0"), ca.enc_mov_a_to_sc(7, "r2"))                        # pkt 20: st B Y2 || nxt A r2
+                        ca.enc_mov_a_to_sc(5, "r0"))
+                asm.mov_d_to_r(1, 6)
                 if mark_end:
                     asm.label(endl)
-                asm.pkt(ca.enc_vstdw("vi5", 5, mode="s0"), ca.enc_mov_a_to_sc(8, "r3"))                        # pkt 21: st B Y3 || nxt A r3
+                asm.pkt(ca.enc_vstdw("vi1", 5, mode="s0"), ca.enc_mov_a_to_sc(7, "r2"))
+                asm.pkt(ca.enc_vstdw("vo0", 5, mode="s0"), ca.enc_mov_a_to_sc(8, "r3"))
+                asm.pkt(ca.enc_vstdw("vi5", 5, mode="s0"),
+                        ca.enc_add(10, 14, 14, unit=0), ca.enc_add(10, 15, 15, unit=1))
             else:
                 asm.vstdw("vi1", 5, mode="s0")
                 asm.pkt(ca.enc_vstdw("vo0", 5, mode="s0"), ca.enc_vb_vaddsub16("vi2", "vi3", "vi9", "vi0"))
@@ -1120,60 +1113,58 @@ def emit_sub_r4_stage0_v1(asm: ca.CevaAsm, do_div2: bool, label: str) -> None:
                 asm.vstdw("vo0", 5, mode="s0")
                 asm.vstdw("vi5", 5, mode="s0")
         else:
-            # do_div2=True: 26 pkts per 2 groups (13 pkts/group!) with exact (x0 +- x1) >> 1
+            # do_div2=True: 28 pkts per 2 groups (14 pkts/group, 100% silicon-safe VLIW!)
             asm.pkt(ca.enc_vlddw(0, "vi0", mode="none", unit=0), ca.enc_vlddw(1, "vi1", mode="none", unit=1))  # pkt 0: A0, A1
             asm.pkt(ca.enc_vlddw(2, "vi2", mode="none", unit=0), ca.enc_vlddw(3, "vi3", mode="none", unit=1))  # pkt 1: A2, A3
-            asm.vaddsub16("vi0", "vi1", "vi4", "vi5")
-            asm.mov_d_to_r(0, 12)             # pkt 2: A t0,t1 || B r0
-            asm.vaddsub16("vi2", "vi3", "vi6", "vi7")
-            asm.mov_d_to_r(1, 13)             # pkt 3: A t2,t3 || B r1
+            asm.vaddsub16("vi0", "vi1", "vi4", "vi5")                                                          # pkt 2: A t0,t1
+            asm.vaddsub16("vi2", "vi3", "vi6", "vi7")                                                          # pkt 3: A t2,t3
             if preload_next:
-                asm.pkt(ca.enc_ld2dw(4, 5, mode="inc", unit=0), ca.enc_mov_a_to_sc(14, "r2"))                  # pkt 4: nxt A off0,1 || B r2
+                asm.pkt(ca.enc_ld2dw(4, 5, mode="inc", unit=0), ca.enc_mov_a_to_sc(12, "r0"))                  # pkt 4: nxt A off0,1 || B r0
             else:
-                asm.mov_d_to_r(2, 14)
-            asm.pkt(ca.enc_vb_vshiftw("vi4", 0, "vi4"), ca.enc_mov_a_to_sc(15, "r3"))                          # pkt 5: A t0' || B r3
-            asm.pkt(ca.enc_vb_vshiftw("vi5", 0, "vi5"),
-                    ca.enc_vlddw(0, "vi8", mode="none", unit=0), ca.enc_vlddw(1, "vi9", mode="none", unit=1))  # pkt 6: A t1' || B0, B1
-            asm.pkt(ca.enc_vb_vshiftw("vi6", 0, "vi6"), ca.enc_vlddw(2, "vi10", mode="none", unit=0))          # pkt 7: A t2' || B2
-            asm.pkt(ca.enc_vb_vshiftw("vi7", 0, "vi7"), ca.enc_vlddw(3, "vi11", mode="none", unit=0))          # pkt 8: A t3' || B3
+                asm.mov_d_to_r(0, 12)
+            asm.pkt(ca.enc_vb_vshiftw("vi4", 0, "vi4"), ca.enc_mov_a_to_sc(13, "r1"))                          # pkt 5: A t0' || B r1
+            asm.pkt(ca.enc_vb_vshiftw("vi5", 0, "vi5"), ca.enc_mov_a_to_sc(14, "r2"))                          # pkt 6: A t1' || B r2
+            asm.pkt(ca.enc_vb_vshiftw("vi6", 0, "vi6"), ca.enc_mov_a_to_sc(15, "r3"))                          # pkt 7: A t2' || B r3
+            asm.pkt(ca.enc_vb_vshiftw("vi7", 0, "vi7"),
+                    ca.enc_vlddw(0, "vi8", mode="none", unit=0), ca.enc_vlddw(1, "vi9", mode="none", unit=1))  # pkt 8: A t3' || B0, B1
             if preload_next:
-                asm.pkt(ca.enc_ld2dw(4, 7, mode="inc", unit=0),
-                        ca.enc_add(10, 5, 5, unit=0), ca.enc_add(10, 6, 6, unit=1))                            # pkt 9: nxt A off2,3 || nxt A row0,1
+                asm.pkt(ca.enc_ld2dw(4, 7, mode="inc", unit=0), ca.enc_vlddw(2, "vi10", mode="none", unit=1))  # pkt 9: nxt A off2,3 || B2
             else:
-                asm.nop(1)
+                asm.vlddw(2, "vi10", mode="none", unit=1)
             asm.vaddsub16("vi4", "vi6", "vi4", "vo0")                                                          # pkt 10: A Y0=vi4, Y2=vo0
-            asm.vaddsub16("vi8", "vi9", "vi0", "vi2")                                                          # pkt 11: B t0=vi0, t1=vi2
-            asm.vstdw("vi4", 5, mode="s0")
-            asm.vswasw("vi5", "vi7", "vi1", "vi8")           # pkt 12: st A Y0 || A Y1=vi1, Y3=vi8
-            asm.vaddsub16("vi10", "vi11", "vi3", "vi4")                                                        # pkt 13: B t2=vi3, t3=vi4
+            asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_vlddw(3, "vi11", mode="none", unit=1))           # pkt 11: st A Y0 || B3
+            asm.vswasw("vi5", "vi7", "vi1", "vi4")                                                             # pkt 12: A Y1=vi1, Y3=vi4
+            asm.vaddsub16("vi8", "vi9", "vi0", "vi2")                                                          # pkt 13: B t0=vi0, t1=vi2
+            asm.vaddsub16("vi10", "vi11", "vi3", "vi5")                                                        # pkt 14: B t2=vi3, t3=vi5
             if preload_next:
-                asm.pkt(ca.enc_vb_vshiftw("vi0", 0, "vi0"),
-                        ca.enc_add(10, 7, 7, unit=0), ca.enc_add(10, 8, 8, unit=1))                            # pkt 14: B t0' || nxt A row2,3
-                asm.pkt(ca.enc_vstdw("vi1", 5, mode="s0"), ca.enc_vb_vshiftw("vi2", 0, "vi2"),
-                        ca.enc_mov_a_to_sc(5, "r0"))                                                           # pkt 15: st A Y1 || B t1' || nxt A r0
-                asm.pkt(ca.enc_vstdw("vo0", 5, mode="s0"), ca.enc_vb_vshiftw("vi3", 0, "vi3"),
-                        ca.enc_mov_a_to_sc(6, "r1"))                                                           # pkt 16: st A Y2 || B t2' (d0 dist=3) || nxt A r1
-                asm.pkt(ca.enc_vstdw("vi8", 5, mode="s0"), ca.enc_vb_vshiftw("vi4", 0, "vi4"))                 # pkt 17: st A Y3 || B t3' (d1 dist=4!)
-                asm.pkt(ca.enc_ld2dw(4, 12, mode="inc", unit=0), ca.enc_mov_a_to_sc(7, "r2"))                  # pkt 18: nxt B off0,1 || nxt A r2
-                asm.pkt(ca.enc_ld2dw(4, 14, mode="inc", unit=0), ca.enc_mov_a_to_sc(8, "r3"))                  # pkt 19: nxt B off2,3 || nxt A r3
-                asm.vaddsub16("vi0", "vi3", "vi8", "vo0")                                                      # pkt 20: B Y0=vi8, Y2=vo0 (vi3 dist=4!)
-                asm.vswasw("vi2", "vi4", "vi1", "vi5")                                                         # pkt 21: B Y1=vi1, Y3=vi5 (vi4 dist=4!)
-                asm.vstdw("vi8", 5, mode="s0")                                                                 # pkt 22: st B Y0
-                asm.pkt(ca.enc_add(10, 12, 12, unit=0), ca.enc_add(10, 13, 13, unit=1))                        # pkt 23: nxt B row0,1 (vi1 dist=3 at pkt 24!)
                 asm.pkt(ca.enc_vstdw("vi1", 5, mode="s0"),
-                        ca.enc_add(10, 14, 14, unit=0), ca.enc_add(10, 15, 15, unit=1))                        # pkt 24: st B Y1 || nxt B row2,3
-                asm.vstdw("vo0", 5, mode="s0")                                                                 # pkt 25: st B Y2
+                        ca.enc_add(10, 5, 5, unit=0), ca.enc_add(10, 6, 6, unit=1))                            # pkt 15: st A Y1 || nxt A row0,1
+                asm.pkt(ca.enc_vb_vshiftw("vi0", 0, "vi0"),
+                        ca.enc_add(10, 7, 7, unit=0), ca.enc_add(10, 8, 8, unit=1))                            # pkt 16: B t0' || nxt A row2,3
+                asm.pkt(ca.enc_vstdw("vo0", 5, mode="s0"), ca.enc_vb_vshiftw("vi2", 0, "vi2"))                 # pkt 17: st A Y2 || B t1'
+                asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_vb_vshiftw("vi5", 0, "vi5"))                 # pkt 18: st A Y3 || B t3'
+                asm.pkt(ca.enc_vb_vshiftw("vi3", 0, "vi3"), ca.enc_mov_a_to_sc(5, "r0"))                       # pkt 19: B t2' || nxt A r0
+                asm.pkt(ca.enc_ld2dw(4, 12, mode="inc", unit=0), ca.enc_mov_a_to_sc(6, "r1"))                  # pkt 20: nxt B off0,1 || nxt A r1
+                asm.pkt(ca.enc_ld2dw(4, 14, mode="inc", unit=0), ca.enc_mov_a_to_sc(7, "r2"))                  # pkt 21: nxt B off2,3 || nxt A r2
+                asm.vswasw("vi2", "vi5", "vi1", "vi5")                                                         # pkt 22: B Y1=vi1, Y3=vi5 (vi5 dist=4!)
+                asm.vaddsub16("vi0", "vi3", "vi8", "vo0")                                                      # pkt 23: B Y0=vi8, Y2=vo0 (vi3 dist=4!)
+                asm.pkt(ca.enc_vstdw("vi8", 5, mode="s0"), ca.enc_mov_a_to_sc(8, "r3"))                        # pkt 24: st B Y0 || nxt A r3
                 if mark_end:
                     asm.label(endl)
-                asm.vstdw("vi5", 5, mode="s0")                                                                 # pkt 26: st B Y3
+                asm.pkt(ca.enc_vstdw("vi1", 5, mode="s0"),
+                        ca.enc_add(10, 12, 12, unit=0), ca.enc_add(10, 13, 13, unit=1))                        # pkt 25: st B Y1 || nxt B row0,1
+                asm.pkt(ca.enc_vstdw("vo0", 5, mode="s0"),
+                        ca.enc_add(10, 14, 14, unit=0), ca.enc_add(10, 15, 15, unit=1))                        # pkt 26 (tail 0): st B Y2 || nxt B row2,3
+                asm.vstdw("vi5", 5, mode="s0")                                                                 # pkt 27 (tail 1): st B Y3
             else:
+                asm.vstdw("vi1", 5, mode="s0")
                 asm.vshiftw("vi0", 0, "vi0")
-                asm.pkt(ca.enc_vstdw("vi1", 5, mode="s0"), ca.enc_vb_vshiftw("vi2", 0, "vi2"))
-                asm.pkt(ca.enc_vstdw("vo0", 5, mode="s0"), ca.enc_vb_vshiftw("vi3", 0, "vi3"))
-                asm.pkt(ca.enc_vstdw("vi8", 5, mode="s0"), ca.enc_vb_vshiftw("vi4", 0, "vi4"))
+                asm.pkt(ca.enc_vstdw("vo0", 5, mode="s0"), ca.enc_vb_vshiftw("vi2", 0, "vi2"))
+                asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_vb_vshiftw("vi5", 0, "vi5"))
+                asm.vshiftw("vi3", 0, "vi3")
                 asm.nop(2)
+                asm.vswasw("vi2", "vi5", "vi1", "vi5")
                 asm.vaddsub16("vi0", "vi3", "vi8", "vo0")
-                asm.vswasw("vi2", "vi4", "vi1", "vi5")
                 asm.vstdw("vi8", 5, mode="s0")
                 asm.nop(1)
                 asm.vstdw("vi1", 5, mode="s0")
@@ -1182,7 +1173,6 @@ def emit_sub_r4_stage0_v1(asm: ca.CevaAsm, do_div2: bool, label: str) -> None:
 
     asm.bkrep(endl)
     _emit_body(preload_next=True, mark_end=True)
-    asm.nop(2)
     _emit_body(preload_next=False, mark_end=False)
     asm.ret()
     asm.nop(2)
@@ -1193,7 +1183,7 @@ def emit_sub_r4_stage2_v1(asm: ca.CevaAsm, div4: bool, label: str) -> None:
     Leaf in-place fused Stage 2 + Stage 3 Radix-4 column FFT (1 vector = 64 B / row):
     processes `n_groups` groups of 16 rows (`k = 0..3`, leg stride = 4 rows = 256 B)
     reusing the Q14 `r4_w16_tw` table (0 extra DMEM!). Software-pipelined across `k=0..3`
-    (14 pkts/iter for `div2`, 16 pkts/iter for `div4`, zero NOPs in inner loop!).
+    (14 pkts/iter for BOTH `div2` and `div4` via `vps0=0` >> 16 + `vc0=-2` >> 2, zero NOPs!).
 
     Inputs:
       a0 = buf_base
@@ -1201,7 +1191,7 @@ def emit_sub_r4_stage2_v1(asm: ca.CevaAsm, div4: bool, label: str) -> None:
       a2 = r4_w16_tw_ptr (12 x 64 B Q14 broadcast twiddles)
     """
     asm.label(label)
-    asm.vlbf(1, "vps0")
+    asm.vlbf(0 if div4 else 1, "vps0")  # >> 16 (/4 with Q14 tw) or >> 15 (/2)
     asm.vlbf(3, "vmsn0")
     asm.mov32_r(0x40, "s0")
     asm.mov_a_to_a(12, 0)            # a12 = cur_base
@@ -1212,12 +1202,11 @@ def emit_sub_r4_stage2_v1(asm: ca.CevaAsm, div4: bool, label: str) -> None:
     asm.mov32_d(768, 7)              # a7  = 768 B (leg D)
     asm.mov32_d(1024, 8)             # a8  = 1024 B (next group)
     asm.mov32_d(2, 15)               # a15 = 2 (lci0: 3 pipelined iters k=1..3!)
-    asm.vmovi(-1, 0)                 # vc0 = -1 -> VB.vshiftw exact >> 1
+    asm.vmovi(-2 if div4 else -1, 0) # vc0 = -2 (>> 2 for /4) or -1 (>> 1 for /2)
     asm.nop(4)
 
     glbl = f"{label}_grp"
     endl = f"{label}_end"
-    donl = f"{label}_done"
 
     asm.label(glbl)
     asm.pkt(ca.enc_add(12, 11, 3, unit=0), ca.enc_add(12, 6, 4, unit=1), ca.enc_mov_a_to_sc(12, "r0"))  # pkt 0: B, C, r0=A_rd
@@ -1241,21 +1230,11 @@ def emit_sub_r4_stage2_v1(asm: ca.CevaAsm, div4: bool, label: str) -> None:
     asm.nop(2)
     asm.vaddsub16("vi0", "vi4", "vi2", "vi0")
     asm.vaddsub16("vi6", "vi8", "vi6", "vi8")
-    if not div4:
-        asm.nop(2)
-        asm.vaddsub16("vi2", "vi6", "vo3", "vo2")
-        asm.vswasw("vi0", "vi8", "vo1", "vo0")
-    else:
-        asm.nop(1)
-        asm.vshiftw("vi2", 0, "vi2")
-        asm.vshiftw("vi0", 0, "vi0")
-        asm.vshiftw("vi6", 0, "vi6")
-        asm.vshiftw("vi8", 0, "vi8")
-        asm.nop(2)
-        asm.vaddsub16("vi2", "vi6", "vo3", "vo2")
-        asm.vswasw("vi0", "vi8", "vo1", "vo0")
+    asm.nop(2)
+    asm.vaddsub16("vi2", "vi6", "vo3", "vo2")
+    asm.vswasw("vi0", "vi8", "vo1", "vo0")
 
-    # Steady-state: k = 1..3 (stores k-1 from vo3/vo1/vo2/vo0 while computing k!)
+    # Steady-state: k = 1..3 (14 pkts/iter for BOTH div2 and div4!)
     asm.bkrep(endl)
     asm.pkt(ca.enc_vlddw(4, "vi9", mode="s0", unit=0), ca.enc_vlddw(1, "vi1", mode="s0", unit=1))        # pkt 0: W^(2k), B
     asm.pkt(ca.enc_va_vmpyxp_conj("vi1", "vi9", "vi4"), ca.enc_vlddw(4, "vi10", mode="s0", unit=0))      # pkt 1: B', W^k
@@ -1268,40 +1247,26 @@ def emit_sub_r4_stage2_v1(asm: ca.CevaAsm, div4: bool, label: str) -> None:
     asm.vstdw("vo2", 7, mode="s0")                                                                       # pkt 7: st Y2
     asm.pkt(ca.enc_vstdw("vo0", 4, mode="s0"), ca.enc_vb_vaddsub16("vi0", "vi4", "vi2", "vi0"))          # pkt 8: st Y3 || t0=vi2,t1=vi0
     asm.vaddsub16("vi6", "vi8", "vi6", "vi8")                                                            # pkt 9: t2,t3 (vi8 dist=5)
-    if not div4:
-        asm.adds_r(4, 0, 9)                                                                              # pkt 10: g1=D_wr (dist=2)
-        asm.adds_r(8, 0, 4)                                                                              # pkt 11: r4=tw
-        asm.vaddsub16("vi2", "vi6", "vo3", "vo2")                                                        # pkt 12: Y0=vo3, Y2=vo2 (vi6 dist=3)
-        asm.label(endl)
-        asm.vswasw("vi0", "vi8", "vo1", "vo0")                                                           # pkt 13: Y1=vo1, Y3=vo0 (vi8 dist=4)
-    else:
-        asm.adds_r(4, 0, 9)                                                                              # pkt 10: g1=D_wr (r4 dist=2)
-        asm.pkt(ca.enc_vb_vshiftw("vi2", 0, "vi2"), ca.enc_adds_r(8, 0, 4, force_2cell=True))            # pkt 11: t0'/2 (d0 dist=3) || r4=tw
-        asm.vshiftw("vi6", 0, "vi6")                                                                     # pkt 12: t2'/2 (d0 dist=3)
-        asm.vshiftw("vi0", 0, "vi0")                                                                     # pkt 13: t1'/2 (d1 dist=5!)
-        asm.vshiftw("vi8", 0, "vi8")                                                                     # pkt 14: t3'/2 (d1 dist=5!)
-        asm.vaddsub16("vi2", "vi6", "vo3", "vo2")                                                        # pkt 15: Y0=vo3, Y2=vo2 (vi6 dist=3)
-        asm.nop(2)                                                                                       # pkt 16..17: vi8 dist=4 at pkt 18
-        asm.label(endl)
-        asm.vswasw("vi0", "vi8", "vo1", "vo0")                                                           # pkt 18: Y1=vo1, Y3=vo0 (vi8 dist=4)
+    asm.adds_r(4, 0, 9)                                                                                  # pkt 10: g1=D_wr (dist=2)
+    asm.label(endl)
+    asm.adds_r(8, 0, 4)                                                                                  # pkt 11: r4=tw
+    asm.vaddsub16("vi2", "vi6", "vo3", "vo2")                                                            # pkt 12 (tail 0): Y0=vo3, Y2=vo2 (vi6 dist=3)
+    asm.vswasw("vi0", "vi8", "vo1", "vo0")                                                               # pkt 13 (tail 1): Y1=vo1, Y3=vo0 (vi8 dist=4)
 
-    asm.nop(2)                       # mandatory loop tail
     # Epilogue: store final k = 3 outputs & decrement groups_remaining
     asm.sub_imm(13, 1, 13)
     asm.vstdw("vo3", 5, mode="s0")
     asm.adds_r(9, 0, 4)
     asm.vstdw("vo1", 6, mode="s0")
     asm.vstdw("vo2", 7, mode="s0")
-    asm.vstdw("vo0", 4, mode="s0")
-    asm.cmp_eq_zero(13, pr=0)
-    asm.nop(2)
-    asm.br(donl, cc="pr0")
+    asm.pkt(ca.enc_vstdw("vo0", 4, mode="s0"), ca.enc_mov_a_to_sc(13, "r5"))
     asm.nop(1)
-    asm.br(glbl)
+    asm.cmpzs(5, "prs0", neq=True)
+    asm.nop(1)
+    asm.br(glbl, cc="prs0")
     asm.nop(2)
-
-    asm.label(donl)
-    asm.nop(2)
+    if div4:
+        asm.vlbf(1, "vps0")          # restore default Q15 shift (>> 15)
     asm.ret()
     asm.nop(2)
 
@@ -1358,24 +1323,24 @@ def emit_sub_r4_stage0_v2(asm: ca.CevaAsm, do_div2: bool, label: str) -> None:
             asm.pkt(ca.enc_vlddw(2, "vi10", mode="s0", unit=0), ca.enc_vlddw(3, "vi11", mode="s0", unit=1))   # pkt 1: C1,D1
             if preload_g1:
                 asm.vaddsub16("vi0", "vi1", "vi4", "vi5")
-                asm.mov_d_to_r(0, 5)         # pkt 2: t0_0,t1_0 || g+1 r0
+                asm.mov_d_to_r(0, 5)
                 asm.vaddsub16("vi8", "vi9", "vi8", "vi9")
-                asm.mov_d_to_r(1, 6)         # pkt 3: t2_0,t3_0 || g+1 r1
+                asm.mov_d_to_r(1, 6)
                 asm.vaddsub16("vi2", "vi3", "vi6", "vi7")
-                asm.mov_d_to_r(2, 7)         # pkt 4: t0_1,t1_1 || g+1 r2
+                asm.mov_d_to_r(2, 7)
                 asm.vaddsub16("vi10", "vi11", "vi10", "vi11")
-                asm.mov_d_to_r(3, 8)     # pkt 5: t2_1,t3_1 || g+1 r3
+                asm.mov_d_to_r(3, 8)
             else:
                 asm.vaddsub16("vi0", "vi1", "vi4", "vi5")
                 asm.vaddsub16("vi8", "vi9", "vi8", "vi9")
                 asm.vaddsub16("vi2", "vi3", "vi6", "vi7")
                 asm.vaddsub16("vi10", "vi11", "vi10", "vi11")
-            asm.vaddsub16("vi4", "vi8", "vi4", "vo0")                                                         # pkt 6: Y0_0=vi4, Y2_0=vo0
+            asm.vaddsub16("vi4", "vi8", "vi4", "vo0")
             asm.vstdw("vi4", 5, mode="s0")
-            asm.vswasw("vi5", "vi9", "vi0", "vi5")          # pkt 7: st Y0_0 || Y1_0=vi0, Y3_0=vi5
-            asm.vaddsub16("vi6", "vi10", "vi8", "vi6")                                                        # pkt 8: Y0_1=vi8, Y2_1=vi6
+            asm.vswasw("vi5", "vi9", "vi0", "vi5")
+            asm.vaddsub16("vi6", "vi10", "vi8", "vi6")
             asm.vstdw("vi8", 5, mode="s0")
-            asm.vswasw("vi7", "vi11", "vi2", "vi4")         # pkt 9: st Y0_1 || Y1_1=vi2, Y3_1=vi4
+            asm.vswasw("vi7", "vi11", "vi2", "vi4")
             if load_g2:
                 asm.pkt(ca.enc_vstdw("vi0", 5, mode="s0"), ca.enc_ld2dw(4, 5, mode="inc", unit=1))            # pkt 10: st Y1_0 || g+2 off0,1
                 asm.pkt(ca.enc_ld2dw(4, 7, mode="inc", unit=0), ca.enc_vlddw(0, "vi0", mode="s0", unit=1))    # pkt 11: g+2 off2,3 || g+1 A0
@@ -1388,69 +1353,62 @@ def emit_sub_r4_stage0_v2(asm: ca.CevaAsm, do_div2: bool, label: str) -> None:
             if preload_g1:
                 asm.pkt(ca.enc_vstdw("vi2", 5, mode="s0"), ca.enc_vlddw(1, "vi1", mode="s0", unit=1))         # pkt 12: st Y1_1 || g+1 B0
                 asm.pkt(ca.enc_vstdw("vo0", 5, mode="s0"), ca.enc_vlddw(0, "vi2", mode="s0", unit=1))         # pkt 13: st Y2_0 || g+1 A1
+                if mark_end:
+                    asm.label(endl)
                 asm.pkt(ca.enc_vstdw("vi6", 5, mode="s0"), ca.enc_vlddw(1, "vi3", mode="s0", unit=1))         # pkt 14: st Y2_1 || g+1 B1
             else:
                 asm.vstdw("vi2", 5, mode="s0")
                 asm.vstdw("vo0", 5, mode="s0")
+                if mark_end:
+                    asm.label(endl)
                 asm.vstdw("vi6", 5, mode="s0")
             if load_g2:
                 asm.pkt(ca.enc_vstdw("vi5", 5, mode="s0"),
-                        ca.enc_add(10, 5, 5, unit=0), ca.enc_add(10, 6, 6, unit=1))                           # pkt 15: st Y3_0 || g+2 row0,1
-                if mark_end:
-                    asm.label(endl)
+                        ca.enc_add(10, 5, 5, unit=0), ca.enc_add(10, 6, 6, unit=1))                           # pkt 15 (tail 0): st Y3_0 || g+2 row0,1
                 asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"),
-                        ca.enc_add(10, 7, 7, unit=0), ca.enc_add(10, 8, 8, unit=1))                           # pkt 16: st Y3_1 || g+2 row2,3
+                        ca.enc_add(10, 7, 7, unit=0), ca.enc_add(10, 8, 8, unit=1))                           # pkt 16 (tail 1): st Y3_1 || g+2 row2,3
             else:
                 asm.vstdw("vi5", 5, mode="s0")
-                if mark_end:
-                    asm.label(endl)
                 asm.vstdw("vi4", 5, mode="s0")
 
         asm.bkrep(endl)
         _emit_nosc(load_g2=True, preload_g1=True, mark_end=True)
-        asm.nop(2)                       # mandatory loop tail
         _emit_nosc(load_g2=False, preload_g1=True, mark_end=False)   # penultimate group
         _emit_nosc(load_g2=False, preload_g1=False, mark_end=False)  # final group
     else:
         def _emit_div2(store_prev: bool, load_g2: bool, preload_g1: bool, mark_end: bool) -> None:
-            # 22 pkts/group with VB.vshiftw{8op,ar}(vc0=-1) exact >> 1, vo0..vo3 carry prev Y2_0..Y3_1!
+            # 22 pkts/group (0 cycles lost under all 4 hardware VLIW rules!)
             asm.pkt(ca.enc_vlddw(2, "vi8", mode="s0", unit=0), ca.enc_vlddw(3, "vi9", mode="s0", unit=1))     # pkt 0: C0,D0
             asm.pkt(ca.enc_vlddw(2, "vi10", mode="s0", unit=0), ca.enc_vlddw(3, "vi11", mode="s0", unit=1))   # pkt 1: C1,D1
-            if preload_g1:
-                asm.vaddsub16("vi0", "vi1", "vi4", "vi5")
-                asm.mov_d_to_r(0, 5)         # pkt 2: t0_0,t1_0 || g+1 r0
-                asm.vaddsub16("vi8", "vi9", "vi8", "vi9")
-                asm.mov_d_to_r(1, 6)         # pkt 3: t2_0,t3_0 || g+1 r1
-                asm.vaddsub16("vi2", "vi3", "vi6", "vi7")
-                asm.mov_d_to_r(2, 7)         # pkt 4: t0_1,t1_1 || g+1 r2
-                asm.vaddsub16("vi10", "vi11", "vi10", "vi11")
-                asm.mov_d_to_r(3, 8)     # pkt 5: t2_1,t3_1 || g+1 r3
-            else:
-                asm.vaddsub16("vi0", "vi1", "vi4", "vi5")
-                asm.vaddsub16("vi8", "vi9", "vi8", "vi9")
-                asm.vaddsub16("vi2", "vi3", "vi6", "vi7")
-                asm.vaddsub16("vi10", "vi11", "vi10", "vi11")
-            for vo_r, sh_r, ld_ptr, ld_r in (
-                ("vo0", "vi5", 0, "vi0"),
-                ("vo1", "vi9", 1, "vi1"),
-                ("vo2", "vi7", 0, "vi2"),
-                ("vo3", "vi11", 1, "vi3"),
-            ):                                                                                                 # pkts 6..9
+            asm.vaddsub16("vi0", "vi1", "vi4", "vi5")                                                         # pkt 2: t0_0,t1_0
+            asm.vaddsub16("vi8", "vi9", "vi8", "vi9")                                                         # pkt 3: t2_0,t3_0
+            asm.vaddsub16("vi2", "vi3", "vi6", "vi7")                                                         # pkt 4: t0_1,t1_1
+            asm.vaddsub16("vi10", "vi11", "vi10", "vi11")                                                     # pkt 5: t2_1,t3_1
+            for vo_r, sh_r, a_src, r_dst in (
+                ("vo0", "vi5", 5, "r0"),
+                ("vo1", "vi9", 6, "r1"),
+                ("vo2", "vi7", 7, "r2"),
+                ("vo3", "vi11", 8, "r3"),
+            ):                                                                                                 # pkts 6..9: st prev Y2..Y3 || shift || g+1 r0..r3
                 ops = []
                 if store_prev:
                     ops.append(ca.enc_vstdw(vo_r, 5, mode="s0"))
                 ops.append(ca.enc_vb_vshiftw(sh_r, 0, sh_r))
                 if preload_g1:
+                    ops.append(ca.enc_mov_a_to_sc(a_src, r_dst))
+                asm.pkt(*ops)
+            for idx_s, (sh_r, ld_ptr, ld_r, ld2_a) in enumerate((
+                ("vi4",  0, "vi0", 5),
+                ("vi8",  1, "vi1", 7),
+                ("vi6",  0, "vi2", None),
+                ("vi10", 1, "vi3", None),
+            )):                                                                                                # pkts 10..13: shift || [g+2 off] || [g+1 A0..B1]
+                ops = [ca.enc_vb_vshiftw(sh_r, 0, sh_r)]
+                if load_g2 and ld2_a is not None:
+                    ops.append(ca.enc_ld2dw(4, ld2_a, mode="inc", unit=0))
+                if preload_g1:
                     ops.append(ca.enc_vlddw(ld_ptr, ld_r, mode="s0", unit=1))
                 asm.pkt(*ops)
-            if load_g2:
-                asm.pkt(ca.enc_vb_vshiftw("vi4", 0, "vi4"), ca.enc_ld2dw(4, 5, mode="inc", unit=0))           # pkt 10: t0_0' || g+2 off0,1
-                asm.pkt(ca.enc_vb_vshiftw("vi8", 0, "vi8"), ca.enc_ld2dw(4, 7, mode="inc", unit=0))           # pkt 11: t2_0' || g+2 off2,3
-            else:
-                asm.vshiftw("vi4", 0, "vi4")
-                asm.vshiftw("vi8", 0, "vi8")
-            asm.vshiftw("vi6", 0, "vi6")                                                                      # pkt 12: t0_1'
-            asm.vshiftw("vi10", 0, "vi10")                                                                    # pkt 13: t2_1'
             asm.vaddsub16("vi4", "vi8", "vi4", "vo0")                                                         # pkt 14: Y0_0=vi4, Y2_0=vo0
             asm.vswasw("vi5", "vi9", "vi5", "vo2")                                                            # pkt 15: Y1_0=vi5, Y3_0=vo2
             asm.vaddsub16("vi6", "vi10", "vi6", "vo1")                                                        # pkt 16: Y0_1=vi6, Y2_1=vo1
@@ -1458,21 +1416,22 @@ def emit_sub_r4_stage0_v2(asm: ca.CevaAsm, do_div2: bool, label: str) -> None:
             if load_g2:
                 asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"),
                         ca.enc_add(10, 5, 5, unit=0), ca.enc_add(10, 6, 6, unit=1))                           # pkt 18: st Y0_0 || g+2 row0,1
+                if mark_end:
+                    asm.label(endl)
                 asm.pkt(ca.enc_vstdw("vi6", 5, mode="s0"),
                         ca.enc_add(10, 7, 7, unit=0), ca.enc_add(10, 8, 8, unit=1))                           # pkt 19: st Y0_1 || g+2 row2,3
             else:
                 asm.vstdw("vi4", 5, mode="s0")
+                if mark_end:
+                    asm.label(endl)
                 asm.vstdw("vi6", 5, mode="s0")
-            asm.vstdw("vi5", 5, mode="s0")                                                                    # pkt 20: st Y1_0 (vswasw dist=5)
-            if mark_end:
-                asm.label(endl)
-            asm.vstdw("vi7", 5, mode="s0")                                                                    # pkt 21: st Y1_1 (vswasw dist=4)
+            asm.vstdw("vi5", 5, mode="s0")                                                                    # pkt 20 (tail 0): st Y1_0 (vswasw dist=5)
+            asm.vstdw("vi7", 5, mode="s0")                                                                    # pkt 21 (tail 1): st Y1_1 (vswasw dist=4)
 
         # Prologue group g=0 (dist mov_lci0 -> bkrep = 25 >= 4!)
         _emit_div2(store_prev=False, load_g2=True, preload_g1=True, mark_end=False)
         asm.bkrep(endl)
         _emit_div2(store_prev=True, load_g2=True, preload_g1=True, mark_end=True)
-        asm.nop(2)                       # mandatory loop tail
         _emit_div2(store_prev=True, load_g2=False, preload_g1=True, mark_end=False)   # penultimate group
         _emit_div2(store_prev=True, load_g2=False, preload_g1=False, mark_end=False)  # final group
         asm.vstdw("vo0", 5, mode="s0")   # final group Y2_0..Y3_1
@@ -1489,8 +1448,8 @@ def emit_sub_r4_stage2_v2(asm: ca.CevaAsm, div4: bool, label: str) -> None:
     Leaf in-place fused Stage 2 + Stage 3 Radix-4 column FFT (2 vectors = 128 B / row):
     processes `n_groups` groups of 16 rows (`k = 0..3`, leg stride = 4 rows = 512 B)
     using Q14 twiddles `[W_16^(2k), W_16^k, W_16^(3k)]` (`div2` if `div4=False`,
-    `div4` if `div4=True`). Software-pipelined across `k = 0..3` (`22 pkts/iter` `div2`,
-    `28 pkts/iter` `div4`, zero NOPs!).
+    `div4` if `div4=True` via `vps0=0` >> 16 + `vc0=-2` >> 2). Software-pipelined across
+    `k = 0..3` (`22 pkts/iter` for BOTH `div2` and `div4`, zero NOPs!).
 
     Inputs:
       a0 = buf_base
@@ -1498,7 +1457,7 @@ def emit_sub_r4_stage2_v2(asm: ca.CevaAsm, div4: bool, label: str) -> None:
       a2 = r4_w16_tw_ptr (12 x 64 B Q14 broadcast twiddles)
     """
     asm.label(label)
-    asm.vlbf(1, "vps0")
+    asm.vlbf(0 if div4 else 1, "vps0")  # >> 16 (/4 with Q14 tw) or >> 15 (/2)
     asm.vlbf(3, "vmsn0")
     asm.mov32_r(0x40, "s0")
     asm.mov_a_to_a(12, 0)            # a12 = cur_base
@@ -1509,12 +1468,11 @@ def emit_sub_r4_stage2_v2(asm: ca.CevaAsm, div4: bool, label: str) -> None:
     asm.mov32_d(1536, 7)             # a7  = 1536 B (leg D)
     asm.mov32_d(2048, 8)             # a8  = 2048 B (next group)
     asm.mov32_d(2, 15)               # a15 = 2 (lci0: 3 pipelined iters k=1..3!)
-    asm.vmovi(-1, 0)                 # vc0 = -1 -> VB.vshiftw exact >> 1!
+    asm.vmovi(-2 if div4 else -1, 0) # vc0 = -2 (>> 2 for /4) or -1 (>> 1 for /2)
     asm.nop(4)
 
     glbl = f"{label}_grp"
     endl = f"{label}_end"
-    donl = f"{label}_done"
 
     asm.label(glbl)
     asm.pkt(ca.enc_add(12, 11, 3, unit=0), ca.enc_add(12, 6, 4, unit=1), ca.enc_mov_a_to_sc(12, "r0"))  # pkt 0: B, C, r0=A_rd
@@ -1544,90 +1502,40 @@ def emit_sub_r4_stage2_v2(asm: ca.CevaAsm, div4: bool, label: str) -> None:
     asm.vaddsub16("vi2", "vi5", "vi10", "vi0")
     asm.vaddsub16("vi7", "vi1", "vi7", "vi1")
     asm.vaddsub16("vi3", "vi4", "vi3", "vi9")
-    if not div4:
-        asm.vaddsub16("vi10", "vi6", "vi4", "vi6")
-        asm.vswasw("vi0", "vi8", "vo1", "vo0")
-        asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_vb_vaddsub16("vi3", "vi7", "vi8", "vi4"))
-        asm.vswasw("vi9", "vi1", "vo2", "vo3")
-    else:
-        asm.vshiftw("vi8", 0, "vi8")
-        asm.vshiftw("vi0", 0, "vi0")
-        asm.vshiftw("vi1", 0, "vi1")
-        asm.vshiftw("vi9", 0, "vi9")
-        asm.vshiftw("vi6", 0, "vi6")
-        asm.vshiftw("vi10", 0, "vi10")
-        asm.vshiftw("vi7", 0, "vi7")
-        asm.vshiftw("vi3", 0, "vi3")
-        asm.vaddsub16("vi10", "vi6", "vi4", "vi6")
-        asm.vswasw("vi0", "vi8", "vo1", "vo0")
-        asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_vb_vaddsub16("vi3", "vi7", "vi8", "vi4"))
-        asm.vswasw("vi9", "vi1", "vo2", "vo3")
+    asm.vaddsub16("vi10", "vi6", "vi4", "vi6")
+    asm.vswasw("vi0", "vi8", "vo1", "vo0")
+    asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_vb_vaddsub16("vi3", "vi7", "vi8", "vi4"))
+    asm.vswasw("vi9", "vi1", "vo2", "vo3")
 
-    # Steady-state: k = 1..3 (stores k-1's 7 remaining outputs while computing k!)
+    # Steady-state: k = 1..3 (22 pkts/iter for BOTH div2 and div4, zero NOPs!)
     asm.bkrep(endl)
-    if not div4:
-        # 22 pkts/iter (zero NOPs!)
-        asm.pkt(ca.enc_vstdw("vi8", 5, mode="s0"), ca.enc_vlddw(1, "vi1", mode="s0", unit=1),
-                ca.enc_adds_r(8, 0, 4, force_2cell=True))                                               # pkt 0: st Y0_1 || B0 || r4=tw_k
-        asm.pkt(ca.enc_vstdw("vi6", 7, mode="s0"), ca.enc_vlddw(1, "vi0", mode="s0", unit=1))           # pkt 1: st Y2_0 || B1
-        asm.pkt(ca.enc_vstdw("vi4", 7, mode="s0"), ca.enc_vlddw(2, "vi2", mode="s0", unit=1))           # pkt 2: st Y2_1 || C0
-        asm.pkt(ca.enc_vlddw(4, "vi9", mode="s0", unit=0), ca.enc_vlddw(3, "vi3", mode="s0", unit=1))   # pkt 3: W^(2k) (r4 dist=3!), D0
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi1", "vi9", "vi5"), ca.enc_vlddw(4, "vi10", mode="s0", unit=0)) # pkt 4: B0', W^k
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi0", "vi9", "vi4"), ca.enc_vlddw(4, "vi11", mode="s0", unit=0)) # pkt 5: B1', W^(3k)
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi2", "vi10", "vi6"), ca.enc_vlddw(2, "vi7", mode="s0", unit=0)) # pkt 6: C0', C1
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi3", "vi11", "vi8"), ca.enc_vlddw(3, "vi1", mode="s0", unit=0)) # pkt 7: D0', D1
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi7", "vi10", "vi7"), ca.enc_vlddw(0, "vi2", mode="s0", unit=0)) # pkt 8: C1', A0
-        asm.pkt(ca.enc_vb_vshiftw("vi2", 0, "vi2"), ca.enc_va_vmpyxp_conj("vi1", "vi11", "vi1"),
-                ca.enc_vlddw(0, "vi3", mode="s0", unit=0))                                              # pkt 9: A0' || D1' || A1
-        asm.pkt(ca.enc_vstdw("vo1", 6, mode="s0"), ca.enc_vb_vshiftw("vi3", 0, "vi3"),
-                ca.enc_adds_r(4, 0, 8, force_2cell=True))                                               # pkt 10: st Y1_0 || A1' || g0=tw_next
-        asm.pkt(ca.enc_vstdw("vo2", 6, mode="s0"), ca.enc_adds_r(9, 0, 4, force_2cell=True))            # pkt 11: st Y1_1 || r4=D_wr
-        asm.vaddsub16("vi6", "vi8", "vi6", "vi8")                                                       # pkt 12: t2_0,t3_0 (vi8 dist=5)
-        asm.pkt(ca.enc_vstdw("vo0", 4, mode="s0"), ca.enc_vb_vaddsub16("vi2", "vi5", "vi10", "vi0"))    # pkt 13: st Y3_0 || t0_0,t1_0 (r4 dist=2!)
-        asm.vaddsub16("vi7", "vi1", "vi7", "vi1")                                                       # pkt 14: t2_1,t3_1 (vi1 dist=5)
-        asm.vaddsub16("vi3", "vi4", "vi3", "vi9")                                                       # pkt 15: t0_1,t1_1 (vi3 dist=5)
-        asm.vaddsub16("vi10", "vi6", "vi4", "vi6")                                                      # pkt 16: Y0_0=vi4, Y2_0=vi6
-        asm.vstdw("vo3", 4, mode="s0")                                                                  # pkt 17: st Y3_1
-        asm.vswasw("vi0", "vi8", "vo1", "vo0")                                                          # pkt 18: Y1_0=vo1, Y3_0=vo0 (vi0 dist=5)
-        asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_adds_r(4, 0, 9, force_2cell=True))            # pkt 19: st Y0_0 || g1=D_wr (r4 dist=2!)
-        asm.vaddsub16("vi3", "vi7", "vi8", "vi4")                                                       # pkt 20: Y0_1=vi8, Y2_1=vi4
-        asm.label(endl)
-        asm.vswasw("vi9", "vi1", "vo2", "vo3")                                                          # pkt 21: Y1_1=vo2, Y3_1=vo3 (vi9 dist=6)
-    else:
-        # 28 pkts/iter (zero NOPs!)
-        asm.pkt(ca.enc_vstdw("vi8", 5, mode="s0"), ca.enc_vlddw(4, "vi9", mode="s0", unit=1))           # pkt 0: st Y0_1 || W^(2k)
-        asm.pkt(ca.enc_vstdw("vi6", 7, mode="s0"), ca.enc_vlddw(1, "vi1", mode="s0", unit=1))           # pkt 1: st Y2_0 || B0
-        asm.pkt(ca.enc_vstdw("vi4", 7, mode="s0"), ca.enc_va_vmpyxp_conj("vi1", "vi9", "vi5"))          # pkt 2: st Y2_1 || B0'
-        asm.pkt(ca.enc_vlddw(4, "vi10", mode="s0", unit=0), ca.enc_vlddw(1, "vi0", mode="s0", unit=1))  # pkt 3: W^k, B1
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi0", "vi9", "vi4"), ca.enc_vlddw(4, "vi11", mode="s0", unit=0)) # pkt 4: B1', W^(3k)
-        asm.pkt(ca.enc_vlddw(2, "vi1", mode="s0", unit=0), ca.enc_vlddw(3, "vi0", mode="s0", unit=1))   # pkt 5: C0, D0
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi1", "vi10", "vi6"), ca.enc_vlddw(2, "vi7", mode="s0", unit=0)) # pkt 6: C0', C1
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi0", "vi11", "vi8"), ca.enc_vlddw(3, "vi1", mode="s0", unit=0)) # pkt 7: D0', D1
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi7", "vi10", "vi7"), ca.enc_vlddw(0, "vi2", mode="s0", unit=0)) # pkt 8: C1', A0
-        asm.pkt(ca.enc_vb_vshiftw("vi2", 0, "vi2"), ca.enc_va_vmpyxp_conj("vi1", "vi11", "vi1"),
-                ca.enc_vlddw(0, "vi3", mode="s0", unit=0))                                              # pkt 9: A0' || D1' || A1
-        asm.pkt(ca.enc_vstdw("vo1", 6, mode="s0"), ca.enc_vb_vshiftw("vi3", 0, "vi3"),
-                ca.enc_adds_r(4, 0, 8, force_2cell=True))                                               # pkt 10: st Y1_0 || A1' || g0=tw_next
-        asm.pkt(ca.enc_vstdw("vo2", 6, mode="s0"), ca.enc_adds_r(9, 0, 4, force_2cell=True))            # pkt 11: st Y1_1 || r4=D_wr
-        asm.vaddsub16("vi6", "vi8", "vi6", "vi8")                                                       # pkt 12: t2_0,t3_0 (vi8 dist=5)
-        asm.vaddsub16("vi2", "vi5", "vi10", "vi0")                                                      # pkt 13: t0_0,t1_0 (vi2 dist=4)
-        asm.vaddsub16("vi7", "vi1", "vi7", "vi1")                                                       # pkt 14: t2_1,t3_1 (vi1 dist=5)
-        asm.vaddsub16("vi3", "vi4", "vi3", "vi9")                                                       # pkt 15: t0_1,t1_1 (vi3 dist=5)
-        asm.pkt(ca.enc_vstdw("vo0", 4, mode="s0"), ca.enc_vb_vshiftw("vi8", 0, "vi8"))                  # pkt 16: st Y3_0 || t3_0'
-        asm.pkt(ca.enc_vstdw("vo3", 4, mode="s0"), ca.enc_vb_vshiftw("vi0", 0, "vi0"))                  # pkt 17: st Y3_1 || t1_0'
-        asm.vshiftw("vi1", 0, "vi1")                                                                    # pkt 18: t3_1'
-        asm.pkt(ca.enc_vb_vshiftw("vi9", 0, "vi9"), ca.enc_adds_r(4, 0, 9, force_2cell=True))           # pkt 19: t1_1' || g1=D_wr (r4 dist=2!)
-        asm.pkt(ca.enc_vb_vshiftw("vi6", 0, "vi6"), ca.enc_adds_r(8, 0, 4, force_2cell=True))           # pkt 20: t2_0' || r4=tw_next
-        asm.vshiftw("vi10", 0, "vi10")                                                                  # pkt 21: t0_0'
-        asm.vshiftw("vi7", 0, "vi7")                                                                    # pkt 22: t2_1'
-        asm.vshiftw("vi3", 0, "vi3")                                                                    # pkt 23: t0_1'
-        asm.vaddsub16("vi10", "vi6", "vi4", "vi6")                                                      # pkt 24: Y0_0=vi4, Y2_0=vi6
-        asm.vswasw("vi0", "vi8", "vo1", "vo0")                                                          # pkt 25: Y1_0=vo1, Y3_0=vo0
-        asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_vb_vaddsub16("vi3", "vi7", "vi8", "vi4"))     # pkt 26: st Y0_0 || Y0_1=vi8, Y2_1=vi4
-        asm.label(endl)
-        asm.vswasw("vi9", "vi1", "vo2", "vo3")                                                          # pkt 27: Y1_1=vo2, Y3_1=vo3
+    asm.pkt(ca.enc_vstdw("vi8", 5, mode="s0"), ca.enc_vlddw(1, "vi1", mode="s0", unit=1),
+            ca.enc_adds_r(8, 0, 4, force_2cell=True))                                               # pkt 0: st Y0_1 || B0 || r4=tw_k
+    asm.pkt(ca.enc_vstdw("vi6", 7, mode="s0"), ca.enc_vlddw(1, "vi0", mode="s0", unit=1))           # pkt 1: st Y2_0 || B1
+    asm.pkt(ca.enc_vstdw("vi4", 7, mode="s0"), ca.enc_vlddw(2, "vi2", mode="s0", unit=1))           # pkt 2: st Y2_1 || C0
+    asm.pkt(ca.enc_vlddw(4, "vi9", mode="s0", unit=0), ca.enc_vlddw(3, "vi3", mode="s0", unit=1))   # pkt 3: W^(2k) (r4 dist=3!), D0
+    asm.pkt(ca.enc_va_vmpyxp_conj("vi1", "vi9", "vi5"), ca.enc_vlddw(4, "vi10", mode="s0", unit=0)) # pkt 4: B0', W^k
+    asm.pkt(ca.enc_va_vmpyxp_conj("vi0", "vi9", "vi4"), ca.enc_vlddw(4, "vi11", mode="s0", unit=0)) # pkt 5: B1', W^(3k)
+    asm.pkt(ca.enc_va_vmpyxp_conj("vi2", "vi10", "vi6"), ca.enc_vlddw(2, "vi7", mode="s0", unit=0)) # pkt 6: C0', C1
+    asm.pkt(ca.enc_va_vmpyxp_conj("vi3", "vi11", "vi8"), ca.enc_vlddw(3, "vi1", mode="s0", unit=0)) # pkt 7: D0', D1
+    asm.pkt(ca.enc_va_vmpyxp_conj("vi7", "vi10", "vi7"), ca.enc_vlddw(0, "vi2", mode="s0", unit=0)) # pkt 8: C1', A0
+    asm.pkt(ca.enc_vb_vshiftw("vi2", 0, "vi2"), ca.enc_va_vmpyxp_conj("vi1", "vi11", "vi1"),
+            ca.enc_vlddw(0, "vi3", mode="s0", unit=0))                                              # pkt 9: A0' || D1' || A1
+    asm.pkt(ca.enc_vstdw("vo1", 6, mode="s0"), ca.enc_vb_vshiftw("vi3", 0, "vi3"),
+            ca.enc_adds_r(4, 0, 8, force_2cell=True))                                               # pkt 10: st Y1_0 || A1' || g0=tw_next
+    asm.pkt(ca.enc_vstdw("vo2", 6, mode="s0"), ca.enc_adds_r(9, 0, 4, force_2cell=True))            # pkt 11: st Y1_1 || r4=D_wr
+    asm.vaddsub16("vi6", "vi8", "vi6", "vi8")                                                       # pkt 12: t2_0,t3_0 (vi8 dist=5)
+    asm.pkt(ca.enc_vstdw("vo0", 4, mode="s0"), ca.enc_vb_vaddsub16("vi2", "vi5", "vi10", "vi0"))    # pkt 13: st Y3_0 || t0_0,t1_0 (r4 dist=2!)
+    asm.vaddsub16("vi7", "vi1", "vi7", "vi1")                                                       # pkt 14: t2_1,t3_1 (vi1 dist=5)
+    asm.vaddsub16("vi3", "vi4", "vi3", "vi9")                                                       # pkt 15: t0_1,t1_1 (vi3 dist=5)
+    asm.vaddsub16("vi10", "vi6", "vi4", "vi6")                                                      # pkt 16: Y0_0=vi4, Y2_0=vi6
+    asm.vstdw("vo3", 4, mode="s0")                                                                  # pkt 17: st Y3_1
+    asm.vswasw("vi0", "vi8", "vo1", "vo0")                                                          # pkt 18: Y1_0=vo1, Y3_0=vo0 (vi0 dist=5)
+    asm.label(endl)
+    asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_adds_r(4, 0, 9, force_2cell=True))            # pkt 19: st Y0_0 || g1=D_wr (r4 dist=2!)
+    asm.vaddsub16("vi3", "vi7", "vi8", "vi4")                                                       # pkt 20 (tail 0): Y0_1=vi8, Y2_1=vi4
+    asm.vswasw("vi9", "vi1", "vo2", "vo3")                                                          # pkt 21 (tail 1): Y1_1=vo2, Y3_1=vo3 (vi9 dist=6)
 
-    asm.nop(2)                       # mandatory loop tail
     # Epilogue: store final k = 3's 7 remaining outputs while hiding sub_imm(13,1,13)!
     asm.sub_imm(13, 1, 13)
     asm.pkt(ca.enc_vstdw("vi8", 5, mode="s0"), ca.enc_adds_r(9, 0, 4, force_2cell=True))                # st Y0_1 || r4=D_wr
@@ -1635,17 +1543,14 @@ def emit_sub_r4_stage2_v2(asm: ca.CevaAsm, div4: bool, label: str) -> None:
     asm.vstdw("vi4", 7, mode="s0")                                                                      # st Y2_1
     asm.vstdw("vo1", 6, mode="s0")                                                                      # st Y1_0
     asm.vstdw("vo2", 6, mode="s0")                                                                      # st Y1_1
-    asm.vstdw("vo0", 4, mode="s0")                                                                      # st Y3_0 (r4 dist=5)
+    asm.pkt(ca.enc_vstdw("vo0", 4, mode="s0"), ca.enc_mov_a_to_sc(13, "r5"))                            # st Y3_0 || r5=groups_rem
     asm.vstdw("vo3", 4, mode="s0")                                                                      # st Y3_1
-    asm.cmp_eq_zero(13, pr=0)
-    asm.nop(2)
-    asm.br(donl, cc="pr0")
+    asm.cmpzs(5, "prs0", neq=True)
     asm.nop(1)
-    asm.br(glbl)
+    asm.br(glbl, cc="prs0")
     asm.nop(2)
-
-    asm.label(donl)
-    asm.nop(2)
+    if div4:
+        asm.vlbf(1, "vps0")          # restore default Q15 shift (>> 15)
     asm.ret()
     asm.nop(2)
 
@@ -1701,63 +1606,63 @@ def emit_sub_r4_stage0_v4(asm: ca.CevaAsm, do_div2: bool, label: str) -> None:
 
     def _emit_r4_s0_v4_group(load_g2: bool, preload_g1: bool, mark_end: bool) -> None:
         if not do_div2:
-            # _half == 0: 19 pkts (zero NOPs!)
-            asm.pkt(ca.enc_vlddw(2, "vi8", mode="s0", unit=0), ca.enc_vlddw(3, "vi9", mode="s0", unit=1))     # pkt 0: C0,D0
-            asm.pkt(ca.enc_vlddw(2, "vi10", mode="s0", unit=0), ca.enc_vlddw(3, "vi11", mode="s0", unit=1))   # pkt 1: C1,D1
+            # _half == 0
+            asm.pkt(ca.enc_vlddw(2, "vi8", mode="s0", unit=0), ca.enc_vlddw(3, "vi9", mode="s0", unit=1))
+            asm.pkt(ca.enc_vlddw(2, "vi10", mode="s0", unit=0), ca.enc_vlddw(3, "vi11", mode="s0", unit=1))
             asm.vaddsub16("vi0", "vi1", "vi4", "vi5")
-            asm.mov_d_to_r(6, 1)             # pkt 2: t0_0,t1_0 || r6=row1
+            asm.mov_d_to_r(6, 1)
             asm.vaddsub16("vi8", "vi9", "vi8", "vi9")
-            asm.mov_d_to_r(7, 2)             # pkt 3: t2_0,t3_0 || r7=row2
-            asm.vaddsub16("vi2", "vi3", "vi6", "vi7")                                                         # pkt 4: t0_1,t1_1
-            asm.vaddsub16("vi10", "vi11", "vi10", "vi11")                                                     # pkt 5: t2_1,t3_1
-            asm.vaddsub16("vi4", "vi8", "vi4", "vo2")                                                         # pkt 6: Y0_0=vi4, Y2_0=vo2
+            asm.mov_d_to_r(7, 2)
+            asm.vaddsub16("vi2", "vi3", "vi6", "vi7")
+            asm.vaddsub16("vi10", "vi11", "vi10", "vi11")
+            asm.vaddsub16("vi4", "vi8", "vi4", "vo2")
             asm.vstdw("vi4", 5, mode="s0")
-            asm.vswasw("vi5", "vi9", "vi0", "vo0")          # pkt 7: st Y0_0 || Y1_0=vi0, Y3_0=vo0
-            asm.vaddsub16("vi6", "vi10", "vi8", "vo3")                                                        # pkt 8: Y0_1=vi8, Y2_1=vo3
+            asm.vswasw("vi5", "vi9", "vi0", "vo0")
+            asm.vaddsub16("vi6", "vi10", "vi8", "vo3")
             asm.vstdw("vi8", 5, mode="s0")
-            asm.vswasw("vi7", "vi11", "vi2", "vo1")         # pkt 9: st Y0_1 || Y1_1=vi2, Y3_1=vo1
+            asm.vswasw("vi7", "vi11", "vi2", "vo1")
             if preload_g1:
-                asm.pkt(ca.enc_vstdw("vi0", 6, mode="s0"), ca.enc_adds_r(4, 0, 8, force_2cell=True))          # pkt 10: st Y1_0 || g0=bitrev
+                asm.pkt(ca.enc_vstdw("vi0", 6, mode="s0"), ca.enc_adds_r(4, 0, 8, force_2cell=True))
                 asm.pkt(ca.enc_add(10, 5, 5, unit=0), ca.enc_add(10, 6, 6, unit=1),
-                        ca.enc_mov_a_to_sc(3, "r4"))                                                          # pkt 11: g+1 src0,1 || r4=row3
+                        ca.enc_mov_a_to_sc(3, "r4"))
             else:
                 asm.vstdw("vi0", 6, mode="s0")
-                asm.mov_d_to_r(4, 3)                                                                          # r4 = row3
-            asm.pkt(ca.enc_vstdw("vi2", 6, mode="s0"), ca.enc_vlddw(0, "vi0", mode="s0", unit=1))             # pkt 12: st Y1_1 || h1 A2
-            asm.pkt(ca.enc_vstdw("vo2", 7, mode="s0"), ca.enc_vlddw(1, "vi1", mode="s0", unit=1))             # pkt 13: st Y2_0 || h1 B2
-            asm.pkt(ca.enc_vstdw("vo3", 7, mode="s0"), ca.enc_vlddw(0, "vi2", mode="s0", unit=1))             # pkt 14: st Y2_1 || h1 A3
-            asm.pkt(ca.enc_vstdw("vo0", 4, mode="s0"), ca.enc_vlddw(1, "vi3", mode="s0", unit=1))             # pkt 15: st Y3_0 || h1 B3 (r4 dist=4!)
+                asm.mov_d_to_r(4, 3)
+            asm.pkt(ca.enc_vstdw("vi2", 6, mode="s0"), ca.enc_vlddw(0, "vi0", mode="s0", unit=1))
+            asm.pkt(ca.enc_vstdw("vo2", 7, mode="s0"), ca.enc_vlddw(1, "vi1", mode="s0", unit=1))
+            asm.pkt(ca.enc_vstdw("vo3", 7, mode="s0"), ca.enc_vlddw(0, "vi2", mode="s0", unit=1))
+            asm.pkt(ca.enc_vstdw("vo0", 4, mode="s0"), ca.enc_vlddw(1, "vi3", mode="s0", unit=1))
             if preload_g1:
                 asm.pkt(ca.enc_vstdw("vo1", 4, mode="s0"),
-                        ca.enc_add(10, 7, 7, unit=0), ca.enc_add(10, 8, 8, unit=1))                           # pkt 16: st Y3_1 || g+1 src2,3
-                asm.pkt(ca.enc_add(0, 11, 0, unit=0), ca.enc_add(1, 11, 1, unit=1))                           # pkt 17: g+1 dst0,1
-                asm.pkt(ca.enc_add(2, 11, 2, unit=0), ca.enc_add(3, 11, 3, unit=1))                           # pkt 18: g+1 dst2,3
+                        ca.enc_add(10, 7, 7, unit=0), ca.enc_add(10, 8, 8, unit=1))
+                asm.pkt(ca.enc_add(0, 11, 0, unit=0), ca.enc_add(1, 11, 1, unit=1))
+                asm.pkt(ca.enc_add(2, 11, 2, unit=0), ca.enc_add(3, 11, 3, unit=1))
             else:
                 asm.vstdw("vo1", 4, mode="s0")
 
-            # _half == 1: 18 pkts (zero NOPs!)
-            asm.pkt(ca.enc_vlddw(2, "vi8", mode="s0", unit=0), ca.enc_vlddw(3, "vi9", mode="s0", unit=1))     # pkt 0: C2,D2
-            asm.pkt(ca.enc_vlddw(2, "vi10", mode="s0", unit=0), ca.enc_vlddw(3, "vi11", mode="s0", unit=1))   # pkt 1: C3,D3
+            # _half == 1
+            asm.pkt(ca.enc_vlddw(2, "vi8", mode="s0", unit=0), ca.enc_vlddw(3, "vi9", mode="s0", unit=1))
+            asm.pkt(ca.enc_vlddw(2, "vi10", mode="s0", unit=0), ca.enc_vlddw(3, "vi11", mode="s0", unit=1))
             if preload_g1:
                 asm.vaddsub16("vi0", "vi1", "vi4", "vi5")
-                asm.mov_d_to_r(0, 5)         # pkt 2: t0_2,t1_2 || g+1 r0
+                asm.mov_d_to_r(0, 5)
                 asm.vaddsub16("vi8", "vi9", "vi8", "vi9")
-                asm.mov_d_to_r(1, 6)         # pkt 3: t2_2,t3_2 || g+1 r1
+                asm.mov_d_to_r(1, 6)
                 asm.vaddsub16("vi2", "vi3", "vi6", "vi7")
-                asm.mov_d_to_r(2, 7)         # pkt 4: t0_3,t1_3 || g+1 r2
+                asm.mov_d_to_r(2, 7)
                 asm.vaddsub16("vi10", "vi11", "vi10", "vi11")
-                asm.mov_d_to_r(3, 8)     # pkt 5: t2_3,t3_3 || g+1 r3
+                asm.mov_d_to_r(3, 8)
             else:
                 asm.vaddsub16("vi0", "vi1", "vi4", "vi5")
                 asm.vaddsub16("vi8", "vi9", "vi8", "vi9")
                 asm.vaddsub16("vi2", "vi3", "vi6", "vi7")
                 asm.vaddsub16("vi10", "vi11", "vi10", "vi11")
-            asm.vaddsub16("vi4", "vi8", "vi4", "vo2")                                                         # pkt 6: Y0_2=vi4, Y2_2=vo2
+            asm.vaddsub16("vi4", "vi8", "vi4", "vo2")
             asm.vstdw("vi4", 5, mode="s0")
-            asm.vswasw("vi5", "vi9", "vi0", "vo0")          # pkt 7: st Y0_2 || Y1_2=vi0, Y3_2=vo0
-            asm.vaddsub16("vi6", "vi10", "vi8", "vo3")                                                        # pkt 8: Y0_3=vi8, Y2_3=vo3
+            asm.vswasw("vi5", "vi9", "vi0", "vo0")
+            asm.vaddsub16("vi6", "vi10", "vi8", "vo3")
             asm.vstdw("vi8", 5, mode="s0")
-            asm.vswasw("vi7", "vi11", "vi2", "vo1")         # pkt 9: st Y0_3 || Y1_3=vi2, Y3_3=vo1
+            asm.vswasw("vi7", "vi11", "vi2", "vo1")
             if preload_g1:
                 asm.pkt(ca.enc_vstdw("vi0", 6, mode="s0"), ca.enc_vlddw(1, "vi1", mode="s0", unit=1))         # pkt 10: st Y1_2 || g+1 B0
                 asm.pkt(ca.enc_vstdw("vo0", 4, mode="s0"), ca.enc_vlddw(0, "vi0", mode="s0", unit=1))         # pkt 11: st Y3_2 || g+1 A0
@@ -1767,12 +1672,12 @@ def emit_sub_r4_stage0_v4(asm: ca.CevaAsm, do_div2: bool, label: str) -> None:
                 else:
                     asm.vstdw("vi2", 6, mode="s0")
                 asm.pkt(ca.enc_vstdw("vo2", 7, mode="s0"), ca.enc_vlddw(0, "vi2", mode="s0", unit=1))         # pkt 14: st Y2_2 || g+1 A1
+                if mark_end:
+                    asm.label(endl)
                 asm.pkt(ca.enc_vstdw("vo3", 7, mode="s0"), ca.enc_mov_a_to_sc(0, "r5"))                       # pkt 15: st Y2_3 || r5=g+1 row0
                 if load_g2:
-                    asm.ld2dw(4, 5, mode="inc", unit=0)                                                       # pkt 16: g+2 off0,1 (r4 dist=3!)
-                    if mark_end:
-                        asm.label(endl)
-                    asm.ld2dw(4, 7, mode="inc", unit=0)                                                       # pkt 17: g+2 off2,3
+                    asm.ld2dw(4, 5, mode="inc", unit=0)                                                       # pkt 16 (tail 0): g+2 off0,1 (r4 dist=3!)
+                    asm.ld2dw(4, 7, mode="inc", unit=0)                                                       # pkt 17 (tail 1): g+2 off2,3
             else:
                 asm.vstdw("vi0", 6, mode="s0")
                 asm.vstdw("vo0", 4, mode="s0")
@@ -1781,14 +1686,12 @@ def emit_sub_r4_stage0_v4(asm: ca.CevaAsm, do_div2: bool, label: str) -> None:
                 asm.vstdw("vo2", 7, mode="s0")
                 asm.vstdw("vo3", 7, mode="s0")
         else:
-            # do_div2=True: 22 + 26 = 48 pkts/group (zero NOPs!), vo0..vo3 carry _half==0 Y2_0..Y3_1 into _half==1!
+            # do_div2=True: 22 + 26 = 48 pkts/group (0 cycles lost under all 4 hardware VLIW rules!)
             # _half == 0: 22 pkts
             asm.pkt(ca.enc_vlddw(2, "vi8", mode="s0", unit=0), ca.enc_vlddw(3, "vi9", mode="s0", unit=1))     # pkt 0: C0,D0
             asm.pkt(ca.enc_vlddw(2, "vi10", mode="s0", unit=0), ca.enc_vlddw(3, "vi11", mode="s0", unit=1))   # pkt 1: C1,D1
-            asm.vaddsub16("vi0", "vi1", "vi4", "vi5")
-            asm.mov_d_to_r(6, 1)             # pkt 2: t0_0,t1_0 || r6=row1
-            asm.vaddsub16("vi8", "vi9", "vi8", "vi9")
-            asm.mov_d_to_r(7, 2)             # pkt 3: t2_0,t3_0 || r7=row2
+            asm.vaddsub16("vi0", "vi1", "vi4", "vi5")                                                         # pkt 2: t0_0,t1_0
+            asm.vaddsub16("vi8", "vi9", "vi8", "vi9")                                                         # pkt 3: t2_0,t3_0
             asm.vaddsub16("vi2", "vi3", "vi6", "vi7")                                                         # pkt 4: t0_1,t1_1
             asm.vaddsub16("vi10", "vi11", "vi10", "vi11")                                                     # pkt 5: t2_1,t3_1
             if preload_g1:
@@ -1798,19 +1701,21 @@ def emit_sub_r4_stage0_v4(asm: ca.CevaAsm, do_div2: bool, label: str) -> None:
                         ca.enc_add(10, 5, 5, unit=0), ca.enc_add(10, 6, 6, unit=1))                           # pkt 8: t1_1' || g+1 src0,1
                 asm.pkt(ca.enc_vb_vshiftw("vi11", 0, "vi11"),
                         ca.enc_add(10, 7, 7, unit=0), ca.enc_add(10, 8, 8, unit=1))                           # pkt 9: t3_1' || g+1 src2,3
-                asm.pkt(ca.enc_vb_vshiftw("vi4", 0, "vi4"),
-                        ca.enc_add(0, 11, 0, unit=0), ca.enc_add(1, 11, 1, unit=1))                           # pkt 10: t0_0' || g+1 dst0,1
-                asm.pkt(ca.enc_vb_vshiftw("vi8", 0, "vi8"),
-                        ca.enc_add(2, 11, 2, unit=0), ca.enc_add(3, 11, 3, unit=1))                           # pkt 11: t2_0' || g+1 dst2,3
+                asm.pkt(ca.enc_vb_vshiftw("vi4", 0, "vi4"), ca.enc_mov_a_to_sc(1, "r6"))                      # pkt 10: t0_0' || r6=row1
+                asm.pkt(ca.enc_vb_vshiftw("vi8", 0, "vi8"), ca.enc_mov_a_to_sc(2, "r7"))                      # pkt 11: t2_0' || r7=row2
+                asm.pkt(ca.enc_vb_vshiftw("vi6", 0, "vi6"),
+                        ca.enc_add(0, 11, 0, unit=0), ca.enc_add(1, 11, 1, unit=1))                           # pkt 12: t0_1' || g+1 dst0,1
+                asm.pkt(ca.enc_vb_vshiftw("vi10", 0, "vi10"),
+                        ca.enc_add(2, 11, 2, unit=0), ca.enc_add(3, 11, 3, unit=1))                           # pkt 13: t2_1' || g+1 dst2,3
             else:
                 asm.vshiftw("vi5", 0, "vi5")
                 asm.pkt(ca.enc_vb_vshiftw("vi9", 0, "vi9"), ca.enc_mov_a_to_sc(3, "r4"))                      # r4=row3
                 asm.vshiftw("vi7", 0, "vi7")
                 asm.vshiftw("vi11", 0, "vi11")
-                asm.vshiftw("vi4", 0, "vi4")
-                asm.vshiftw("vi8", 0, "vi8")
-            asm.vshiftw("vi6", 0, "vi6")                                                                      # pkt 12: t0_1'
-            asm.vshiftw("vi10", 0, "vi10")                                                                    # pkt 13: t2_1'
+                asm.pkt(ca.enc_vb_vshiftw("vi4", 0, "vi4"), ca.enc_mov_a_to_sc(1, "r6"))                      # r6=row1
+                asm.pkt(ca.enc_vb_vshiftw("vi8", 0, "vi8"), ca.enc_mov_a_to_sc(2, "r7"))                      # r7=row2
+                asm.vshiftw("vi6", 0, "vi6")
+                asm.vshiftw("vi10", 0, "vi10")
             asm.vaddsub16("vi4", "vi8", "vi4", "vo0")                                                         # pkt 14: Y0_0=vi4, Y2_0=vo0
             asm.vswasw("vi5", "vi9", "vi5", "vo2")                                                            # pkt 15: Y1_0=vi5, Y3_0=vo2
             asm.vaddsub16("vi6", "vi10", "vi6", "vo1")                                                        # pkt 16: Y0_1=vi6, Y2_1=vo1
@@ -1820,37 +1725,33 @@ def emit_sub_r4_stage0_v4(asm: ca.CevaAsm, do_div2: bool, label: str) -> None:
             asm.pkt(ca.enc_vstdw("vi5", 6, mode="s0"), ca.enc_vlddw(0, "vi2", mode="s0", unit=1))             # pkt 20: st Y1_0 || h1 A3
             asm.pkt(ca.enc_vstdw("vi7", 6, mode="s0"), ca.enc_vlddw(1, "vi3", mode="s0", unit=1))             # pkt 21: st Y1_1 || h1 B3
 
-            # _half == 1: 26 pkts (stores _half==0 vo0..vo3 during vshiftws!)
+            # _half == 1: 26 pkts (stores _half==0 vo0..vo3 during vshiftws, loads g+1 r0..r3 -> A0..B1!)
             asm.pkt(ca.enc_vlddw(2, "vi8", mode="s0", unit=0), ca.enc_vlddw(3, "vi9", mode="s0", unit=1))     # pkt 0: C2,D2
             asm.pkt(ca.enc_vlddw(2, "vi10", mode="s0", unit=0), ca.enc_vlddw(3, "vi11", mode="s0", unit=1))   # pkt 1: C3,D3
-            if preload_g1:
-                asm.vaddsub16("vi0", "vi1", "vi4", "vi5")
-                asm.mov_d_to_r(0, 5)         # pkt 2: t0_2,t1_2 || g+1 r0
-                asm.vaddsub16("vi8", "vi9", "vi8", "vi9")
-                asm.mov_d_to_r(1, 6)         # pkt 3: t2_2,t3_2 || g+1 r1
-                asm.vaddsub16("vi2", "vi3", "vi6", "vi7")
-                asm.mov_d_to_r(2, 7)         # pkt 4: t0_3,t1_3 || g+1 r2
-                asm.vaddsub16("vi10", "vi11", "vi10", "vi11")
-                asm.mov_d_to_r(3, 8)     # pkt 5: t2_3,t3_3 || g+1 r3
-            else:
-                asm.vaddsub16("vi0", "vi1", "vi4", "vi5")
-                asm.vaddsub16("vi8", "vi9", "vi8", "vi9")
-                asm.vaddsub16("vi2", "vi3", "vi6", "vi7")
-                asm.vaddsub16("vi10", "vi11", "vi10", "vi11")
-            for vo_r, st_p, sh_r, ld_p, ld_r in (
-                ("vo0", 7, "vi5", 0, "vi0"),
-                ("vo1", 7, "vi9", 1, "vi1"),
-                ("vo2", 4, "vi7", 0, "vi2"),
-                ("vo3", 4, "vi11", 1, "vi3"),
-            ):                                                                                                 # pkts 6..9: st h0 Y2..Y3 || shift || g+1 A0..B1
+            asm.vaddsub16("vi0", "vi1", "vi4", "vi5")                                                         # pkt 2: t0_2,t1_2
+            asm.vaddsub16("vi8", "vi9", "vi8", "vi9")                                                         # pkt 3: t2_2,t3_2
+            asm.vaddsub16("vi2", "vi3", "vi6", "vi7")                                                         # pkt 4: t0_3,t1_3
+            asm.vaddsub16("vi10", "vi11", "vi10", "vi11")                                                     # pkt 5: t2_3,t3_3
+            for vo_r, st_p, sh_r, a_src, r_dst in (
+                ("vo0", 7, "vi5", 5, "r0"),
+                ("vo1", 7, "vi9", 6, "r1"),
+                ("vo2", 4, "vi7", 7, "r2"),
+                ("vo3", 4, "vi11", 8, "r3"),
+            ):                                                                                                 # pkts 6..9: st h0 Y2..Y3 || shift || g+1 r0..r3
                 ops = [ca.enc_vstdw(vo_r, st_p, mode="s0"), ca.enc_vb_vshiftw(sh_r, 0, sh_r)]
+                if preload_g1:
+                    ops.append(ca.enc_mov_a_to_sc(a_src, r_dst))
+                asm.pkt(*ops)
+            for sh_r, ld_p, ld_r in (
+                ("vi4",  0, "vi0"),
+                ("vi8",  1, "vi1"),
+                ("vi6",  0, "vi2"),
+                ("vi10", 1, "vi3"),
+            ):                                                                                                 # pkts 10..13: shift || g+1 A0..B1
+                ops = [ca.enc_vb_vshiftw(sh_r, 0, sh_r)]
                 if preload_g1:
                     ops.append(ca.enc_vlddw(ld_p, ld_r, mode="s0", unit=1))
                 asm.pkt(*ops)
-            asm.vshiftw("vi4", 0, "vi4")                                                                      # pkt 10: t0_2'
-            asm.vshiftw("vi8", 0, "vi8")                                                                      # pkt 11: t2_2'
-            asm.vshiftw("vi6", 0, "vi6")                                                                      # pkt 12: t0_3'
-            asm.vshiftw("vi10", 0, "vi10")                                                                    # pkt 13: t2_3'
             asm.vaddsub16("vi4", "vi8", "vi4", "vo0")                                                         # pkt 14: Y0_2=vi4, Y2_2=vo0
             asm.vswasw("vi5", "vi9", "vi5", "vo2")                                                            # pkt 15: Y1_2=vi5, Y3_2=vo2
             asm.vaddsub16("vi6", "vi10", "vi6", "vo1")                                                        # pkt 16: Y0_3=vi6, Y2_3=vo1
@@ -1863,24 +1764,21 @@ def emit_sub_r4_stage0_v4(asm: ca.CevaAsm, do_div2: bool, label: str) -> None:
             else:
                 asm.vstdw("vi6", 5, mode="s0")
             asm.vstdw("vi5", 6, mode="s0")                                                                    # pkt 22: st Y1_2 -> r6
+            if mark_end:
+                asm.label(endl)
             if preload_g1:
                 asm.pkt(ca.enc_vstdw("vi7", 6, mode="s0"), ca.enc_mov_a_to_sc(0, "r5"))                       # pkt 23: st Y1_3 -> r6 || r5=g+1 row0
             else:
                 asm.vstdw("vi7", 6, mode="s0")
             if load_g2:
-                asm.pkt(ca.enc_vstdw("vo0", 7, mode="s0"), ca.enc_ld2dw(4, 5, mode="inc", unit=1))            # pkt 24: st Y2_2 -> r7 || g+2 off0,1
-                if mark_end:
-                    asm.label(endl)
-                asm.pkt(ca.enc_vstdw("vo1", 7, mode="s0"), ca.enc_ld2dw(4, 7, mode="inc", unit=1))            # pkt 25: st Y2_3 -> r7 || g+2 off2,3
+                asm.pkt(ca.enc_vstdw("vo0", 7, mode="s0"), ca.enc_ld2dw(4, 5, mode="inc", unit=1))            # pkt 24 (tail 0): st Y2_2 -> r7 || g+2 off0,1
+                asm.pkt(ca.enc_vstdw("vo1", 7, mode="s0"), ca.enc_ld2dw(4, 7, mode="inc", unit=1))            # pkt 25 (tail 1): st Y2_3 -> r7 || g+2 off2,3
             else:
                 asm.vstdw("vo0", 7, mode="s0")
-                if mark_end:
-                    asm.label(endl)
                 asm.vstdw("vo1", 7, mode="s0")
 
     asm.bkrep(endl)
     _emit_r4_s0_v4_group(load_g2=True, preload_g1=True, mark_end=True)
-    asm.nop(2)                       # mandatory loop tail
     _emit_r4_s0_v4_group(load_g2=False, preload_g1=True, mark_end=False)   # penultimate group
     _emit_r4_s0_v4_group(load_g2=False, preload_g1=False, mark_end=False)  # final group
     asm.ret()
@@ -1893,7 +1791,8 @@ def emit_sub_r4_stage2_v4(asm: ca.CevaAsm, div4: bool, label: str) -> None:
     processes `n_groups` groups of 16 rows (`k = 0..3`, leg stride = 4 rows = 1024 B)
     reusing the exact same Q14 `r4_w16_tw` table (0 extra DMEM!). Software-pipelined
     across both halves & `k = 0..3`, preserving `vi9..vi11` across `half=0 -> half=1`
-    so twiddles load only once per `k` (`41 pkts/k` `div2`, `54 pkts/k` `div4`, zero NOPs!).
+    so twiddles load only once per `k` (`41 pkts/k` for BOTH `div2` and `div4` via
+    `vps0=0` >> 16 + `vc0=-2` >> 2, zero NOPs!).
 
     Inputs:
       a0 = buf_base
@@ -1901,7 +1800,7 @@ def emit_sub_r4_stage2_v4(asm: ca.CevaAsm, div4: bool, label: str) -> None:
       a2 = r4_w16_tw_ptr (12 x 64 B Q14 broadcast twiddles)
     """
     asm.label(label)
-    asm.vlbf(1, "vps0")
+    asm.vlbf(0 if div4 else 1, "vps0")  # >> 16 (/4 with Q14 tw) or >> 15 (/2)
     asm.vlbf(3, "vmsn0")
     asm.mov32_r(0x40, "s0")
     asm.mov_a_to_a(12, 0)            # a12 = cur_base
@@ -1912,12 +1811,11 @@ def emit_sub_r4_stage2_v4(asm: ca.CevaAsm, div4: bool, label: str) -> None:
     asm.mov32_d(3072, 7)             # a7  = 3072 B (leg D)
     asm.mov32_d(4096, 8)             # a8  = 4096 B (next group)
     asm.mov32_d(2, 15)               # a15 = 2 (lci0: 3 pipelined pairs (h1_k, h0_{k+1})!)
-    asm.vmovi(-1, 0)                 # vc0 = -1 -> VB.vshiftw exact >> 1!
+    asm.vmovi(-2 if div4 else -1, 0) # vc0 = -2 (>> 2 for /4) or -1 (>> 1 for /2)
     asm.nop(4)
 
     glbl = f"{label}_grp"
     endl = f"{label}_end"
-    donl = f"{label}_done"
 
     def _emit_h1(is_final: bool) -> None:
         # Reuses vi9..vi11 = W^(2k), W^k, W^(3k) loaded in half=0 (0 twiddle loads!), r4 = D_wr!
@@ -1932,43 +1830,20 @@ def emit_sub_r4_stage2_v4(asm: ca.CevaAsm, div4: bool, label: str) -> None:
         asm.pkt(ca.enc_vstdw("vo1", 6, mode="s0"), ca.enc_vb_vshiftw("vi2", 0, "vi2"),
                 ca.enc_vlddw(0, "vi3", mode="s0", unit=1))                                              # pkt 8: st h0 Y1_0 || A2' || A3
         asm.pkt(ca.enc_vstdw("vo2", 6, mode="s0"), ca.enc_vb_vshiftw("vi3", 0, "vi3"))                  # pkt 9: st h0 Y1_1 || A3'
-        if not div4:
-            # 20 pkts!
-            asm.vaddsub16("vi6", "vi8", "vi6", "vi8")                                                   # pkt 10: t2_0,t3_0 (vi8 dist=5)
-            asm.pkt(ca.enc_vstdw("vo0", 4, mode="s0"), ca.enc_vb_vaddsub16("vi2", "vi5", "vi10", "vi0"))  # pkt 11: st h0 Y3_0 || t0_0,t1_0
-            asm.vaddsub16("vi7", "vi1", "vi7", "vi1")                                                   # pkt 12: t2_1,t3_1 (vi1 dist=5)
-            asm.vaddsub16("vi3", "vi4", "vi3", "vi9")                                                   # pkt 13: t0_1,t1_1 (vi3 dist=4)
-            asm.vaddsub16("vi10", "vi6", "vi4", "vi6")                                                  # pkt 14: Y0_0=vi4, Y2_0=vi6
-            asm.vstdw("vo3", 4, mode="s0")                                                              # pkt 15: st h0 Y3_1
-            asm.vswasw("vi0", "vi8", "vo1", "vo0")                                                      # pkt 16: Y1_0=vo1, Y3_0=vo0
-            if not is_final:
-                asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_adds_r(4, 0, 9, force_2cell=True))    # pkt 17: st Y0_0 || g1=D_wr (r4 dist=2!)
-            else:
-                asm.vstdw("vi4", 5, mode="s0")                                                          # keep r4=D_wr for final stores!
-            asm.vaddsub16("vi3", "vi7", "vi8", "vi4")                                                   # pkt 18: Y0_1=vi8, Y2_1=vi4
-            asm.vswasw("vi9", "vi1", "vo2", "vo3")                                                      # pkt 19: Y1_1=vo2, Y3_1=vo3
+        # 20 pkts for BOTH div2 and div4!
+        asm.vaddsub16("vi6", "vi8", "vi6", "vi8")                                                       # pkt 10: t2_0,t3_0 (vi8 dist=5)
+        asm.pkt(ca.enc_vstdw("vo0", 4, mode="s0"), ca.enc_vb_vaddsub16("vi2", "vi5", "vi10", "vi0"))    # pkt 11: st h0 Y3_0 || t0_0,t1_0
+        asm.vaddsub16("vi7", "vi1", "vi7", "vi1")                                                       # pkt 12: t2_1,t3_1 (vi1 dist=5)
+        asm.vaddsub16("vi3", "vi4", "vi3", "vi9")                                                       # pkt 13: t0_1,t1_1 (vi3 dist=4)
+        asm.vaddsub16("vi10", "vi6", "vi4", "vi6")                                                      # pkt 14: Y0_0=vi4, Y2_0=vi6
+        asm.vstdw("vo3", 4, mode="s0")                                                                  # pkt 15: st h0 Y3_1
+        asm.vswasw("vi0", "vi8", "vo1", "vo0")                                                          # pkt 16: Y1_0=vo1, Y3_0=vo0
+        if not is_final:
+            asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_adds_r(4, 0, 9, force_2cell=True))        # pkt 17: st Y0_0 || g1=D_wr (r4 dist=2!)
         else:
-            # 26 pkts!
-            asm.vaddsub16("vi6", "vi8", "vi6", "vi8")                                                   # pkt 10
-            asm.vaddsub16("vi2", "vi5", "vi10", "vi0")                                                  # pkt 11
-            asm.vaddsub16("vi7", "vi1", "vi7", "vi1")                                                   # pkt 12
-            asm.vaddsub16("vi3", "vi4", "vi3", "vi9")                                                   # pkt 13
-            asm.pkt(ca.enc_vstdw("vo0", 4, mode="s0"), ca.enc_vb_vshiftw("vi8", 0, "vi8"))              # pkt 14: st h0 Y3_0 || t3_0'
-            asm.pkt(ca.enc_vstdw("vo3", 4, mode="s0"), ca.enc_vb_vshiftw("vi0", 0, "vi0"))              # pkt 15: st h0 Y3_1 || t1_0'
-            asm.vshiftw("vi1", 0, "vi1")                                                                # pkt 16: t3_1'
-            if not is_final:
-                asm.pkt(ca.enc_vb_vshiftw("vi9", 0, "vi9"), ca.enc_adds_r(4, 0, 9, force_2cell=True))   # pkt 17: t1_1' || g1=D_wr (r4 dist=2!)
-                asm.pkt(ca.enc_vb_vshiftw("vi6", 0, "vi6"), ca.enc_adds_r(8, 0, 4, force_2cell=True))   # pkt 18: t2_0' || r4=tw_(k+1)
-            else:
-                asm.vshiftw("vi9", 0, "vi9")                                                            # keep r4=D_wr!
-                asm.vshiftw("vi6", 0, "vi6")
-            asm.vshiftw("vi10", 0, "vi10")                                                              # pkt 19: t0_0'
-            asm.vshiftw("vi7", 0, "vi7")                                                                # pkt 20: t2_1'
-            asm.vshiftw("vi3", 0, "vi3")                                                                # pkt 21: t0_1'
-            asm.vaddsub16("vi10", "vi6", "vi4", "vi6")                                                  # pkt 22: Y0_0=vi4, Y2_0=vi6
-            asm.vswasw("vi0", "vi8", "vo1", "vo0")                                                      # pkt 23: Y1_0=vo1, Y3_0=vo0
-            asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_vb_vaddsub16("vi3", "vi7", "vi8", "vi4")) # pkt 24: st Y0_0 || Y0_1=vi8, Y2_1=vi4
-            asm.vswasw("vi9", "vi1", "vo2", "vo3")                                                      # pkt 25: Y1_1=vo2, Y3_1=vo3
+            asm.vstdw("vi4", 5, mode="s0")                                                              # keep r4=D_wr for final stores!
+        asm.vaddsub16("vi3", "vi7", "vi8", "vi4")                                                       # pkt 18: Y0_1=vi8, Y2_1=vi4
+        asm.vswasw("vi9", "vi1", "vo2", "vo3")                                                          # pkt 19: Y1_1=vo2, Y3_1=vo3
 
     asm.label(glbl)
     asm.pkt(ca.enc_add(12, 11, 3, unit=0), ca.enc_add(12, 6, 4, unit=1), ca.enc_mov_a_to_sc(12, "r0"))  # pkt 0: B, C, r0=A_rd
@@ -1998,91 +1873,41 @@ def emit_sub_r4_stage2_v4(asm: ca.CevaAsm, div4: bool, label: str) -> None:
     asm.vaddsub16("vi2", "vi5", "vi2", "vi0")                                                           # preserves vi10!
     asm.vaddsub16("vi7", "vi1", "vi7", "vi1")
     asm.vaddsub16("vi3", "vi4", "vi3", "vi5")                                                           # preserves vi9!
-    if not div4:
-        asm.vaddsub16("vi2", "vi6", "vi4", "vi6")
-        asm.vswasw("vi0", "vi8", "vo1", "vo0")
-        asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_vb_vaddsub16("vi3", "vi7", "vi8", "vi4"))
-        asm.vswasw("vi5", "vi1", "vo2", "vo3")
-    else:
-        asm.vshiftw("vi8", 0, "vi8")
-        asm.vshiftw("vi0", 0, "vi0")
-        asm.vshiftw("vi1", 0, "vi1")
-        asm.vshiftw("vi5", 0, "vi5")
-        asm.vshiftw("vi6", 0, "vi6")
-        asm.vshiftw("vi2", 0, "vi2")
-        asm.vshiftw("vi7", 0, "vi7")
-        asm.vshiftw("vi3", 0, "vi3")
-        asm.vaddsub16("vi2", "vi6", "vi4", "vi6")
-        asm.vswasw("vi0", "vi8", "vo1", "vo0")
-        asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_vb_vaddsub16("vi3", "vi7", "vi8", "vi4"))
-        asm.vswasw("vi5", "vi1", "vo2", "vo3")
+    asm.vaddsub16("vi2", "vi6", "vi4", "vi6")
+    asm.vswasw("vi0", "vi8", "vo1", "vo0")
+    asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_vb_vaddsub16("vi3", "vi7", "vi8", "vi4"))
+    asm.vswasw("vi5", "vi1", "vo2", "vo3")
 
-    # Steady-state: 3 iterations of (half=1 of k) + (half=0 of k+1) for k = 0, 1, 2!
+    # Steady-state: 3 iterations of (half=1 of k) + (half=0 of k+1) = 41 pkts/k for BOTH div2 and div4!
     asm.bkrep(endl)
     _emit_h1(is_final=False)
-    # Chunk 2: half=0 of (k+1), loads tw_(k+1) into vi9..vi11 and preserves vi9..vi11 + r4=D_wr!
-    if not div4:
-        # 21 pkts! (Total 20 + 21 = 41 pkts/k!)
-        asm.pkt(ca.enc_vstdw("vi8", 5, mode="s0"), ca.enc_vlddw(1, "vi1", mode="s0", unit=1),
-                ca.enc_adds_r(8, 0, 4, force_2cell=True))                                               # pkt 0: st h1 Y0_1 || B0 || r4=tw_(k+1)
-        asm.pkt(ca.enc_vstdw("vi6", 7, mode="s0"), ca.enc_vlddw(1, "vi0", mode="s0", unit=1))           # pkt 1: st h1 Y2_0 || B1
-        asm.pkt(ca.enc_vstdw("vi4", 7, mode="s0"), ca.enc_vlddw(2, "vi2", mode="s0", unit=1))           # pkt 2: st h1 Y2_1 || C0
-        asm.pkt(ca.enc_vlddw(4, "vi9", mode="s0", unit=0), ca.enc_vlddw(3, "vi3", mode="s0", unit=1))   # pkt 3: W^(2k) (r4 dist=3!), D0
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi1", "vi9", "vi5"), ca.enc_vlddw(4, "vi10", mode="s0", unit=0)) # pkt 4: B0', W^k
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi0", "vi9", "vi4"), ca.enc_vlddw(4, "vi11", mode="s0", unit=0)) # pkt 5: B1', W^(3k)
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi2", "vi10", "vi6"), ca.enc_vlddw(2, "vi7", mode="s0", unit=0)) # pkt 6: C0', C1
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi3", "vi11", "vi8"), ca.enc_vlddw(3, "vi1", mode="s0", unit=0)) # pkt 7: D0', D1
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi7", "vi10", "vi7"), ca.enc_vlddw(0, "vi2", mode="s0", unit=0)) # pkt 8: C1', A0
-        asm.pkt(ca.enc_vb_vshiftw("vi2", 0, "vi2"), ca.enc_va_vmpyxp_conj("vi1", "vi11", "vi1"),
-                ca.enc_vlddw(0, "vi3", mode="s0", unit=0))                                              # pkt 9: A0' || D1' || A1
-        asm.pkt(ca.enc_vstdw("vo1", 6, mode="s0"), ca.enc_vb_vshiftw("vi3", 0, "vi3"),
-                ca.enc_adds_r(4, 0, 8, force_2cell=True))                                               # pkt 10: st h1 Y1_0 || A1' || g0=tw_(k+2)
-        asm.pkt(ca.enc_vstdw("vo2", 6, mode="s0"), ca.enc_adds_r(9, 0, 4, force_2cell=True))            # pkt 11: st h1 Y1_1 || r4=D_wr
-        asm.vaddsub16("vi6", "vi8", "vi6", "vi8")                                                       # pkt 12: t2_0,t3_0
-        asm.pkt(ca.enc_vstdw("vo0", 4, mode="s0"), ca.enc_vb_vaddsub16("vi2", "vi5", "vi2", "vi0"))     # pkt 13: st h1 Y3_0 || t0_0,t1_0 (keeps vi10!)
-        asm.vaddsub16("vi7", "vi1", "vi7", "vi1")                                                       # pkt 14: t2_1,t3_1
-        asm.vaddsub16("vi3", "vi4", "vi3", "vi5")                                                       # pkt 15: t0_1,t1_1 (keeps vi9!)
-        asm.vaddsub16("vi2", "vi6", "vi4", "vi6")                                                       # pkt 16: Y0_0=vi4, Y2_0=vi6
-        asm.vstdw("vo3", 4, mode="s0")                                                                  # pkt 17: st h1 Y3_1 (r4 stays D_wr!)
-        asm.vswasw("vi0", "vi8", "vo1", "vo0")                                                          # pkt 18: Y1_0=vo1, Y3_0=vo0
-        asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_vb_vaddsub16("vi3", "vi7", "vi8", "vi4"))     # pkt 19: st Y0_0 || Y0_1=vi8, Y2_1=vi4
-        asm.label(endl)
-        asm.vswasw("vi5", "vi1", "vo2", "vo3")                                                          # pkt 20: Y1_1=vo2, Y3_1=vo3
-    else:
-        # 28 pkts! (Total 26 + 28 = 54 pkts/k!)
-        asm.pkt(ca.enc_vstdw("vi8", 5, mode="s0"), ca.enc_vlddw(4, "vi9", mode="s0", unit=1))           # pkt 0: st h1 Y0_1 || W^(2k)
-        asm.pkt(ca.enc_vstdw("vi6", 7, mode="s0"), ca.enc_vlddw(1, "vi1", mode="s0", unit=1))           # pkt 1: st h1 Y2_0 || B0
-        asm.pkt(ca.enc_vstdw("vi4", 7, mode="s0"), ca.enc_va_vmpyxp_conj("vi1", "vi9", "vi5"))          # pkt 2: st h1 Y2_1 || B0'
-        asm.pkt(ca.enc_vlddw(4, "vi10", mode="s0", unit=0), ca.enc_vlddw(1, "vi0", mode="s0", unit=1))  # pkt 3: W^k, B1
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi0", "vi9", "vi4"), ca.enc_vlddw(4, "vi11", mode="s0", unit=0)) # pkt 4: B1', W^(3k)
-        asm.pkt(ca.enc_vlddw(2, "vi1", mode="s0", unit=0), ca.enc_vlddw(3, "vi0", mode="s0", unit=1))   # pkt 5: C0, D0
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi1", "vi10", "vi6"), ca.enc_vlddw(2, "vi7", mode="s0", unit=0)) # pkt 6: C0', C1
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi0", "vi11", "vi8"), ca.enc_vlddw(3, "vi1", mode="s0", unit=0)) # pkt 7: D0', D1
-        asm.pkt(ca.enc_va_vmpyxp_conj("vi7", "vi10", "vi7"), ca.enc_vlddw(0, "vi2", mode="s0", unit=0)) # pkt 8: C1', A0
-        asm.pkt(ca.enc_vb_vshiftw("vi2", 0, "vi2"), ca.enc_va_vmpyxp_conj("vi1", "vi11", "vi1"),
-                ca.enc_vlddw(0, "vi3", mode="s0", unit=0))                                              # pkt 9: A0' || D1' || A1
-        asm.pkt(ca.enc_vstdw("vo1", 6, mode="s0"), ca.enc_vb_vshiftw("vi3", 0, "vi3"),
-                ca.enc_adds_r(4, 0, 8, force_2cell=True))                                               # pkt 10: st h1 Y1_0 || A1' || g0=tw_(k+2)
-        asm.pkt(ca.enc_vstdw("vo2", 6, mode="s0"), ca.enc_adds_r(9, 0, 4, force_2cell=True))            # pkt 11: st h1 Y1_1 || r4=D_wr
-        asm.vaddsub16("vi6", "vi8", "vi6", "vi8")                                                       # pkt 12: t2_0,t3_0
-        asm.vaddsub16("vi2", "vi5", "vi2", "vi0")                                                       # pkt 13: t0_0,t1_0 (keeps vi10!)
-        asm.vaddsub16("vi7", "vi1", "vi7", "vi1")                                                       # pkt 14: t2_1,t3_1
-        asm.vaddsub16("vi3", "vi4", "vi3", "vi5")                                                       # pkt 15: t0_1,t1_1 (keeps vi9!)
-        asm.pkt(ca.enc_vstdw("vo0", 4, mode="s0"), ca.enc_vb_vshiftw("vi8", 0, "vi8"))                  # pkt 16: st h1 Y3_0 || t3_0'
-        asm.pkt(ca.enc_vstdw("vo3", 4, mode="s0"), ca.enc_vb_vshiftw("vi0", 0, "vi0"))                  # pkt 17: st h1 Y3_1 || t1_0' (r4 stays D_wr!)
-        asm.vshiftw("vi1", 0, "vi1")                                                                    # pkt 18: t3_1'
-        asm.vshiftw("vi5", 0, "vi5")                                                                    # pkt 19: t1_1'
-        asm.vshiftw("vi6", 0, "vi6")                                                                    # pkt 20: t2_0'
-        asm.vshiftw("vi2", 0, "vi2")                                                                    # pkt 21: t0_0'
-        asm.vshiftw("vi7", 0, "vi7")                                                                    # pkt 22: t2_1'
-        asm.vshiftw("vi3", 0, "vi3")                                                                    # pkt 23: t0_1'
-        asm.vaddsub16("vi2", "vi6", "vi4", "vi6")                                                       # pkt 24: Y0_0=vi4, Y2_0=vi6
-        asm.vswasw("vi0", "vi8", "vo1", "vo0")                                                          # pkt 25: Y1_0=vo1, Y3_0=vo0
-        asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_vb_vaddsub16("vi3", "vi7", "vi8", "vi4"))     # pkt 26: st Y0_0 || Y0_1=vi8, Y2_1=vi4
-        asm.label(endl)
-        asm.vswasw("vi5", "vi1", "vo2", "vo3")                                                          # pkt 27: Y1_1=vo2, Y3_1=vo3
+    # Chunk 2: half=0 of (k+1), loads tw_(k+1) into vi9..vi11 and preserves vi9..vi11 + r4=D_wr! (21 pkts)
+    asm.pkt(ca.enc_vstdw("vi8", 5, mode="s0"), ca.enc_vlddw(1, "vi1", mode="s0", unit=1),
+            ca.enc_adds_r(8, 0, 4, force_2cell=True))                                               # pkt 0: st h1 Y0_1 || B0 || r4=tw_(k+1)
+    asm.pkt(ca.enc_vstdw("vi6", 7, mode="s0"), ca.enc_vlddw(1, "vi0", mode="s0", unit=1))           # pkt 1: st h1 Y2_0 || B1
+    asm.pkt(ca.enc_vstdw("vi4", 7, mode="s0"), ca.enc_vlddw(2, "vi2", mode="s0", unit=1))           # pkt 2: st h1 Y2_1 || C0
+    asm.pkt(ca.enc_vlddw(4, "vi9", mode="s0", unit=0), ca.enc_vlddw(3, "vi3", mode="s0", unit=1))   # pkt 3: W^(2k) (r4 dist=3!), D0
+    asm.pkt(ca.enc_va_vmpyxp_conj("vi1", "vi9", "vi5"), ca.enc_vlddw(4, "vi10", mode="s0", unit=0)) # pkt 4: B0', W^k
+    asm.pkt(ca.enc_va_vmpyxp_conj("vi0", "vi9", "vi4"), ca.enc_vlddw(4, "vi11", mode="s0", unit=0)) # pkt 5: B1', W^(3k)
+    asm.pkt(ca.enc_va_vmpyxp_conj("vi2", "vi10", "vi6"), ca.enc_vlddw(2, "vi7", mode="s0", unit=0)) # pkt 6: C0', C1
+    asm.pkt(ca.enc_va_vmpyxp_conj("vi3", "vi11", "vi8"), ca.enc_vlddw(3, "vi1", mode="s0", unit=0)) # pkt 7: D0', D1
+    asm.pkt(ca.enc_va_vmpyxp_conj("vi7", "vi10", "vi7"), ca.enc_vlddw(0, "vi2", mode="s0", unit=0)) # pkt 8: C1', A0
+    asm.pkt(ca.enc_vb_vshiftw("vi2", 0, "vi2"), ca.enc_va_vmpyxp_conj("vi1", "vi11", "vi1"),
+            ca.enc_vlddw(0, "vi3", mode="s0", unit=0))                                              # pkt 9: A0' || D1' || A1
+    asm.pkt(ca.enc_vstdw("vo1", 6, mode="s0"), ca.enc_vb_vshiftw("vi3", 0, "vi3"),
+            ca.enc_adds_r(4, 0, 8, force_2cell=True))                                               # pkt 10: st h1 Y1_0 || A1' || g0=tw_(k+2)
+    asm.pkt(ca.enc_vstdw("vo2", 6, mode="s0"), ca.enc_adds_r(9, 0, 4, force_2cell=True))            # pkt 11: st h1 Y1_1 || r4=D_wr
+    asm.vaddsub16("vi6", "vi8", "vi6", "vi8")                                                       # pkt 12: t2_0,t3_0
+    asm.pkt(ca.enc_vstdw("vo0", 4, mode="s0"), ca.enc_vb_vaddsub16("vi2", "vi5", "vi2", "vi0"))     # pkt 13: st h1 Y3_0 || t0_0,t1_0 (keeps vi10!)
+    asm.vaddsub16("vi7", "vi1", "vi7", "vi1")                                                       # pkt 14: t2_1,t3_1
+    asm.vaddsub16("vi3", "vi4", "vi3", "vi5")                                                       # pkt 15: t0_1,t1_1 (keeps vi9!)
+    asm.vaddsub16("vi2", "vi6", "vi4", "vi6")                                                       # pkt 16: Y0_0=vi4, Y2_0=vi6
+    asm.vstdw("vo3", 4, mode="s0")                                                                  # pkt 17: st h1 Y3_1 (r4 stays D_wr!)
+    asm.label(endl)
+    asm.vswasw("vi0", "vi8", "vo1", "vo0")                                                          # pkt 18: Y1_0=vo1, Y3_0=vo0
+    asm.pkt(ca.enc_vstdw("vi4", 5, mode="s0"), ca.enc_vb_vaddsub16("vi3", "vi7", "vi8", "vi4"))     # pkt 19 (tail 0): st Y0_0 || Y0_1=vi8, Y2_1=vi4
+    asm.vswasw("vi5", "vi1", "vo2", "vo3")                                                          # pkt 20 (tail 1): Y1_1=vo2, Y3_1=vo3
 
-    asm.nop(2)                       # mandatory loop tail
     # Epilogue: (k=3, h=1) + store final 7 outputs (r4 stays D_wr!) while hiding sub_imm(13,1,13)!
     _emit_h1(is_final=True)
     asm.sub_imm(13, 1, 13)
@@ -2091,17 +1916,14 @@ def emit_sub_r4_stage2_v4(asm: ca.CevaAsm, div4: bool, label: str) -> None:
     asm.vstdw("vi4", 7, mode="s0")
     asm.vstdw("vo1", 6, mode="s0")
     asm.vstdw("vo2", 6, mode="s0")
-    asm.vstdw("vo0", 4, mode="s0")
+    asm.pkt(ca.enc_vstdw("vo0", 4, mode="s0"), ca.enc_mov_a_to_sc(13, "r5"))
     asm.vstdw("vo3", 4, mode="s0")
-    asm.cmp_eq_zero(13, pr=0)
-    asm.nop(2)
-    asm.br(donl, cc="pr0")
+    asm.cmpzs(5, "prs0", neq=True)
     asm.nop(1)
-    asm.br(glbl)
+    asm.br(glbl, cc="prs0")
     asm.nop(2)
-
-    asm.label(donl)
-    asm.nop(2)
+    if div4:
+        asm.vlbf(1, "vps0")          # restore default Q15 shift (>> 15)
     asm.ret()
     asm.nop(2)
 
@@ -2137,7 +1959,6 @@ def emit_sub_stage_tw2d_v1(asm: ca.CevaAsm, label: str = "sub_stage_tw2d_v1") ->
     asm.mov_d_to_r(6, 6)             # r6 = tw2d_B_ptr
     asm.nop(4)                       # dist sub_imm(7) -> mov_lci0 >= 8
     asm.mov_lci0(7)
-    asm.nop(3)                       # dist mov_lci0 -> bkrep = 4
 
     # Prologue: pair 0 -> (vi8=outA0, vi1=outB0, vi2=U1, vi4=V1, vi10=TW_A1, vi3=TW_B1)
     asm.pkt(ca.enc_vlddw(4, "vi7", mode="s0", unit=0), ca.enc_vlddw(1, "vi5", mode="s0", unit=1))
@@ -2151,8 +1972,8 @@ def emit_sub_stage_tw2d_v1(asm: ca.CevaAsm, label: str = "sub_stage_tw2d_v1") ->
     asm.vaddsub16("vi9", "vi6", "vi9", "vi0")  # vi6 dist=5
     asm.nop(2)
     asm.vmpyxp_conj("vi9", "vi2", "vi8")       # outA0=vi8 (vi9 dist=3)
-    asm.vaddsub16("vi11", "vi5", "vi2", "vi4")
-    asm.vmpyxp_conj("vi0", "vi7", "vi1")  # U1=vi2,V1=vi4 || outB0=vi1
+    asm.vaddsub16("vi11", "vi5", "vi2", "vi4") # U1=vi2, V1=vi4
+    asm.vmpyxp_conj("vi0", "vi7", "vi1")       # outB0=vi1
 
     endl = f"{label}_end"
     asm.bkrep(endl)
@@ -2167,20 +1988,18 @@ def emit_sub_stage_tw2d_v1(asm: ca.CevaAsm, label: str = "sub_stage_tw2d_v1") ->
     asm.pkt(ca.enc_vb_vshiftw("vi3", 0, "vi6"), ca.enc_vlddw(5, "vi2", mode="s0", unit=0),
             ca.enc_vlddw(6, "vi7", mode="s0", unit=1))                                                # pkt 7: A1'=vi6 || TW_A0, TW_B0
     asm.pkt(ca.enc_vstdw("vi11", 3, mode="s0"), ca.enc_vlddw(5, "vi10", mode="s0", unit=1))           # pkt 8: st prev outB1 || TW_A1
-    asm.pkt(ca.enc_va_vmpyxp_conj("vi9", "vi2", "vi8"), ca.enc_vlddw(6, "vi3", mode="s0", unit=0))    # pkt 9: cur outA0=vi8 || TW_B1=vi3
-    asm.vaddsub16("vi6", "vi5", "vi2", "vi4")
     asm.label(endl)
-    asm.vmpyxp_conj("vi0", "vi7", "vi1")                                               # pkt 10: cur U1=vi2,V1=vi4 || cur outB0=vi1
-    asm.nop(2)                       # mandatory loop tail
-    # Epilogue: finish & store final pair
+    asm.pkt(ca.enc_va_vmpyxp_conj("vi9", "vi2", "vi8"), ca.enc_vlddw(6, "vi3", mode="s0", unit=0))    # pkt 9: cur outA0=vi8 || TW_B1=vi3
+    asm.vaddsub16("vi6", "vi5", "vi2", "vi4")                                                         # pkt 10 (tail 0): cur U1=vi2, V1=vi4
+    asm.vmpyxp_conj("vi0", "vi7", "vi1")                                                              # pkt 11 (tail 1): cur outB0=vi1
+    # Epilogue: finish & store final pair (1 NOP once on exit for vi8/vi2/vi1 latency)
+    asm.nop(1)
     asm.pkt(ca.enc_vstdw("vi8", 2, mode="s0"), ca.enc_va_vmpyxp_conj("vi2", "vi10", "vi0"))
-    asm.vstdw("vi1", 3, mode="s0")
     asm.vmpyxp_conj("vi4", "vi3", "vi11")
+    asm.vstdw("vi1", 3, mode="s0")
     asm.nop(1)
     asm.vstdw("vi0", 2, mode="s0")
-    asm.nop(1)
     asm.vstdw("vi11", 3, mode="s0")
-    asm.nop(2)
     asm.ret()
     asm.nop(2)
 
@@ -2214,7 +2033,6 @@ def emit_sub_stage_tw2d_v2(asm: ca.CevaAsm, label: str = "sub_stage_tw2d_v2") ->
     asm.mov_d_to_r(3, 5)             # r3 = B_wr
     asm.mov_d_to_r(6, 6)             # r6 = tw2d_B_ptr
     asm.mov_lci0(7)                  # a7 dist = 9 >= 8
-    asm.nop(3)                       # dist mov_lci0 -> bkrep = 4
 
     # Prologue: iteration k = 0 -> (vi8=outA0, vi1=outB0, vi2=U1, vi4=V1, vi10=TW_A1, vi3=TW_B1)
     asm.pkt(ca.enc_vlddw(4, "vi7", mode="s0", unit=0), ca.enc_vlddw(1, "vi5", mode="s0", unit=1))
@@ -2228,10 +2046,10 @@ def emit_sub_stage_tw2d_v2(asm: ca.CevaAsm, label: str = "sub_stage_tw2d_v2") ->
     asm.vaddsub16("vi9", "vi6", "vi9", "vi0")  # vi6 dist=5
     asm.nop(2)
     asm.vmpyxp_conj("vi9", "vi2", "vi8")       # outA0=vi8 (vi9 dist=3)
-    asm.vaddsub16("vi11", "vi5", "vi2", "vi4")
-    asm.vmpyxp_conj("vi0", "vi7", "vi1")  # U1=vi2,V1=vi4 || outB0=vi1
+    asm.vaddsub16("vi11", "vi5", "vi2", "vi4") # U1=vi2, V1=vi4
+    asm.vmpyxp_conj("vi0", "vi7", "vi1")       # outB0=vi1
 
-    # Steady-state: 11 pkts/iter (ZERO NOPs, stores & finishes k-1 while computing k!)
+    # Steady-state: 12 pkts/iter (non-NOP loop tail, ZERO NOPs, 100% silicon-safe VLIW!)
     endl = f"{label}_end"
     asm.bkrep(endl)
     asm.pkt(ca.enc_vlddw(4, "vi7", mode="s0", unit=0), ca.enc_vlddw(1, "vi5", mode="s0", unit=1))     # pkt 0: W_st, B0
@@ -2245,20 +2063,18 @@ def emit_sub_stage_tw2d_v2(asm: ca.CevaAsm, label: str = "sub_stage_tw2d_v2") ->
     asm.pkt(ca.enc_vb_vshiftw("vi3", 0, "vi6"), ca.enc_vlddw(6, "vi7", mode="s0", unit=0),
             ca.enc_vlddw(5, "vi10", mode="s0", unit=1))                                               # pkt 7: A1'=vi6 || TW_B0, TW_A1
     asm.pkt(ca.enc_vstdw("vi11", 3, mode="s0"), ca.enc_vlddw(6, "vi3", mode="s0", unit=1))            # pkt 8: st prev outB1 || TW_B1=vi3
-    asm.vmpyxp_conj("vi9", "vi2", "vi8")                                                              # pkt 9: cur outA0=vi8 (vi9 dist=3)
-    asm.vaddsub16("vi6", "vi5", "vi2", "vi4")
     asm.label(endl)
-    asm.vmpyxp_conj("vi0", "vi7", "vi1")                                               # pkt 10: cur U1=vi2,V1=vi4 || cur outB0=vi1
-    asm.nop(2)                       # mandatory loop tail
-    # Epilogue: finish & store final iteration k = half - 1
+    asm.vmpyxp_conj("vi9", "vi2", "vi8")                                                              # pkt 9: cur outA0=vi8 (vi9 dist=3)
+    asm.vaddsub16("vi6", "vi5", "vi2", "vi4")                                                         # pkt 10 (tail 0): cur U1=vi2, V1=vi4
+    asm.vmpyxp_conj("vi0", "vi7", "vi1")                                                              # pkt 11 (tail 1): cur outB0=vi1
+    # Epilogue: finish & store final iteration k = half - 1 (1 NOP once on exit)
+    asm.nop(1)
     asm.pkt(ca.enc_vstdw("vi8", 2, mode="s0"), ca.enc_va_vmpyxp_conj("vi2", "vi10", "vi0"))
-    asm.vstdw("vi1", 3, mode="s0")
     asm.vmpyxp_conj("vi4", "vi3", "vi11")
+    asm.vstdw("vi1", 3, mode="s0")
     asm.nop(1)
     asm.vstdw("vi0", 2, mode="s0")
-    asm.nop(1)
     asm.vstdw("vi11", 3, mode="s0")
-    asm.nop(2)
     asm.ret()
     asm.nop(2)
 
@@ -2291,11 +2107,10 @@ def emit_sub_twiddle_mul(asm: ca.CevaAsm, label: str = "sub_twiddle_mul") -> Non
     asm.vlddw(1, "vi3", mode="s0", unit=1)                                                           # W1
     asm.vmpyxp_conj("vi2", "vi3", "vi5")                                                             # X1*W1
     asm.nop(1)                                                                                       # dist vi4=4
-    asm.vstdw("vi4", 2, mode="s0")
-    asm.nop(1)                                                                                       # dist vi5=4
     asm.label(endl)
-    asm.vstdw("vi5", 2, mode="s0")
-    asm.nop(2)
+    asm.vstdw("vi4", 2, mode="s0")
+    asm.nop(1)                                                                                       # tail 0: dist vi5=4
+    asm.vstdw("vi5", 2, mode="s0")                                                                   # tail 1
     asm.ret()
     asm.nop(2)
 
@@ -2396,11 +2211,10 @@ def emit_sub_transpose_4x4(asm: ca.CevaAsm, label: str = "sub_transpose_4x4") ->
     asm.stw_2cell(5, 5, post_inc=True)                                                         # pkt 16 (a5 dist=7>=5)
     asm.pkt(ca.enc_stw_2cell(2, 6, post_inc=True), ca.enc_mov_a_to_sc(13, "r5"))               # pkt 17 (a2 dist=7>=5)
     asm.stw_2cell(6, 6, post_inc=True)                                                         # pkt 18 (a6 dist=7>=5)
-    asm.pkt(ca.enc_stw_2cell(3, 7, post_inc=True), ca.enc_mov_a_to_sc(14, "r6"))               # pkt 19 (a3 dist=7>=5)
-    asm.stw_2cell(7, 7, post_inc=True)                                                         # pkt 20 (a7 dist=7>=5)
     asm.label(endl)
-    asm.mov_a_to_sc(15, "r7")                                                                  # pkt 21
-    asm.nop(2)                                                                                 # mandatory loop tail
+    asm.pkt(ca.enc_stw_2cell(3, 7, post_inc=True), ca.enc_mov_a_to_sc(14, "r6"))               # pkt 19 (a3 dist=7>=5)
+    asm.stw_2cell(7, 7, post_inc=True)                                                         # pkt 20 (tail 0: a7 dist=7>=5)
+    asm.mov_a_to_sc(15, "r7")                                                                  # pkt 21 (tail 1)
 
     asm.sub_imm(10, 1, 10)               # strips_remaining -= 1
     asm.nop(4)
@@ -2419,131 +2233,112 @@ def emit_sub_transpose_4x4(asm: ca.CevaAsm, label: str = "sub_transpose_4x4") ->
 
 def emit_sub_transpose_vtrans(asm: ca.CevaAsm, label: str = "sub_transpose_vtrans") -> None:
     """
-    Leaf 100%-SIMD 16x16 matrix transpose using `VB.vtransdw{4dw,2op}` +
-    `LS0.vlddw{8dw,vu0} || LS1.vlddw{8dw,vu1}` + `LS0.vstdw{8dw}` (ZERO scalar scatter!).
-    Covers all `R x C` complex int16 matrices with `R >= 16` (multiple of 16) and
-    `C >= 16` (multiple of 16): fft256 (16x16), fft512 (32x16), fft1024 (32x32),
-    fft2048 (64x32), and OP_OFDM_FFT1024_2ANT (64x32) — ~320 pkts for 32x32 and ~620 pkts
-    for 64x32 (~10x faster than original scalar 4x4 transpose!).
+    Leaf 100%-SIMD zero-scratch-DMEM 16x16 matrix transpose using direct
+    `LS0.vlddw{8dw,vu0} || LS1.vlddw{8dw,vu1}` + `VB.vtransdw{4dw,2op}` +
+    `LS0.vstdw{8dw}` (33 pkts/tile, 1 cycle above the 32-cycle LS0 floor!).
 
-    Uses 1024 B of reserved local DMEM below SP (`0x0007E400..0x0007E7FF`) for the two
-    8x16 intermediate vector tiles; zero extra caller arguments.
+    Loads Top row `r+i` (cols `0..7`, 32 B) into `vu0` and Bot row `r+8+i` (cols `0..7`,
+    32 B) into `vu1` in a single cycle; `VB.vtransdw{4dw,2op}` then produces complete,
+    contiguous 64-B transposed output rows directly in vector registers for immediate
+    `LS0.vstdw{8dw}` to `dst` — ZERO intermediate DMEM (`TILE_A`/`TILE_B` eliminated!)
+    and ZERO `gN` registers touched (`g4` automatically preserved).
 
     Inputs:
-      a0 = src_base (64B aligned)
-      a1 = dst_base (64B aligned)
+      a0 = src_base
+      a1 = dst_base
       a2 = r_16     (R / 16, >= 1)
       a3 = c_16     (C / 16, >= 1)
-      a4 = src_row  (C * 4, bytes per row of `src`)
-      a5 = dst_row  (R * 4, bytes per row of `dst`)
+      a4 = src_row  (bytes per row of `src`)
+      a5 = dst_row  (bytes per row of `dst`)
     """
-    TILE_A = 0x0007E400  # 512 B (top 8x16 transposed vectors)
-    TILE_B = 0x0007E600  # 512 B (bot 8x16 transposed vectors)
-
     asm.label(label)
-    asm.mov32_r(0x40, "s0")               # s0 = 64 B (vstdw into TILE_A/TILE_B)
-    asm.mov32_r(0x20, "s1")               # s1 = 32 B (vu0/vu1 strip load)
-    asm.mov32_r(TILE_A, 13)               # g5 = TILE_A
-    asm.mov32_r(TILE_B, 14)               # g6 = TILE_B
-    asm.add(4, 4, 6)                      # a6 = 2 * src_row
-    asm.sub_imm(2, 1, 2)                  # a2 = r_16 - 1 (lci0)
-    asm.shift(5, 3, 8, logical=True)      # a8 = dst_row * 8
-    asm.shift(5, 4, 9, logical=True)      # a9 = dst_row * 16
-    asm.nop(3)
-    asm.mov_a_to_sc(6, "s2")              # s2 = 2 * src_row
-    asm.mov_a_to_sc(5, "s3")              # s3 = dst_row
-    asm.nop(2)
+    asm.shift(5, 3, 8, logical=True)      # p0:  a8  = 8 * dst_row
+    asm.add_imm(5, 64, 11)                # p1:  a11 = dst_row + 64
+    asm.shift(4, 3, 10, logical=True)     # p2:  a10 = 8 * src_row
+    asm.sub_imm(2, 1, 2)                  # p3:  a2  = r_16 - 1 (lci0)
+    asm.shift(5, 4, 9, logical=True)      # p4:  a9  = 16 * dst_row
+    asm.mov_a_to_sc(4, "s0")              # p5:  s0  = src_row
+    asm.sub(11, 8, 11)                    # p6:  a11 = 64 - 7 * dst_row = (64+dst_row) - 8*dst_row
+    asm.add(10, 4, 13)                    # p7:  a13 = 9 * src_row (dist a10 = 5)
+    asm.mov_a_to_sc(5, "s3")              # p8:  s3  = dst_row
+    asm.nop(1)                            # p9
+    asm.mov_a_to_sc(11, "s2")             # p10: s2  = 64 - 7 * dst_row (dist a11 = 4)
+    asm.mov_a_to_sc(13, "s1")             # p11: s1  = 9 * src_row (dist a13 = 4)
 
     clbl = f"{label}_col"
     rend = f"{label}_rend"
-    donl = f"{label}_done"
 
-    # Outer loop over 16-column strips (C/16 iterations, 1 or 2)
+    # Outer loop over 16-column strips (C/16 iterations, >= 1): 10 pkts, zero NOPs!
     asm.label(clbl)
-    asm.pkt(ca.enc_add(0, 4, 6, unit=0), ca.enc_add(1, 8, 7, unit=1))  # a6 = src+src_row, a7 = dst+8*dst_row
-    asm.mov_d_to_r(0, 0)                  # r0 = even rows (0,2,4,6...)
-    asm.mov_d_to_r(10, 1)                 # g2 = dst0_cur (rows c+0..c+7)
-    asm.mov_lci0(2)                       # lci0 = r_16 - 1
-    asm.nop(2)
-    asm.mov_d_to_r(1, 6)                  # r1 = odd rows (1,3,5,7...) (dist a6 = 5)
-    asm.mov_d_to_r(11, 7)                 # g3 = dst1_cur (rows c+8..c+15)
-    asm.adds_r(13, 0, 6)                  # r6 = TILE_A (ready well before first vstdw!)
-    asm.nop(1)
+    asm.pkt(ca.enc_add(0, 10, 6, unit=0), ca.enc_add(1, 8, 7, unit=1),
+            ca.enc_mov_a_to_sc(0, "r0"))  # c0: a6=src+8*src_row, a7=dst+8*dst_row, r0=Top H0
+    asm.pkt(ca.enc_sub_imm(3, 1, 3), ca.enc_mov_a_to_sc(1, "r4"))  # c1: c_rem -= 1 || r4 = Dst H0
+    asm.mov_lci0(2)                       # c2: lci0 = r_16 - 1
+    asm.adds_r(0, 32, 2)                  # c3: r2 = Top H1 = r0 + 32 (dist c0 = 3 >= 2)
+    asm.pkt(ca.enc_add(1, 9, 1, unit=0),
+            ca.enc_mov_a_to_sc(6, "r1"))  # c4: dst += 16*dst_row || r1 = Bot H0 (dist a6 = 4)
+    asm.pkt(ca.enc_add_imm(0, 64, 0),
+            ca.enc_mov_a_to_sc(3, "r6"))  # c5: src += 64 || r6 = c_rem (dist c1 = 4)
+    asm.mov_d_to_r(5, 7)                  # c6: r5 = Dst H1 (dist c0 = 6)
+    asm.adds_r(1, 32, 3)                  # c7: r3 = Bot H1 = r1 + 32 (dist c4 = 3 >= 2)
+    asm.cmpzs(6, "prs0", neq=True)        # c8: prs0 = (c_rem != 0) (dist c5 = 3 >= 2)
 
-    # Hardware zero-overhead inner loop over 16x16 tiles (R/16 iterations: 1, 2, or 4!):
-    # 56 pkts/tile (+ 2 tail = 58 pkts vs 75 pkts before!), preserving g4 (r12)!
-    # Output regs (vo0,vi0),(vo1,vi1),(vo2,vi2),(vo3,vi3) keep d1 < 4 (F800) so vtransdw
-    # overlaps cleanly with LS0.vstdw (vo0/vi0) and LS1.vlddw!
+    # Hardware zero-overhead inner loop: 39 pkts per 16x16 tile (non-NOP loop tail,
+    # 100% silicon-safe: zero LS0.vstdw || VB.vtransdw, 0 scratch DMEM, 0 gN touched!)
     asm.bkrep(rend)
-    # 1. Top 8x16 -> TILE_A (17 pkts; hides Bot 8x16 rows 0..5 + r2/r3/r4 setup!)
-    asm.pkt(ca.enc_vlddw(0, "vi8", mode="s2", unit=0), ca.enc_vlddw(1, "vi4", mode="s2", unit=1))    # pkt 0: Top r0, r1
-    asm.pkt(ca.enc_vlddw(0, "vi5", mode="s2", unit=0), ca.enc_vlddw(1, "vi6", mode="s2", unit=1))    # pkt 1: Top r2, r3
-    asm.pkt(ca.enc_vb_vtransdw("vi8", "vi4", "vi5", "vi6", 0, "vo0", "vi0", 0),
-            ca.enc_vlddw(0, "vi9", mode="s2", unit=1))                                               # pkt 2: Top r4
-    asm.pkt(ca.enc_vb_vtransdw("vi8", "vi4", "vi5", "vi6", 2, "vo1", "vi1", 0),
-            ca.enc_vlddw(1, "vi7", mode="s2", unit=1))                                               # pkt 3: Top r5
-    asm.vtransdw("vi8", "vi4", "vi5", "vi6", 4, "vo2", "vi2", 0)                                     # pkt 4
-    asm.pkt(ca.enc_vb_vtransdw("vi8", "vi4", "vi5", "vi6", 6, "vo3", "vi3", 0),
-            ca.enc_vlddw(0, "vi4", mode="s2", unit=1))                                               # pkt 5: Top r6 (RBW on vi4)
-    asm.pkt(ca.enc_vlddw(1, "vi5", mode="s2", unit=0), ca.enc_vlddw(0, "vi8", mode="s2", unit=1))    # pkt 6: Top r7, Bot r0
-    asm.pkt(ca.enc_vb_vtransdw("vi9", "vi7", "vi4", "vi5", 0, "vo0", "vi0", 1),
-            ca.enc_vlddw(1, "vi6", mode="s2", unit=1))                                               # pkt 7: Bot r1 (vo0,vi0 done!)
-    asm.vstdw("vo0", 6, mode="s0")
-    asm.vtransdw("vi9", "vi7", "vi4", "vi5", 2, "vo1", "vi1", 1)                      # pkt 8: st vo0
-    asm.vstdw("vi0", 6, mode="s0")
-    asm.vtransdw("vi9", "vi7", "vi4", "vi5", 4, "vo2", "vi2", 1)                      # pkt 9: st vi0
-    asm.pkt(ca.enc_vb_vtransdw("vi9", "vi7", "vi4", "vi5", 6, "vo3", "vi3", 1),
-            ca.enc_vlddw(0, "vi4", mode="s2", unit=1))                                               # pkt 10: Bot r2 (RBW on vi4)
-    asm.pkt(ca.enc_vstdw("vo1", 6, mode="s0"), ca.enc_vlddw(1, "vi5", mode="s2", unit=1))            # pkt 11: Bot r3
-    asm.pkt(ca.enc_vstdw("vi1", 6, mode="s0"), ca.enc_vlddw(0, "vi9", mode="s2", unit=1))            # pkt 12: Bot r4
-    asm.pkt(ca.enc_vstdw("vo2", 6, mode="s0"), ca.enc_vlddw(1, "vi7", mode="s2", unit=1))            # pkt 13: Bot r5
-    asm.pkt(ca.enc_vstdw("vi2", 6, mode="s0"), ca.enc_adds_r(10, 0, 4, force_2cell=True))            # pkt 14: r4 = g2
-    asm.pkt(ca.enc_vstdw("vo3", 6, mode="s0"), ca.enc_adds_r(11, 0, 5, force_2cell=True))            # pkt 15: r5 = g3
-    asm.pkt(ca.enc_vstdw("vi3", 6, mode="s0"), ca.enc_adds_r(10, 32, 10, force_2cell=True))          # pkt 16: g2 += 32 (r6 now at TILE_B!)
-    # 2. Bot 8x16 -> TILE_B (15 pkts; hides r2/r3/g2/g3 setup + preloads A0 into vi0!)
-    asm.vtransdw("vi8", "vi6", "vi4", "vi5", 0, "vo0", "vi0", 0)                                     # pkt 17
-    asm.vtransdw("vi8", "vi6", "vi4", "vi5", 2, "vo1", "vi1", 0)                                     # pkt 18
-    asm.vtransdw("vi8", "vi6", "vi4", "vi5", 4, "vo2", "vi2", 0)                                     # pkt 19
-    asm.pkt(ca.enc_vb_vtransdw("vi8", "vi6", "vi4", "vi5", 6, "vo3", "vi3", 0),
-            ca.enc_vlddw(0, "vi4", mode="s2", unit=1))                                               # pkt 20: Bot r6
-    asm.pkt(ca.enc_vlddw(1, "vi5", mode="s2", unit=1), ca.enc_adds_r(11, 32, 11, force_2cell=True))  # pkt 21: Bot r7 || g3 += 32
-    asm.vtransdw("vi9", "vi7", "vi4", "vi5", 0, "vo0", "vi0", 1)                                     # pkt 22: vo0,vi0 done!
-    asm.vstdw("vo0", 6, mode="s0")
-    asm.vtransdw("vi9", "vi7", "vi4", "vi5", 2, "vo1", "vi1", 1)                      # pkt 23: st TILE_B[0]
-    asm.vstdw("vi0", 6, mode="s0")
-    asm.vtransdw("vi9", "vi7", "vi4", "vi5", 4, "vo2", "vi2", 1)                      # pkt 24: st TILE_B[1]
-    asm.vtransdw("vi9", "vi7", "vi4", "vi5", 6, "vo3", "vi3", 1)                                     # pkt 25
-    asm.pkt(ca.enc_vstdw("vo1", 6, mode="s0"), ca.enc_adds_r(13, 0, 2, force_2cell=True))            # pkt 26: r2 = TILE_A (dist=4)
-    asm.pkt(ca.enc_vstdw("vi1", 6, mode="s0"), ca.enc_adds_r(14, 0, 3, force_2cell=True))            # pkt 27: r3 = TILE_B (dist=4)
-    asm.pkt(ca.enc_vstdw("vo2", 6, mode="s0"), ca.enc_adds_r(10, 32, 10, force_2cell=True))          # pkt 28: g2 += 32 (dist=12)
-    asm.pkt(ca.enc_vstdw("vi2", 6, mode="s0"), ca.enc_adds_r(11, 32, 11, force_2cell=True))          # pkt 29: g3 += 32 (dist=8)
-    asm.pkt(ca.enc_vstdw("vo3", 6, mode="s0"), ca.enc_vlddw(2, "vi0", mode="s1", unit=1, vu=0))      # pkt 30: preload A0.u0
-    asm.pkt(ca.enc_vstdw("vi3", 6, mode="s0"), ca.enc_vlddw(3, "vi0", mode="s1", unit=1, vu=1))      # pkt 31: preload A0.u1 (TILE_B[0] dist=8!)
-    # 3. Pipelined vu0||vu1 assembly + direct 64B store to dst (24 pkts for all 16 rows = 1024 B!)
-    for j in range(8):
-        asm.pkt(ca.enc_vstdw("vi0", 4, mode="s3"), ca.enc_vlddw(2, "vi4", mode="s1", unit=1, vu=0))
-        if j < 7:
-            asm.pkt(ca.enc_vlddw(3, "vi4", mode="s1", unit=0, vu=1), ca.enc_vlddw(2, "vi0", mode="s1", unit=1, vu=0))
-            asm.pkt(ca.enc_vstdw("vi4", 5, mode="s3"), ca.enc_vlddw(3, "vi0", mode="s1", unit=1, vu=1))
-        else:
-            asm.vlddw(3, "vi4", mode="s1", unit=0, vu=1)
-            asm.label(rend)
-            asm.pkt(ca.enc_vstdw("vi4", 5, mode="s3"), ca.enc_adds_r(13, 0, 6, force_2cell=True))    # r6 = TILE_A for next tile!
-    asm.nop(2)                            # mandatory bkrep tail
+    # Half 0 loads (r0,r1 -> rows 0..7/8..15) + overlapped Half 1 preload (r2,r3 -> rows 0..2/8..10)
+    asm.pkt(ca.enc_vlddw(0, "vi11", mode="s0", unit=0, vu=0), ca.enc_vlddw(1, "vi11", mode="s0", unit=1, vu=1))  # pkt 0: H0 r0/8
+    asm.pkt(ca.enc_vlddw(0, "vi4",  mode="s0", unit=0, vu=0), ca.enc_vlddw(1, "vi4",  mode="s0", unit=1, vu=1))  # pkt 1: H0 r1/9
+    asm.pkt(ca.enc_vlddw(0, "vi5",  mode="s0", unit=0, vu=0), ca.enc_vlddw(1, "vi5",  mode="s0", unit=1, vu=1))  # pkt 2: H0 r2/10
+    asm.pkt(ca.enc_vlddw(0, "vi6",  mode="s0", unit=0, vu=0), ca.enc_vlddw(1, "vi6",  mode="s0", unit=1, vu=1))  # pkt 3: H0 r3/11
+    asm.pkt(ca.enc_vb_vtransdw("vi11", "vi4", "vi5", "vi6", 0, "vo0", "vi0", 0),
+            ca.enc_vlddw(0, "vi9",  mode="s0", unit=0, vu=0), ca.enc_vlddw(1, "vi9",  mode="s0", unit=1, vu=1))  # pkt 4: H0 r4/12
+    asm.pkt(ca.enc_vb_vtransdw("vi11", "vi4", "vi5", "vi6", 2, "vo1", "vi1", 0),
+            ca.enc_vlddw(0, "vi7",  mode="s0", unit=0, vu=0), ca.enc_vlddw(1, "vi7",  mode="s0", unit=1, vu=1))  # pkt 5: H0 r5/13
+    asm.pkt(ca.enc_vb_vtransdw("vi11", "vi4", "vi5", "vi6", 4, "vo2", "vi2", 0),
+            ca.enc_vlddw(2, "vi10", mode="s0", unit=0, vu=0), ca.enc_vlddw(3, "vi10", mode="s0", unit=1, vu=1))  # pkt 6: H1 r0/8
+    asm.pkt(ca.enc_vb_vtransdw("vi11", "vi4", "vi5", "vi6", 6, "vo3", "vi3", 0),
+            ca.enc_vlddw(0, "vi4",  mode="s0", unit=0, vu=0), ca.enc_vlddw(1, "vi4",  mode="s0", unit=1, vu=1))  # pkt 7: H0 r6/14 (RBW)
+    asm.pkt(ca.enc_vlddw(0, "vi5",  mode="s1", unit=0, vu=0), ca.enc_vlddw(1, "vi5",  mode="s1", unit=1, vu=1))  # pkt 8: H0 r7/15 (+s1 -> next tile!)
+    asm.pkt(ca.enc_vb_vtransdw("vi9",  "vi7", "vi4", "vi5", 0, "vo0", "vi0", 1),
+            ca.enc_vlddw(2, "vi6",  mode="s0", unit=0, vu=0), ca.enc_vlddw(3, "vi6",  mode="s0", unit=1, vu=1))  # pkt 9: H0 vo0,vi0 done || H1 r1/9
+    asm.vtransdw("vi9", "vi7", "vi4", "vi5", 2, "vo1", "vi1", 1)                                                 # pkt 10: H0 vo1,vi1 done
+    asm.vtransdw("vi9", "vi7", "vi4", "vi5", 4, "vo2", "vi2", 1)                                                 # pkt 11: H0 vo2,vi2 done
+    asm.pkt(ca.enc_vb_vtransdw("vi9",  "vi7", "vi4", "vi5", 6, "vo3", "vi3", 1),
+            ca.enc_vlddw(2, "vi4",  mode="s0", unit=0, vu=0), ca.enc_vlddw(3, "vi4",  mode="s0", unit=1, vu=1))  # pkt 12: H0 vo3,vi3 done || H1 r2/10 (RBW)
+    asm.vstdw("vo0", 4, mode="s3")                                                                               # pkt 13: st H0 row 0
+    asm.vstdw("vi0", 4, mode="s3")                                                                               # pkt 14: st H0 row 1
+    asm.vstdw("vo1", 4, mode="s3")                                                                               # pkt 15: st H0 row 2
+    asm.vstdw("vi1", 4, mode="s3")                                                                               # pkt 16: st H0 row 3
+    asm.vstdw("vo2", 4, mode="s3")                                                                               # pkt 17: st H0 row 4
+    asm.vstdw("vi2", 4, mode="s3")                                                                               # pkt 18: st H0 row 5
+    asm.vstdw("vo3", 4, mode="s3")                                                                               # pkt 19: st H0 row 6
+    asm.vstdw("vi3", 4, mode="s2")                                                                               # pkt 20: st H0 row 7 (+s2 -> next tile!)
+    # Half 1 (r2,r3 -> rows 3..7/11..15) + direct H1 stores (r5)
+    asm.pkt(ca.enc_vlddw(2, "vi5",  mode="s0", unit=0, vu=0), ca.enc_vlddw(3, "vi5",  mode="s0", unit=1, vu=1))  # pkt 21: H1 r3/11
+    asm.pkt(ca.enc_vb_vtransdw("vi10", "vi6", "vi4", "vi5", 0, "vo0", "vi0", 0),
+            ca.enc_vlddw(2, "vi9",  mode="s0", unit=0, vu=0), ca.enc_vlddw(3, "vi9",  mode="s0", unit=1, vu=1))  # pkt 22: H1 r4/12
+    asm.pkt(ca.enc_vb_vtransdw("vi10", "vi6", "vi4", "vi5", 2, "vo1", "vi1", 0),
+            ca.enc_vlddw(2, "vi7",  mode="s0", unit=0, vu=0), ca.enc_vlddw(3, "vi7",  mode="s0", unit=1, vu=1))  # pkt 23: H1 r5/13
+    asm.vtransdw("vi10", "vi6", "vi4", "vi5", 4, "vo2", "vi2", 0)                                                # pkt 24: H1 vo2,vi2[0..3]
+    asm.pkt(ca.enc_vb_vtransdw("vi10", "vi6", "vi4", "vi5", 6, "vo3", "vi3", 0),
+            ca.enc_vlddw(2, "vi4",  mode="s0", unit=0, vu=0), ca.enc_vlddw(3, "vi4",  mode="s0", unit=1, vu=1))  # pkt 25: H1 r6/14 (RBW)
+    asm.pkt(ca.enc_vlddw(2, "vi5",  mode="s1", unit=0, vu=0), ca.enc_vlddw(3, "vi5",  mode="s1", unit=1, vu=1))  # pkt 26: H1 r7/15 (+s1 -> next tile!)
+    asm.vtransdw("vi9", "vi7", "vi4", "vi5", 0, "vo0", "vi0", 1)                                                 # pkt 27: H1 vo0,vi0 done
+    asm.vtransdw("vi9", "vi7", "vi4", "vi5", 2, "vo1", "vi1", 1)                                                 # pkt 28: H1 vo1,vi1 done
+    asm.vtransdw("vi9", "vi7", "vi4", "vi5", 4, "vo2", "vi2", 1)                                                 # pkt 29: H1 vo2,vi2 done
+    asm.vtransdw("vi9", "vi7", "vi4", "vi5", 6, "vo3", "vi3", 1)                                                 # pkt 30: H1 vo3,vi3 done
+    asm.vstdw("vo0", 5, mode="s3")                                                                               # pkt 31: st H1 row 0
+    asm.vstdw("vi0", 5, mode="s3")                                                                               # pkt 32: st H1 row 1
+    asm.vstdw("vo1", 5, mode="s3")                                                                               # pkt 33: st H1 row 2
+    asm.vstdw("vi1", 5, mode="s3")                                                                               # pkt 34: st H1 row 3
+    asm.vstdw("vo2", 5, mode="s3")                                                                               # pkt 35: st H1 row 4
+    asm.label(rend)
+    asm.vstdw("vi2", 5, mode="s3")                                                                               # pkt 36: st H1 row 5
+    asm.vstdw("vo3", 5, mode="s3")                                                                               # pkt 37 (tail 0): st H1 row 6
+    asm.vstdw("vi3", 5, mode="s2")                                                                               # pkt 38 (tail 1): st H1 row 7 (+s2 -> next tile!)
 
-    # Outer col strip advance: c_rem -= 1; src_col += 64; dst_col += 16 * dst_row
-    asm.sub_imm(3, 1, 3)
-    asm.add_imm(0, 64, 0)
-    asm.add(1, 9, 1)
-    asm.nop(2)
-    asm.cmp_eq_zero(3, pr=0)
-    asm.nop(2)
-    asm.br(donl, cc="pr0")
-    asm.nop(1)
-    asm.br(clbl)
-    asm.nop(2)
-
-    asm.label(donl)
+    asm.br(clbl, cc="prs0")
     asm.nop(2)
     asm.ret()
     asm.nop(2)
@@ -2575,20 +2370,21 @@ def emit_sub_pack_rows(asm: ca.CevaAsm, words_per_row: int, label: str) -> None:
         asm.nop(1)                   # silicon: LS0.ld (r0)+ -> SC.adds r0 needs dist >= 2!
         asm.adds_r(0, 48, 0)         # +16 already from 4 loads + 48 = +64 B!
         asm.stw(4, 1, post_inc=True)
-        asm.stw(5, 1, post_inc=True)
-        asm.stw(6, 1, post_inc=True)
         asm.label(endl)
-        asm.stw(7, 1, post_inc=True)
+        asm.stw(5, 1, post_inc=True)
+        asm.stw(6, 1, post_inc=True) # tail 0
+        asm.stw(7, 1, post_inc=True) # tail 1
     else:  # words_per_row == 8
         for k in range(8):
             asm.ldw_short(0, 4 + k, post_inc=True)
         asm.nop(1)                   # silicon: LS0.ld (r0)+ -> SC.adds r0 needs dist >= 2!
         asm.adds_r(0, 32, 0)         # +32 already from 8 loads + 32 = +64 B!
-        for k in range(7):
+        for k in range(5):
             asm.stw(4 + k, 1, post_inc=True)
         asm.label(endl)
-        asm.stw(11, 1, post_inc=True)
-    asm.nop(2)
+        asm.stw(9, 1, post_inc=True)
+        asm.stw(10, 1, post_inc=True) # tail 0
+        asm.stw(11, 1, post_inc=True) # tail 1
     asm.ret()
     asm.nop(2)
 

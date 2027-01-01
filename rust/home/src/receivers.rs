@@ -5,7 +5,9 @@
 use std::fs;
 use std::path::Path;
 
-use crate::channels::{part_of, Channel, Source, RAVEN};
+use home_ui::tg::Module;
+
+use crate::channels::{Channel, Source};
 
 const MOST_BYTES: u64 = 4096;
 const MOST_CHANNELS: usize = 64;
@@ -13,9 +15,9 @@ const MOST_PACKAGES: usize = 64;
 const LABEL: usize = 7;
 const NAME: usize = 23;
 const HELP: usize = 90;
-/// What the radio's program of each of the four receivers accepts; it checks that again
+/// What the radio's program of each of the three receivers accepts; it checks that again
 const RADIO: std::ops::RangeInclusive<i32> = 5470..=5969;
-const ENGINES: [&str; 4] = ["analog", RAVEN, "fpvos", "open_ofdm"];
+const ENGINES: [&str; 3] = ["analog", "fpvos", "open_ofdm"];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct File {
@@ -26,7 +28,7 @@ pub struct File {
     pub rows: Vec<Vec<(String, i32)>>,
 }
 
-/// What a package brought for one of the four receivers
+/// What a package brought for one of the three receivers
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Brought {
     pub engine: &'static str,
@@ -116,16 +118,16 @@ fn read(file: &Path) -> Option<Result<File, String>> {
     Some(text.and_then(|t| String::from_utf8(t).map_err(|_| "is not text".into())).and_then(|t| File::parse(&t)))
 }
 
-/// `mods`: the folder of the installed packages. Also lines for the log
-pub fn look(mods: &Path) -> (Vec<Brought>, Vec<String>) {
+/// `mods`: the folder of the installed packages; `modules`: those with a folder of their own on /data. Also lines for the log
+pub fn look(mods: &Path, modules: &[Module]) -> (Vec<Brought>, Vec<String>) {
     let (mut all, mut log) = (Vec::<Brought>::new(), Vec::new());
-    let mut names: Vec<_> = fs::read_dir(mods).into_iter().flatten().flatten().map(|e| e.file_name()).collect();
-    names.sort();
-    for name in names.iter().take(MOST_PACKAGES) {
-        let Some(what) = read(&mods.join(name).join("assets/receiver.txt")) else { continue };
-        let name = name.to_string_lossy();
+    let inside = fs::read_dir(mods).into_iter().flatten().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()));
+    let mut packages: Vec<_> = inside.chain(modules.iter().map(|m| (m.name.clone(), m.folder.clone()))).collect();
+    packages.sort();
+    for (name, folder) in packages.iter().take(MOST_PACKAGES) {
+        let Some(what) = read(&folder.join("assets/receiver.txt")) else { continue };
         // a file with a fault does not say reliably whose it is: its folder does
-        let owner = ENGINES.into_iter().find(|e| part_of(e) == name);
+        let owner = ENGINES.into_iter().find(|e| *e == name.as_str());
         let engine = what.as_ref().map_or(owner, |f| ENGINES.into_iter().find(|e| *e == f.source));
         if let Err(why) = &what {
             log.push(format!("{name}: receiver.txt: {why}"));
@@ -211,21 +213,26 @@ mod tests {
         };
         fs::create_dir_all(root.path("airdrop")).unwrap();
         put("fpvos", GOOD);
-        put("twotoz_analog", "receiver=1\n");
+        put("analog", "receiver=1\n");
+        // left on /data by a version before
+        put("twotoz_analog", &GOOD.replace("fpvos", "raven"));
         put("wifi", &GOOD.replace("fpvos", "wifi"));
         put("open_ofdm", &"x".repeat(5000));
-        let (all, log) = look(root.as_ref());
-        assert_eq!(all.iter().map(|b| (b.engine, b.what.is_ok())).collect::<Vec<_>>(), [("fpvos", true), ("open_ofdm", false), ("raven", false)]);
-        assert_eq!(log.len(), 3, "{log:?}");
+        let (all, log) = look(root.as_ref(), &[]);
+        assert_eq!(all.iter().map(|b| (b.engine, b.what.is_ok())).collect::<Vec<_>>(), [("analog", false), ("fpvos", true), ("open_ofdm", false)]);
+        assert_eq!(log.len(), 4, "{log:?}");
         let no = |engine, source, label| refusal(&all, engine, source, label);
-        assert_eq!((no("fpvos", Source::Fpvos, "CH 15"), no("analog", Source::Analog, "R5")), (None, None));
+        assert_eq!(no("fpvos", Source::Fpvos, "CH 15"), None);
         assert_eq!(no("fpvos", Source::Fpvos, "CH 24").unwrap(), "fpvOS: channel CH 24 not available. Select another");
         assert_eq!(no("open_ofdm", Source::Hdzero, "R1").unwrap(), "HDZero not available: package error: too large");
-        assert!(no(RAVEN, Source::Analog, "R5").unwrap().contains("source is missing"));
+        assert!(no("analog", Source::Analog, "R5").unwrap().contains("source is missing"));
         put("wifi", GOOD);
-        let (all, _) = look(root.as_ref());
+        let (all, _) = look(root.as_ref(), &[]);
         assert!(refusal(&all, "fpvos", Source::Fpvos, "CH 15").unwrap().ends_with("duplicate package"));
-        assert_eq!(look(&root.path("nowhere")), (vec![], vec![]));
+        assert_eq!(look(&root.path("nowhere"), &[]), (vec![], vec![]));
+        let module = |name: &str| Module { name: name.into(), version: "1".into(), folder: root.path("fpvos") };
+        let (all, log) = look(&root.path("nowhere"), &[module("home"), module("fpvos")]);
+        assert_eq!((all.len(), log.len()), (1, 1), "a module brings its own; the same receiver twice is told: {log:?}");
     }
 
     /// Until the packages bring them there are two lists
@@ -233,13 +240,12 @@ mod tests {
     fn the_packages_say_what_home_says() {
         for (text, source) in [
             (include_str!("../testdata/receivers/analog.txt"), Source::Analog),
-            (include_str!("../testdata/receivers/raven.txt"), Source::Analog),
             (include_str!("../testdata/receivers/fpvos.txt"), Source::Fpvos),
             (include_str!("../testdata/receivers/hdzero.txt"), Source::Hdzero),
         ] {
             let (f, a) = (File::parse(text).unwrap(), source.about());
             assert_eq!((f.kept(), &*f.usual, &*f.help), (a.channels, a.usual, a.help));
-            assert!(f.source == RAVEN || (&*f.source, &*f.name) == (a.id, a.name));
+            assert_eq!((&*f.source, &*f.name), (a.id, a.name));
         }
     }
 }

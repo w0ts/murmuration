@@ -155,11 +155,28 @@ static void put_file(const char *dir, const char *name, const char *text) {
 static const char *file(const char *dir, const char *name) {
     static char p[256], out[1024];
     path_of(p, sizeof p, dir, name);
-    slurp(p, out, sizeof out);
+    const int fd = open(p, O_RDONLY | O_CLOEXEC);
+    const ssize_t n = fd < 0 ? 0 : read(fd, out, sizeof out - 1);
+    if (fd >= 0) close(fd);
+    out[n > 0 ? n : 0] = 0;
     return out;
 }
 
+/* On in this power-on, or in an earlier one, or not (mode_now.h) */
+static void is_now(const char *dir, const char *boot) {
+    char p[256];
+    path_of(p, sizeof p, dir, TG_BACKPACK_ANALOG_ON_FILE);
+    unlink(p);
+    if (boot) put_file(dir, TG_BACKPACK_ANALOG_ON_FILE, boot);
+}
+static void now_on(const char *dir) {
+    char boot[64];
+    mode_line(MODE_BOOT_ID, boot, sizeof boot);
+    is_now(dir, boot);
+}
+
 static void acting(const char *dir) {
+    is_now(dir, NULL);
     char said[96];
     msg_t_ r5 = { .kind = MSG_CHANNEL, .band = 'R', .channel = 4, .mhz = 5806 };
     put_file(dir, "analog.conf", "mode=0\nband=R\nchannel=0\nfreq_mhz=5658\nlocked=1\nother=kept\n");
@@ -169,11 +186,22 @@ static void acting(const char *dir) {
     CHECK(!*file(dir, "analog.cmd"), "analog off: no command, which would start it");
 
     put_file(dir, "analog.conf", "mode=1\nband=R\nchannel=0\nfreq_mhz=5658\nlocked=1\n");
+    is_now(dir, "another power-on");
+    act_channel(dir, &r5, said, sizeof said);
+    CHECK(!*file(dir, "analog.cmd") && strstr(said, "kept for analog"), "on before the goggles were off: no command");
+    put_file(dir, "analog.conf", "mode=0\nband=R\nchannel=0\nfreq_mhz=5658\nlocked=1\n");
+    now_on(dir);
     act_channel(dir, &r5, said, sizeof said);
     CHECK(!strcmp(file(dir, "analog.cmd"), "set-mode analog band R ch 5 freq 5806\n"), "analog on: tuned");
     put_file(dir, "analog.cmd", "");
     act_channel(dir, &r5, said, sizeof said);
     CHECK(!*file(dir, "analog.cmd"), "the same again tunes nothing");
+    put_file(dir, "analog.home", "1");          /* the home screen has sent another one, which is not in the conf yet */
+    act_channel(dir, &r5, said, sizeof said);
+    CHECK(!strcmp(file(dir, "analog.cmd"), "set-mode analog band R ch 5 freq 5806\n") && !*file(dir, "analog.home"), "back to the old one: tuned");
+    put_file(dir, "analog.cmd", "");
+    act_channel(dir, &r5, said, sizeof said);
+    CHECK(!*file(dir, "analog.cmd"), "and once only");
 
     char cmd[256];
     msg_t_ r1 = { .kind = MSG_CHANNEL, .band = 'R', .channel = 0, .mhz = 5658 };
@@ -197,9 +225,44 @@ static void acting(const char *dir) {
     act_record(dir, 0, said, sizeof said);
     CHECK(!strcmp(file(dir, "rec-toggle"), "off") && !strcmp(said, "REC stop passed to Analog FPV"), "stop");
     put_file(dir, "rec-toggle", "");
-    put_file(dir, "analog.conf", "mode=0\n");
+    is_now(dir, NULL);
     act_record(dir, 1, said, sizeof said);
     CHECK(!*file(dir, "rec-toggle") && strstr(said, "analog is off"), "analog off records nothing");
+}
+
+/* The rules of the core for its settings: the good lines stay, a copy first, and what cannot be read is left alone */
+static void damaged(const char *dir) {
+    static const char whole[] = "mode=1\nother=kept\nx=\0\0\0\nlast=kept\n";
+    char p[256], c[256], said[96], was[64];
+    const msg_t_ r5 = { .kind = MSG_CHANNEL, .band = 'R', .channel = 4, .mhz = 5806 };
+    path_of(p, sizeof p, dir, "analog.conf");
+    path_of(c, sizeof c, dir, "analog.conf.broken");
+    unlink(c);
+    CHECK(replace(p, whole, sizeof whole - 1) == 0, "a damaged one");
+    act_channel(dir, &r5, said, sizeof said);
+    CHECK(strstr(file(dir, "analog.conf"), "mode=1\nother=kept\nlast=kept\nband=R\nchannel=4\n"), "behind a zero nothing is lost");
+    const int fd = open(c, O_RDONLY);
+    CHECK(fd >= 0 && read(fd, was, sizeof was) == (ssize_t)sizeof whole - 1 && !memcmp(was, whole, sizeof whole - 1), "the copy");
+    if (fd >= 0) close(fd);
+    act_channel(dir, &r5, said, sizeof said);
+    CHECK(strstr(said, "already there"), "whole again");
+
+    put_file(dir, "rec-toggle", "");
+    CHECK(replace(p, "\0\0\nmode=1\n", 10) == 0, "another one");
+    now_on(dir);
+    act_record(dir, 1, said, sizeof said);
+    CHECK(!strcmp(file(dir, "rec-toggle"), "on"), "record: analog is on, whatever the file is");
+    path_of(c, sizeof c, dir, "analog.conf.broken2");
+    CHECK(access(c, F_OK) != 0, "only looked at: no copy");
+
+    if (geteuid() != 0) {
+        put_file(dir, "analog.conf", "mode=0\nother=kept\n");
+        chmod(p, 0);
+        act_channel(dir, &r5, said, sizeof said);
+        chmod(p, 0644);
+        CHECK(strstr(said, "cannot be read") && !strcmp(file(dir, "analog.conf"), "mode=0\nother=kept\n"), "one that cannot be read stays");
+    }
+    unlink(p);
 }
 
 static void radio_rec(void) {
@@ -607,7 +670,7 @@ static void in_the_air(const char *dir) {
     CHECK(!air_dji_clear(&why) && !air_ground(&why), "Home has said nothing: not known");
     static const struct { const char *said, *why; } v[] = {
         { "linked=0\narmed=0\nlost=0", NULL }, { "linked=1\narmed=0\nlost=0", "DJI drone connected" }, { "linked=1\narmed=1\nlost=0", "DJI drone armed" },
-        { "linked=0\narmed=1\nlost=0", "DJI drone armed" }, { "linked=0\narmed=-1\nlost=3", "DJI drone lost" }, { "linked=-1\narmed=0\nlost=0", "DJI link not known" },
+        { "linked=0\narmed=1\nlost=0", "DJI drone armed" }, { "linked=0\narmed=-1\nlost=3\naloft=3", "DJI drone lost while armed" }, { "linked=0\narmed=-1\nlost=1\naloft=0\nlosses=1\nowes=1", NULL }, { "linked=-1\narmed=0\nlost=0", "DJI link not known" },
         { "linked=0\narmed=-1\nlost=0", "DJI link not known" }, { "linked=0\narmed=0", "DJI link not known" }, { "", "DJI link not known" } };
     for (size_t i = 0; i < sizeof v / sizeof *v; i++) {
         snprintf(text, sizeof text, "boot=%spid=%d\n%s\nat=%lld\n", boot, (int)getppid(), v[i].said, (long long)tg_dji_now_ms());
@@ -751,6 +814,26 @@ static void for_home(const char *dir) {
     CHECK(l.number == 1 && link_now(&l, t) == LINK_UNKNOWN, "back soon: the same one, looked at anew");
     link_take(&l, 99, t += 11000);
     CHECK(l.number == 2, "back later: another one");
+
+    /* what the aircraft calls itself: with its link, never with the next one */
+    link_t_ r3 = { 0 };
+    CHECK(!link_craft(&r3, ""), "not said");
+    for (int i = 0; i < 14; i++) link_take(&r3, 99, t += 240);
+    home_link(&r3, t);
+    CHECK(heard_at_home(fd, got, sizeof got) > 0 && heard_at_home(fd, got, sizeof got) < 0, "never said: only the link");
+    CHECK(link_craft(&r3, "Kestrel 5") && !link_craft(&r3, "Kestrel 5") && !link_craft(&r3, ""), "news once");
+    home_link(&r3, t);
+    CHECK(heard_at_home(fd, got, sizeof got) > 0 && !strcmp(got, "elrs on 1"), "the link first");
+    CHECK(heard_at_home(fd, got, sizeof got) > 0 && !strcmp(got, "craft Kestrel 5"), "and Home is told the name");
+    home_link(&r3, t + 5000);
+    CHECK(heard_at_home(fd, got, sizeof got) > 0 && !strcmp(got, "elrs unknown") && heard_at_home(fd, got, sizeof got) < 0, "the link is not known: no name");
+    link_take(&r3, 0, t += 240);
+    for (int i = 0; i < 14; i++) link_take(&r3, 99, t += 240);
+    home_link(&r3, t);
+    CHECK(heard_at_home(fd, got, sizeof got) > 0 && heard_at_home(fd, got, sizeof got) < 0, "the aircraft went, and one came: which one is not known");
+    link_craft(&r3, "Merlin");
+    link_take(&r3, 99, t += 20000);
+    CHECK(!*r3.craft, "the same after a silence");
     close(fd);
     unlink(at.sun_path);
 
@@ -763,6 +846,74 @@ static void for_home(const char *dir) {
     c[5] = 0;
     CHECK(feed(&s, p, packet(p, MSP_ELRS_CRSF_TLM, c, 14), &m) == 1 && m.kind == MSG_OTHER, "a wrong checksum: nothing");
     CHECK(feed(&s, p, packet(p, MSP_ELRS_CRSF_TLM, c, 9), &m) == 1 && m.kind == MSG_OTHER, "cut off: nothing");
+
+    /* what the flight controller says of arming, in its flight mode */
+    static const struct { const char *mode; int arm; } says[] = {
+        { "AIR", 1 }, { "AIR*", 0 }, { "ACRO*", 0 }, { "WAIT*", 0 }, { "ANGL!", 0 }, { "ANGL?", 0 }, { "ANGL", 1 }, { "!FS!", -1 }, { "!FS!*", 0 },
+        { "OK", 0 }, { "!ERR", 0 }, { "WAIT", 0 }, { "TURT", 1 }, { "", -1 } };
+    for (size_t i = 0; i < sizeof says / sizeof *says; i++) {
+        uint8_t f[24] = { 0xc8, 0, 0x21 };
+        const size_t k = strlen(says[i].mode) + 1;      /* with its end */
+        memcpy(f + 3, says[i].mode, k);
+        f[1] = (uint8_t)(k + 2);
+        f[3 + k] = crc8_d5(f + 2, k + 1);
+        CHECK(feed(&s, p, packet(p, MSP_ELRS_CRSF_TLM, f, k + 4), &m) == 1 && m.kind == MSG_LINK && m.quality == -1 && m.arm == says[i].arm, says[i].mode);
+    }
+    c[5] = 87;
+    CHECK(feed(&s, p, packet(p, MSP_ELRS_CRSF_TLM, c, 14), &m) == 1 && m.kind == MSG_LINK && m.arm == -1, "link statistics say nothing of arming");
+    static const struct { uint8_t d[28]; size_t n; const char *is; } names[] = {
+        { { 0xea, 0xc8, 0x30, 9, 10, 'K', 'e', 's', 't', 'r', 'e', 'l', ' ', '5' }, 14, "Kestrel 5" },
+        { { 0xea, 0xc8, 0x3f, 16, 10, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p' }, 21, "abcdefghijklmnop" },
+        { { 0xea, 0xc8, 0x30, 1, 10, 'A', 0, 0 }, 8, "A" },                    /* more than its size: passed over */
+        { { 0xea, 0xc8, 0x30, 0, 10 }, 5, "" }, { { 0xea, 0xc8, 0x30, 3, 10, 'A' }, 6, "" }, { { 0xea, 0xc8, 0x30, 3 }, 4, "" },
+        { { 0xea, 0xc8, 0x30, 1, 11, 'A' }, 6, "" }, { { 0xea, 0xc8, 0xb0, 1, 10, 'A' }, 6, "" }, { { 0xea, 0xc8, 0x20, 1, 10, 'A' }, 6, "" },
+        { { 0xea, 0xc8, 0x30, 2, 10, 'A', 0x1b }, 7, "" },
+        { { 0xea, 0xc8, 0x30, 17, 10, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q' }, 22, "" },
+        { { 0xea, 0xec, 0x30, 1, 10, 'A' }, 6, NULL } };                       /* of the receiver, not of the flight controller */
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+        uint8_t c[40] = { 0xc8, (uint8_t)(names[i].n + 2), 0x7b };
+        memcpy(c + 3, names[i].d, names[i].n);
+        c[3 + names[i].n] = crc8_d5(c + 2, names[i].n + 1);
+        const int got_it = feed(&s, p, packet(p, MSP_ELRS_CRSF_TLM, c, names[i].n + 4), &m);
+        CHECK(got_it == 1 && m.kind == (names[i].is ? MSG_LINK : MSG_OTHER), "an answer over telemetry");
+        CHECK(!names[i].is || (m.quality == -1 && !strcmp(m.craft, names[i].is)), "the craft name in it");
+    }
+    for (int n = 0; n < 16; n++) {      /* the low digit counts the radio's questions */
+        uint8_t c[] = { 0xc8, 8, 0x7b, 0xea, 0xc8, (uint8_t)(0x30 | n), 1, 10, 'A', 0 };
+        c[9] = crc8_d5(c + 2, 7);
+        CHECK(feed(&s, p, packet(p, MSP_ELRS_CRSF_TLM, c, sizeof c), &m) == 1 && m.kind == MSG_LINK && !strcmp(m.craft, "A"), "any number of a question");
+    }
+    for (int c0 = 'A'; c0 <= 'Z'; c0++) {      /* one letter there, two promised: what lies behind it is not a name, letter or not */
+        uint8_t c[] = { 0xc8, 8, 0x7b, 0xea, 0xc8, 0x30, 2, 10, (uint8_t)c0, 0 };
+        c[9] = crc8_d5(c + 2, 7);
+        CHECK(feed(&s, p, packet(p, MSP_ELRS_CRSF_TLM, c, sizeof c), &m) == 1 && !*m.craft, "a name that is cut off");
+    }
+    for (int b = 0; b < 256; b++) {
+        uint8_t c[] = { 0xc8, 9, 0x7b, 0xea, 0xc8, 0x30, 2, 10, 'A', (uint8_t)b, 0 };
+        c[10] = crc8_d5(c + 2, 8);
+        CHECK(feed(&s, p, packet(p, MSP_ELRS_CRSF_TLM, c, sizeof c), &m) == 1 && !*m.craft == (b < ' ' || b > '~'), "only what can be printed");
+    }
+    /* `bench craft Kestrel 5` of our ESP32-S3 program (craft-name/board/esp32/main/bench.c), as it goes into the air */
+    static const uint8_t bench[] = { 0x24, 0x58, 0x3c, 0x00, 0x11, 0x00, 0x12, 0x00, 0xc8, 0x10, 0x7b, 0xea, 0xc8, 0x30, 0x09, 0x0a, 'K', 'e', 's', 't', 'r', 'e', 'l', ' ', '5', 0x59, 0xa5 };
+    CHECK(feed(&s, bench, sizeof bench, &m) == 1 && m.kind == MSG_LINK && !strcmp(m.craft, "Kestrel 5") && m.arm == -1, "the board's name");
+    CHECK(feed(&s, p, packet(p, MSP_RECORDING_STATE, (const uint8_t[]){ 1, 0, 0 }, 3), &m) == 1 && m.kind == MSG_RECORD && m.arm == -1, "nor does the recording switch");
+    memset(&l, 0, sizeof l);
+    char pace[96];
+    CHECK(link_arm(&l, 0, 1000) && !link_arm(&l, 0, 2000) && link_arm(&l, 1, 6000) && l.arms == 3 && l.arm_at == 6000, "another word, and how many");
+    CHECK(!link_pace(&l, 60999, pace, sizeof pace), "not each second");
+    CHECK(link_pace(&l, 61000, pace, sizeof pace) && strstr(pace, "every 2500 ms, longest gap 4000 ms"), "how far apart they are");
+    CHECK(!link_pace(&l, 200000, pace, sizeof pace), "none came since");
+
+    /* a flight controller that never says "disarmed" is not known as armed */
+    memset(&l, 0, sizeof l);
+    link_take(&l, -1, 1000);
+    CHECK(!link_arm(&l, 1, 1000) && !link_arm(&l, 1, 2000) && !l.arms, "armed without the sign before: no word");
+    CHECK(link_arm(&l, 0, 3000) && link_arm(&l, 1, 4000) && l.arms == 2 && l.armed, "with it: armed");
+    link_take(&l, -1, 5000);
+    CHECK(!link_arm(&l, 1, 5000) && l.arms == 3 && l.arm_at == 5000, "and again, within one link");
+    link_take(&l, -1, 20000);
+    CHECK(!link_arm(&l, 1, 20000) && l.arms == 3 && l.arm_at == 5000, "another link, maybe another drone: not before it has said it, too");
+    CHECK(link_arm(&l, 0, 21000) && link_arm(&l, 1, 22000), "then again");
 }
 
 /* What the goggles send: SET_PTR as ExpressLRS's head trackers build it (tools/elrs_backpack.py of g3-elrs-headtracker,
@@ -938,6 +1089,7 @@ int main(int argc, char **argv) {
     parsing();
     espnow();
     acting(argv[1]);
+    damaged(argv[1]);
     radio_rec();
     osd_messages(argv[1]);
     sharing(argv[1]);

@@ -534,7 +534,7 @@ class App {
     mine.p = (async () => {
       let link: ControlLink;
       try {
-        link = await connectAdb(dev, serverOf(await this.loadBundle()), Role.WEB_APP, CLIENT);
+        link = await connectAdb(dev, serverOf(await this.loadBundle()), Role.WEB_APP, CLIENT, (line) => this.log(line));
       } catch (e) {
         // goggles that stay enforcing: refused once, with why; nothing retries it (a retry
         // cannot change it), the page lets go of the goggles

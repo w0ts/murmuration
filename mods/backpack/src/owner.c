@@ -61,10 +61,11 @@ int owner_marked(void) {
 static void record_path(const char *run, char *p, size_t n) { snprintf(p, n, "%s/" TG_BACKPACK_RADIO_RESTORE_FILE, run); }
 
 int owner_record_save(const char *run, const owner_record_t *r) {
-    char p[256], tmp[264], id[64], text[160];
+    char p[256], tmp[264], id[64], text[200];
     if (!owner_boot_id(id, sizeof id)) return -1;
     id[strcspn(id, "\n")] = 0;
     int n = snprintf(text, sizeof text, "boot=%s\nstock=%d\n", id, r->stock ? 1 : 0);
+    if (r->driver) n += snprintf(text + n, sizeof text - (size_t)n, "driver=%llu\n", (unsigned long long)r->driver);
     if (r->has_mac)
         snprintf(text + n, sizeof text - (size_t)n, "mac=%02x%02x%02x%02x%02x%02x\n", r->mac[0], r->mac[1], r->mac[2], r->mac[3],
                  r->mac[4], r->mac[5]);
@@ -90,10 +91,11 @@ int owner_record_load(const char *run, owner_record_t *r) {
     close(fd);
     text[k > 0 ? k : 0] = 0;
     owner_boot_id(id, sizeof id);
-    const char *b = strstr(text, "boot="), *s = strstr(text, "stock="), *m = strstr(text, "mac=");
+    const char *b = strstr(text, "boot="), *s = strstr(text, "stock="), *d = strstr(text, "driver="), *m = strstr(text, "mac=");
     const size_t idn = strcspn(id, "\n");
     if (!b || !*id || strncmp(b + 5, id, idn) || b[5 + idn] != '\n') return -1;     /* another boot's */
     if (s) r->stock = s[6] == '1';
+    if (d) r->driver = strtoull(d + 7, NULL, 10);
     if (m) {
         unsigned v[6];
         if (sscanf(m + 4, "%2x%2x%2x%2x%2x%2x", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) {

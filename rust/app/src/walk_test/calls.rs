@@ -23,12 +23,13 @@ pub(super) fn all(w: &World) {
     a_button_in_the_moment_of_the_move(w);
     counters(w);
     backpack(w);
+    chosen_by_its_craft_name(w);
     keys_of_radios(w);
     w.away("data/home/radios");
     w.away("data/home/settings");
 }
 
-fn made(counter: u32, flags: u8, name: &str) -> Vec<u8> {
+pub(super) fn made(counter: u32, flags: u8, name: &str) -> Vec<u8> {
     let mut signed = vec![1, 1];
     signed.extend(counter.to_le_bytes());
     signed.extend([flags, 99, 0]);
@@ -44,7 +45,7 @@ fn link(w: &World, says: &str) {
 }
 
 /// As the Backpack does (mods/backpack/src/home.c): it never waits for Home. Linux may keep only ten for it, and refuses the others
-fn send(w: &World, data: &[u8]) -> bool {
+pub(super) fn send(w: &World, data: &[u8]) -> bool {
     let from = UnixDatagram::unbound().unwrap();
     from.set_nonblocking(true).unwrap();
     from.send_to(data, w.0.join("run/home/drone.sock")).is_ok()
@@ -52,10 +53,14 @@ fn send(w: &World, data: &[u8]) -> bool {
 
 /// Paired, switched on, nobody in the air
 fn ready(w: &World) -> App {
+    ready_with(w, FLEET_WITH_RADIO)
+}
+
+pub(super) fn ready_with(w: &World, fleet: &str) -> App {
     w.put("data/home/radios", &format!("radio=1|0|{}\n", "5a".repeat(32)));
     let mut app = w.fresh(Air::Nothing);
     link(w, FREE);
-    app.fleet = home_pages::fleet::parse(FLEET_WITH_RADIO);
+    app.fleet = home_pages::fleet::parse(fleet);
     turn_on(&mut app, Phase::On);
     later(&mut app, 2000);
     app.search.put_away();
@@ -69,14 +74,14 @@ fn turn_on(app: &mut App, phase: Phase) {
 }
 
 /// Two calls, as the radio sends them
-fn calls(w: &World, app: &mut App, from: u32) {
+pub(super) fn calls(w: &World, app: &mut App, from: u32) {
     for n in from..from + 2 {
         send(w, &made(n, 1, "whoop"));
         later(app, 200);
     }
 }
 
-fn offered(app: &mut App) -> Vec<usize> {
+pub(super) fn offered(app: &mut App) -> Vec<usize> {
     app.with_home(|h| h.calls.on.clone())
 }
 
@@ -93,7 +98,7 @@ fn not_offered(w: &World) {
     let states = [
         "linked=1\narmed=0\nlost=0\nheard=1\n",
         "linked=1\narmed=1\nlost=0\nheard=1\n",
-        "linked=0\narmed=-1\nlost=1\nheard=1\n",
+        "linked=0\narmed=-1\nlost=1\naloft=1\nheard=1\n",
         "linked=0\narmed=-1\nlost=0\n",
         "linked=-1\n",
     ];
@@ -356,6 +361,36 @@ fn backpack(w: &World) {
     app.parts.list[own].fields.iter_mut().filter(|f| f.key == "radio_call").for_each(|f| f.value = "on".into());
     later(&mut app, 400);
     assert!(app.own_setting("radio_call") == "on" && !door(w));
+}
+
+/// The craft name over ELRS: the joystick goes to that drone, and nothing starts. Never while something receives, or armed
+fn chosen_by_its_craft_name(w: &World) {
+    const LIST: &str = "craft=analog|R5|Swift 75\ncraft=analog|F4|Kestrel\nown_name=KESTREL\ncraft=fpvos|CH 15|Martin\nown_name=MARTIN\n";
+    let says = |app: &mut App, name: &[u8]| super::drones::drone_says(w, app, name, 2000);
+    let mut app = ready_with(w, LIST);
+    let was = w.want();
+    says(&mut app, b"KESTREL");
+    assert_eq!((offered(&mut app), app.focus.line, app.focus.at), (vec![1], home_pages::first::Line::Craft, 1));
+    assert_eq!((w.want(), app.receive.doing), (was.clone(), Doing::Idle), "it starts nothing");
+    // another drone: the joystick goes once more
+    says(&mut app, b"MARTIN");
+    assert_eq!((offered(&mut app), app.focus.at, w.want()), (vec![2], 2, was));
+    // armed
+    let mut app = ready_with(w, LIST);
+    let focus = app.focus;
+    w.put("run/radio/flying", "1\n");
+    later(&mut app, 400);
+    says(&mut app, b"MARTIN");
+    assert_eq!((offered(&mut app), app.focus), (vec![], focus));
+    w.away("run/radio/flying");
+    // a picture is there
+    let (mut app, lock) = w.analog();
+    app.fleet = home_pages::fleet::parse(LIST);
+    super::drones::backpack_on(&mut app);
+    let (was, focus) = (w.want(), app.focus);
+    says(&mut app, b"MARTIN");
+    assert_eq!((offered(&mut app), app.focus, w.want(), app.is_running()), (vec![], focus, was, true));
+    drop(lock);
 }
 
 fn keys_of_radios(w: &World) {

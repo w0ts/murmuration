@@ -2,8 +2,7 @@
 //! the user trusts, is login data on the screen, is a recording written. Some of it goes through many files or waits for another
 //! program, so none of it runs in the thread that sends: that one reads the last answers, and an old one opens nothing.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -30,7 +29,6 @@ pub struct Around {
     pub rights: Rights,
     /// Whether the network is the one that the user trusts. `None`: the Wi-Fi's program was silent, and may only have been busy.
     pub trust: Option<bool>,
-    pub is_secret: bool,
     /// The sharing service knows that we are there.
     pub is_there: bool,
 }
@@ -42,7 +40,6 @@ impl Around {
             may: May::Not("Starting".into()),
             rights: Rights::none(),
             trust: Some(false),
-            is_secret: true,
             is_there: false,
         }
     }
@@ -59,10 +56,9 @@ pub struct Checks {
 /// Where it looks.
 pub struct Places {
     pub card: Sources,
-    pub root: PathBuf,
     pub share: Share,
     /// Ours, for the sharing service.
-    pub port: u16,
+    pub port: Arc<AtomicU16>,
     pub trusted: Arc<Mutex<Option<Trusted>>>,
 }
 
@@ -81,6 +77,7 @@ impl Checks {
             at,
             look,
             serves: None,
+            served: 0,
             before: None,
             silent: None,
         };
@@ -102,6 +99,8 @@ struct Asker {
     uses: Arc<AtomicUsize>,
     look: Duration,
     serves: Option<Serves>,
+    /// The port that it knows.
+    served: u16,
     /// The last rights. `None`: the sharing service did not answer the last time.
     before: Option<Rights>,
     /// Since when the Wi-Fi's program says nothing.
@@ -111,8 +110,10 @@ struct Asker {
 impl Asker {
     fn around(&mut self) -> Around {
         // the sharing service begins after us, and may begin again
-        if !self.serves.as_ref().is_some_and(Serves::holds) {
-            self.serves = self.at.share.serves(self.at.port);
+        let port = self.at.port.load(Ordering::Relaxed);
+        if port != self.served || !self.serves.as_ref().is_some_and(Serves::holds) {
+            self.serves = self.at.share.serves(port);
+            self.served = port;
         }
         // the answer below counts it already
         let uses = self.uses.load(Ordering::Relaxed);
@@ -123,7 +124,6 @@ impl Asker {
             trust: self.trust(),
             is_there: self.serves.is_some(),
             // the last one: it changes the fastest
-            is_secret: is_secret(&self.at.root),
         }
     }
 

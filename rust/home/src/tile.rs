@@ -2,12 +2,12 @@
 
 use home_ui::Key;
 
-use crate::channels::{part_of, Source};
+use crate::channels::Source;
 use crate::dji_page;
 use crate::home::{Home, Place, Wish};
 use crate::rows::{Page, Row};
 
-const MOVE: i32 = 1;
+pub(crate) const MOVE: i32 = 1;
 const EDIT: i32 = 2;
 const REMOVE: i32 = 3;
 const CHANNELS: i32 = 4;
@@ -32,7 +32,7 @@ fn move_row<'a>() -> Row<'a> {
 }
 
 fn settings(h: &Home, source: Source) -> Option<usize> {
-    h.parts.place(part_of(h.engine(source)?))
+    h.parts.place(h.engine(source)?)
 }
 
 /// On the page of the receiver, too (receiver_pages.rs)
@@ -46,8 +46,13 @@ pub(crate) fn look_row<'a>(h: &Home, id: i32) -> Row<'a> {
     Row::new(id, "Search for fpvOS").help("About 10 seconds").value(value)
 }
 
+/// A receiver, or a drone of one, that is not in what is loaded: only an address on the web page leads there
+fn is_missing(h: &Home, at: usize) -> bool {
+    source(at).map_or_else(|| h.drone(at).is_none(), |s| h.engine(s).is_none() && h.receives().is_none_or(|c| c.source != s))
+}
+
 pub fn page<'a>(h: &'a Home, at: usize) -> Page<'a> {
-    if let Some(source) = source(at) {
+    if let Some(source) = source(at).filter(|_| !is_missing(h, at)) {
         let about = source.about();
         let mut page = Page::new(about.name, about.help);
         page.rows.extend((h.receivers().len() > 1).then(move_row));
@@ -60,10 +65,10 @@ pub fn page<'a>(h: &'a Home, at: usize) -> Page<'a> {
         }
         return page;
     }
-    let Some(craft) = h.fleet.crafts.get(at) else { return Page::new("Not available", "Not in the list.") };
+    let Some(craft) = h.drone(at) else { return Page::new("Not available", "Not in the list.") };
     let mut page = Page::new(&*craft.name, craft.sub());
-    page.rows.extend((h.fleet.crafts.len() > 1).then(move_row));
-    page.rows.push(Row::new(EDIT, "Edit").help("Name, receiver and channel"));
+    page.rows.extend((h.drones().len() > 1).then(move_row));
+    page.rows.push(Row::new(EDIT, "Edit").help("Name, receiver, channel, photo"));
     page.rows.push(Row::new(REMOVE, "Remove").help("From list only"));
     if craft.source == Source::Fpvos && h.search.possible {
         page.rows.push(look_row(h, LOOK));
@@ -72,7 +77,7 @@ pub fn page<'a>(h: &'a Home, at: usize) -> Page<'a> {
 }
 
 pub fn press(h: &Home, at: usize, id: i32, key: Key) -> Vec<Wish> {
-    if key != Key::Ok {
+    if key != Key::Ok || is_missing(h, at) {
         return vec![];
     }
     match (id, source(at)) {

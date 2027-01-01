@@ -1,0 +1,14 @@
+<!-- The mod's logo: tinkerglass's two lenses with fpvOS's name, colours and cut corners. Outlines only, so it looks the same everywhere. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 260" width="860" height="260" role="img" aria-label="fpvOS for tinkerglass">
+  <rect width="860" height="260" rx="28" fill="#062033"/>
+  <g fill="none" stroke-width="20">
+    <path stroke="#fff" stroke-opacity=".4" d="M197 70H231L253 92V148L231 170H197L175 148V92Z"/>
+    <path stroke="#a8ff00" d="M79 70H113L135 92V148L113 170H79L57 148V92Z"/>
+    <path stroke="#fff" d="M330 180V92L352 70H384M302 108H376"/>
+    <path stroke="#fff" d="M412 216V106H460L482 128V148L460 170H412"/>
+    <path stroke="#a8ff00" d="M642 70H678L700 92V148L678 170H642L620 148V92Z"/>
+    <path stroke="#a8ff00" d="M804 104V92L782 70H752L730 92V102L746 118H788L804 134V148L782 170H752L730 148V136"/>
+  </g>
+  <path fill="#a8ff00" d="M89 104H103L112 113V127L103 136H89L80 127V113Z"/>
+  <path fill="#fff" d="M500 96H523L547 156L571 96H594L559 180H535Z"/>
+</svg>

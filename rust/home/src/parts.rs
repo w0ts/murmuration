@@ -7,11 +7,14 @@ use std::borrow::Cow;
 
 use home_ui::contract::{FILE_LOG, PATH_LOG, PATH_RUN};
 
-use crate::behind::{self, BLUR, BLURS_BEFORE, BLUR_BEFORE, DARKNESS_BEFORE, THROUGH};
-use crate::channels::part_of;
+use crate::behind::{self, BLUR, BLURS_BEFORE, BLUR_BEFORE, BLUR_PERCENT, DARKNESS, DARKNESS_BEFORE, THROUGH, THROUGH_BEFORE};
 use crate::field::{self, Field, Kind};
-use crate::logs::{self, Level, Line};
+use crate::fpvos::power::Shown;
+use crate::logs::{self, Line};
+use crate::region::Here;
 
+pub(crate) use files::name_of;
+pub(crate) use live::ask as request;
 pub use live::screen_is_taken;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,6 +89,17 @@ pub struct Part {
     pub fields: Vec<Field>,
     /// Name and file of each log it keeps for itself
     pub logs: Vec<(String, String)>,
+    /// Only fpvOS: what the air unit may do
+    pub region: Option<Here>,
+    /// Only fpvOS: its session's power and bandwidth
+    pub held: Shown,
+    /// What a slider in a browser has moved, and is not kept yet: it counts here already
+    pub moved: Vec<(String, String)>,
+    /// The settings that the drone that is on keeps for itself: they count here in place of the kept ones, and `set` changes them there.
+    /// `None`: it has none that can be, and the kept one counts until it is changed
+    pub own: Vec<(String, Option<String>)>,
+    /// What is kept for all drones, of those in `own`
+    pub common: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -144,7 +158,7 @@ impl Parts {
 
     /// The program of a receiver. Before that is known: yes
     pub fn installed(&self, engine: &str) -> bool {
-        !self.known || self.has(part_of(engine))
+        !self.known || self.has(engine)
     }
 
     pub fn has(&self, id: &str) -> bool {
@@ -169,16 +183,12 @@ impl Parts {
     }
 
     /// The newest errors of all logs, `most` of them
-    pub fn errors(&self, most: usize) -> Vec<Line> {
+    pub fn errors(&self, kept: &mut logs::Errors, most: usize) -> Vec<Line> {
         let mut out = Vec::new();
         for source in self.logs() {
-            for line in logs::load(&source.path, Level::Error, "").lines.into_iter().take(most) {
-                let dated = !line.time.is_empty();
+            for line in kept.of(&source.path, most) {
                 let who = if line.who.is_empty() { source.name.clone() } else { line.who.clone() };
-                logs::note(&mut out, most, &Line { who, ..line });
-                if !dated {
-                    break; // without a time: only its newest
-                }
+                logs::note(&mut out, most, &Line { who, ..line.clone() });
             }
         }
         out
@@ -201,8 +211,10 @@ const fn own(part: &'static str, key: &'static str, own: &'static str, file: &'s
 pub const SOUNDS: &str = "sounds";
 pub const FONTS: &str = "osd_fonts";
 pub const BEHIND: &str = "background";
-/// DJI's front cameras, wider. A row in Display, not a part that the user sees
+/// The blur over DJI's front cameras: no setting of its own, and not a part that the user sees
 pub const CAMERA_VIEW: &str = "realview_wide";
+/// Stops DJI's updater (mods/update_blocker)
+pub const UPDATE_BLOCKER: &str = "tfourj_update_blocker";
 /// The volume, and Off, also for DJI's warnings
 pub const SOUNDS_ALL: &str = "all";
 /// Home's own settings
@@ -219,14 +231,17 @@ pub const OWN: [Own; 7] = [
     own(FONTS, "goggles_font", "goggles_font", "osd_fonts.ofa"),
 ];
 
-/// What was chosen in words for what is a number now: the setting, and the number. Only where there is none yet
+/// What was chosen in words for what is a number now: the setting, and the number. Only where there is none yet, or one that is too large now
 fn numbers_before(kept: &str) -> Vec<(&'static str, i32)> {
     let lines = || kept.lines().filter_map(|l| l.split_once('='));
     let of = |key: &str| lines().rfind(|(k, _)| *k == key).map(|(_, v)| v);
-    let blur = of(BLUR_BEFORE).and_then(behind::blur_before);
+    let blur = of(BLUR_PERCENT).and_then(behind::blur_of_percent).or_else(|| of(BLUR_BEFORE).and_then(behind::blur_before));
     let blur = blur.or_else(|| BLURS_BEFORE.iter().filter_map(|key| behind::blur_before(of(key)?)).max());
-    let through = of(DARKNESS_BEFORE).and_then(behind::through_before);
-    [(BLUR, blur), (THROUGH, through)].into_iter().filter(|(key, _)| of(key).is_none()).filter_map(|(key, n)| Some((key, n?))).collect()
+    let through = of(THROUGH_BEFORE).and_then(|v| v.trim().parse().ok()).or_else(|| of(DARKNESS_BEFORE).and_then(behind::through_before));
+    let through = through.map(|n| behind::through_now(n, of(DARKNESS).unwrap_or_default()));
+    let missing = [(BLUR, blur), (THROUGH, through)].into_iter().filter(|(key, _)| of(key).is_none());
+    let too_large = of(BLUR).and_then(behind::blur_too_large);
+    missing.chain([(BLUR, too_large)]).filter_map(|(key, n)| Some((key, n?))).collect()
 }
 
 /// What was chosen for one of the three parts becomes Home's, once: from then on Home has a choice of its own.
@@ -314,11 +329,22 @@ pub mod tests {
         let number = |key: &str| Field { kind: Kind::Number, key: key.into(), max: 100, step: 10, ..Field::default() };
         let home = parts(vec![part(HOME, vec![number(BLUR), number(THROUGH)])]);
         let taken = |kept: &str| adopt(&home, kept, |_, _| None).into_iter().map(|(key, v)| format!("{key}={v} ")).collect::<String>();
-        assert_eq!(taken("panel_blur=Strong\nblur=Light\n"), "blur_amount=50 ", "the one of now counts, not one of the three before");
-        assert_eq!(taken("panel_blur=Light\nroom_darkness=Light\nroom_blur=Medium\nbutton_blur=Off\n"), "blur_amount=70 ");
-        assert_eq!(taken("blur=Off\npanel_dark=Medium\n"), "blur_amount=0 panel_through=50 ");
+        assert_eq!(taken("panel_blur=Strong\nblur=Light\n"), "blur_px=10 ", "the one of now counts, not one of the three before");
+        assert_eq!(taken("panel_blur=Light\nroom_darkness=Light\nroom_blur=Medium\nbutton_blur=Off\n"), "blur_px=15 ");
+        assert_eq!(taken("blur=Off\npanel_dark=Medium\n"), "blur_px=0 panel_clear=30 ");
         assert_eq!(taken("panel_darkness=Strong\nroom_darkness=Strong\n"), "", "nothing chosen: the usual ones");
-        assert_eq!(taken("blur=Strong\nblur_amount=20\npanel_dark=Light\npanel_through=0\n"), "", "once");
+        assert_eq!(taken("blur=Strong\nblur_px=12\nblur_amount=90\npanel_dark=Light\npanel_clear=0\n"), "", "once");
+        // the number of before, which had a limit; and what it is with another darkness
+        assert_eq!(taken("panel_dark=Light\npanel_through=100\n"), "panel_clear=60 ");
+        assert_eq!(taken("panel_through=100\npanel_shade=0\n"), "panel_clear=40 ");
+        assert_eq!(taken("panel_through=0\n"), "panel_clear=0 ");
+        assert_eq!(taken("panel_through=100\npanel_clear=100\n"), "", "once");
+        assert_eq!(taken("blur=Light\nblur_amount=100\n"), "blur_px=15 ", "percent became a radius");
+        assert_eq!(taken("blur=Strong\nblur_amount=0\n"), "blur_px=0 ", "off stays off");
+        assert_eq!(
+            (taken("blur_px=100\n"), taken("blur_px=30\nblur=Light\n"), taken("blur_px=15\n"), taken("blur_px=25\n")),
+            ("blur_px=15 ".into(), "blur_px=15 ".into(), String::new(), "blur_px=15 ".into())
+        );
         assert_eq!(adopt(&parts(vec![part(HOME, vec![])]), "blur=Light\n", |_, _| None), []);
     }
 }

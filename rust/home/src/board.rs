@@ -60,11 +60,11 @@ fn draw_value(c: &mut impl Canvas, b: Area, w: i32, t: &Tile) {
     kit::text(c, Font::Small, b.x + PAD, b.y + 66, w, rest, color);
 }
 
-/// "1:05 left", "Full in 0:40"
-fn battery_side(h: &Home) -> Cow<'static, str> {
+/// "1:05 left", "Full in 0:40"; its temperature while the time is not known
+fn battery_side<'a>(h: &'a Home) -> Cow<'a, str> {
     match (h.battery_left, h.charging) {
         (None, true) => "Charging".into(),
-        (None, false) => "".into(),
+        (None, false) => h.readings.get(What::Battery as usize).map_or("", |r| &*r.detail).into(),
         (Some(m), true) => format!("Full in {}:{:02}", m / 60, m % 60).into(),
         (Some(m), false) => format!("{}:{:02} left", m / 60, m % 60).into(),
     }
@@ -160,7 +160,8 @@ mod tests {
         fn line_height(&mut self, _: Font) -> i32 {
             30
         }
-        fn paint(&mut self, _: i32, _: i32, _: i32, _: i32, _: &dyn Fn(i32, i32, u32) -> u32) {}
+        fn wipe(&mut self, _: [i32; 4]) {}
+        fn paint(&mut self, _: u64, _: [i32; 4], _: home_ui::Pixels) {}
     }
 
     #[test]

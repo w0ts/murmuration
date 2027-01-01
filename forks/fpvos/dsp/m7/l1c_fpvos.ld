@@ -28,6 +28,7 @@ SECTIONS
         *(.text.Reset_Handler)
         *(.text .text.*)
         *(.rodata .rodata.*)
+        KEEP(*(.tx_lock))
         . = ALIGN(4);
     } > ITCM
 

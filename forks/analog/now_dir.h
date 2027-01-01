@@ -5,5 +5,7 @@
 #ifndef ANALOG_NOW_DIR_H
 #define ANALOG_NOW_DIR_H
 #include "tg_contract.h"
+#ifndef ANALOG_NOW_DIR          /* a test has its own */
 #define ANALOG_NOW_DIR TG_PATH_RUN "/analog"
+#endif
 #endif

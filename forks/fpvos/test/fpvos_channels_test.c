@@ -1,9 +1,10 @@
 /* What is chosen, and how the link gets there.
  *   cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen test/fpvos_channels_test.c -o /tmp/fpvos_channels_test
  * SPDX-License-Identifier: AGPL-3.0-or-later */
-#define _GNU_SOURCE /* mkdtemp() */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <assert.h>
-#include <stdlib.h>
 #include <unistd.h>
 
 #include "fpvos_channels.h"
@@ -20,16 +21,13 @@ static int saved(const char *dir, const char *text) {
 int main(void) {
     char dir[] = "/tmp/fpvos_ch_XXXXXX", t[32];
     assert(mkdtemp(dir));
-    assert(saved(dir, "channel=24\n") == 24 && saved(dir, "channel=3\n") == 15 && fpvos_ch_fixed(dir) == 15);
-    assert(saved(dir, "channel=auto\n") == FPVOS_CH_AUTO && fpvos_ch_fixed(dir) == 15); /* another version's: without "VTX control" it stays on one */
-    assert(saved(dir, "channel=hop\n") == FPVOS_CH_HOP && fpvos_ch_fixed(dir) == 15);
-    assert(saved(dir, "channel=24\n") == 24 && fpvos_ch_fixed(dir) == 24);
+    assert(saved(dir, "channel=24\n") == 24 && saved(dir, "channel=3\n") == FPVOS_CH_AUTO);
     static const int all[6] = { FPVOS_CH_AUTO, FPVOS_CH_HOP, 23, 24, 25, 15 };
     for (int i = 0; i < 6; i++) {
         fpvos_ch_text(all[i], t, sizeof t);
         assert(saved(dir, t) == all[i]);
     }
-    assert(saved(dir, NULL) == 15 && rmdir(dir) == 0);
+    assert(saved(dir, NULL) == FPVOS_CH_AUTO && rmdir(dir) == 0);
     for (int i = 1; i < FPVOS_NCH; i++) assert(FPVOS_CH[i].mhz > FPVOS_CH[i - 1].mhz); /* the list shows them by frequency */
 
     fpvos_ch_levels l = { 0 };

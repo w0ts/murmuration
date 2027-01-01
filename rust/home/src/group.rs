@@ -5,15 +5,14 @@ use std::borrow::Cow;
 use home_ui::contract::PATH_DATA;
 use home_ui::{tg, Key};
 
-use crate::backdrop::RATE;
 use crate::behind::{BLUR, DARKNESS, ROOM, THROUGH};
-use crate::clearing;
 use crate::field::Field;
 use crate::home::{Home, Place, Wish};
 use crate::kit::WARN;
-use crate::parts::{said, Own, Part, BEHIND, CAMERA_VIEW, FONTS, HOME, OWN, SOUNDS, SOUNDS_ALL};
+use crate::parts::{said, Own, Part, BEHIND, FONTS, HOME, OWN, SOUNDS, SOUNDS_ALL};
 use crate::rows::{Page, Row};
 use crate::settings::{later, turn, Group, DISPLAY_PART, DISPLAY_TITLE};
+use crate::{clearing, receiver_pages};
 
 struct Short {
     group: Group,
@@ -31,12 +30,11 @@ pub const GPS: &str = "recording_gps";
 /// The rows on a page that has others, too: of Recordings, and the fonts
 pub const BESIDE: i32 = 100;
 
-const SHORT: [Short; 19] = [
+const SHORT: [Short; 17] = [
     short(Group::Osd, FONTS, "bf_font", "OSD font, Betaflight"),
     short(Group::Osd, FONTS, "inav_font", "OSD font, INAV"),
     short(Group::Osd, FONTS, "goggles_font", "DJI OSD font"),
     short(Group::Display, BEHIND, "picture", "Background"),
-    short(Group::Display, CAMERA_VIEW, "mode", "Front camera FOV"),
     short(Group::Display, "core.display", "double_tap", "Double tap: front camera"),
     short(Group::Display, "core.display", "status_icons", "Status icons"),
     short(Group::Sound, SOUNDS, "sound", "Button sounds"),
@@ -50,10 +48,11 @@ const SHORT: [Short; 19] = [
     short(Group::Display, HOME, THROUGH, "Panel transparency"),
     short(Group::Recordings, HOME, GPS, "GPS in recordings"),
     short(Group::Display, "core.display", "console_key", "Joystick Left shortcut"),
-    short(Group::Display, HOME, RATE, "Flock frame rate"),
 ];
 
 const DJI_ROW: i32 = 53;
+/// Of Recordings: Auto-record of all receivers
+pub const RECORD: i32 = 20;
 
 fn own_of(s: &Short) -> Option<&'static Own> {
     OWN.iter().find(|o| o.part == s.part && o.key == s.key)
@@ -138,18 +137,10 @@ fn warned<'a>(h: &Home, p: &Part, row: Row<'a>) -> Row<'a> {
     }
 }
 
-/// What it waits for, or why it is not used. It says nothing while all is well
-fn camera_view<'a>(p: &'a Part, row: Row<'a>) -> Row<'a> {
-    match &*p.status.detail {
-        "" => row,
-        why if why.starts_with("Applies") || why.starts_with("Cameras") => row.state(why),
-        why => row.state(why).color(WARN),
-    }
-}
-
 pub fn page<'a>(h: &'a Home, group: Group) -> Page<'a> {
     if group == Group::Recordings {
         let mut page = clearing::page(h);
+        page.rows.insert(0, receiver_pages::record_with_card(h, RECORD));
         page.rows.extend(rows(h, group).map(|(id, s, f)| row_of(BESIDE + id, s, f)));
         return page;
     }
@@ -159,12 +150,12 @@ pub fn page<'a>(h: &'a Home, group: Group) -> Page<'a> {
         let Some((at, f)) = place(h, s) else { continue };
         let part = &h.parts.list[at];
         if !f.is_shown(&part.fields) {
+            page.waits = true;
             continue;
         }
         let row = row_of(id, s, f);
         page.rows.push(match s.key {
             SOUNDS_ALL => warned(h, part, row),
-            _ if s.part == CAMERA_VIEW => camera_view(part, row),
             "record_beep" if follows(part) == (true, true) => row.state("Silent: warning and DVR sounds off"),
             _ => row.state(file_state(h, s, f)),
         });
@@ -186,7 +177,11 @@ pub fn press_font(h: &Home, id: i32, key: Key) -> Vec<Wish> {
 
 pub fn press(h: &Home, group: Group, id: i32, key: Key) -> Vec<Wish> {
     if group == Group::Recordings {
-        return if id > BESIDE { turned(h, id - BESIDE, key) } else { clearing::press(h, id) };
+        return match id {
+            RECORD => receiver_pages::press_record_all(h, key),
+            _ if id > BESIDE => turned(h, id - BESIDE, key),
+            _ => clearing::press(h, id, key),
+        };
     }
     if id == DJI_ROW {
         return h.parts.place(DISPLAY_PART).filter(|_| key != Key::Left).map(Wish::OpenPart).into_iter().collect();
@@ -212,6 +207,7 @@ mod tests {
     use super::*;
     use crate::field::{tests::choice, Kind};
     use crate::parts::tests::{part, parts};
+    use crate::parts::CAMERA_VIEW;
 
     fn switch(key: &str, value: &str) -> Field {
         Field { kind: Kind::Switch, key: key.into(), value: value.into(), live: true, ..Field::default() }
@@ -228,13 +224,13 @@ mod tests {
         let p = page(&h, Group::Sound);
         assert_eq!((&*row(&p, "Button sounds").unwrap().value, &*row(&p, "Warning and DVR sounds").unwrap().value), ("Off", "Silent"));
         assert_eq!(row(&p, "DVR beep").unwrap().state, "Silent: warning and DVR sounds off");
-        assert_eq!(press(&h, Group::Sound, 8, Key::Ok), [Wish::Set(0, vec![("sound".into(), "Click".into())])]);
+        assert_eq!(press(&h, Group::Sound, 7, Key::Ok), [Wish::Set(0, vec![("sound".into(), "Click".into())])]);
 
         let theirs = part(SOUNDS, vec![choice("sound", "Click", &["Off", "Click"])]);
         let h = Home { parts: parts(vec![own, theirs]), ..Home::default() };
         let p = page(&h, Group::Sound);
         assert_eq!((&*row(&p, "Button sounds").unwrap().value, row(&p, "Power-on sound").is_none()), ("Click", true));
-        assert_eq!(press(&h, Group::Sound, 8, Key::Ok), [Wish::Set(1, vec![("sound".into(), "Off".into())])]);
+        assert_eq!(press(&h, Group::Sound, 7, Key::Ok), [Wish::Set(1, vec![("sound".into(), "Off".into())])]);
     }
 
     #[test]
@@ -271,28 +267,14 @@ mod tests {
         assert_eq!(font("bf_font=it is damaged\n"), "Not used: it is damaged");
     }
 
+    /// "Wide" is gone. The part itself stays, for the blur
     #[test]
-    fn the_camera_view_says_what_it_waits_for() {
-        let h = |detail: &str| {
-            let mut p = part(CAMERA_VIEW, vec![choice("mode", "Stock", &["Stock", "Wide"])]);
-            (p.has_status, p.live) = (true, true);
-            p.status.detail = detail.into();
-            Home { parts: parts(vec![p]), ..Home::default() }
-        };
-        let seen = |detail: &str| {
-            let h = h(detail);
-            let p = page(&h, Group::Display);
-            let r = row(&p, "Front camera FOV").unwrap();
-            (r.value.to_string(), r.state.to_string(), r.color == Some(WARN))
-        };
-        assert_eq!(seen(""), ("Normal".into(), "".into(), false));
-        let waits = "Applies when the receiver is off";
-        assert_eq!(seen(waits), ("Normal".into(), waits.into(), false));
-        assert!(seen("Not used: this firmware of the goggles is not known").2);
-        assert_eq!(press(&h(""), Group::Display, 5, Key::Ok), [Wish::Set(0, vec![("mode".into(), "Wide".into())])]);
-        // a row, and not a part
-        assert!(crate::places::rows(&h("")).is_empty());
-        assert!(crate::status::page(&h(waits)).rows.iter().all(|r| r.label.as_deref() != Some(&*CAMERA_VIEW.to_uppercase())));
+    fn the_front_camera_has_no_angle_to_choose() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/realview_wide/mod.json");
+        assert!(!std::fs::read_to_string(manifest).unwrap().contains("\"config\""));
+        assert!(SHORT.iter().all(|s| s.part != CAMERA_VIEW));
+        let h = Home { parts: parts(vec![part(CAMERA_VIEW, vec![])]), ..Home::default() };
+        assert!(page(&h, Group::Display).rows.is_empty() && crate::places::rows(&h).is_empty());
     }
 
     #[test]
@@ -300,5 +282,29 @@ mod tests {
         let h = Home { parts: parts(vec![part(DISPLAY_PART, vec![switch("hide_cal_error", "on")])]), ..Home::default() };
         assert!(row(&page(&h, Group::Display), DISPLAY_TITLE).is_some());
         assert_eq!(press(&h, Group::Display, DJI_ROW, Key::Ok), [Wish::OpenPart(0)]);
+    }
+
+    /// One value for all receivers, where the recordings are, too; and it can be set without a card
+    #[test]
+    fn auto_record_is_in_recordings() {
+        use crate::auto_record::When;
+        use crate::channels::Source;
+        let mut h = Home { parts: parts(vec![part("analog", vec![])]), ..Home::default() };
+        h.slot.is = crate::slot::Is::Ready;
+        let first = |h: &Home| {
+            let p = page(h, Group::Recordings);
+            (p.rows[0].label.clone().unwrap().into_owned(), p.rows[0].value.to_string(), p.rows[0].state.to_string(), p.rows[0].turns)
+        };
+        assert_eq!(first(&h), ("Auto-record, all receivers".into(), "Off".into(), String::new(), true));
+        let [Wish::Keep(next)] = &press(&h, Group::Recordings, RECORD, Key::Right)[..] else { panic!() };
+        assert_eq!(next.record, crate::auto_record::Choice { all: When::Video, ..Default::default() });
+        h.fleet = (**next).clone();
+        assert_eq!((first(&h).1, first(&h).2), ("With video".into(), String::new()));
+        // a receiver with a value of its own is named; one that is not there is not
+        h.fleet.record = h.fleet.record.with(Source::Analog, Some(When::Off)).with(Source::Hdzero, Some(When::Off));
+        assert_eq!(first(&h).2, "Analog: Off");
+        h.slot.is = crate::slot::Is::Missing;
+        assert_eq!(first(&h).2, "No SD card");
+        assert!(!press(&h, Group::Recordings, RECORD, Key::Left).is_empty());
     }
 }

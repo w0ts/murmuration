@@ -174,7 +174,7 @@ fn one_that_ends_because_the_card_goes_did_not_crash() {
     b.put(MOUNTS, "");
     let end = Instant::now() + Duration::from_millis(1500);
     b.until("a while", |_| Instant::now() > end);
-    assert!(b.is("card", crashed, ""));
+    assert!(b.is("card", Phase::Off, ""));
 }
 
 #[test]
@@ -244,12 +244,12 @@ fn a_question_about_an_aircraft_is_the_services_own() {
     b.waits("screen", "Not available");
     b.put(
         dji,
-        "boot=now\npid=5\nlinked=0\narmed=-1\nlost=1\nat=100000\n",
+        "boot=now\npid=5\nlinked=0\narmed=-1\nlost=1\naloft=1\nat=100000\n",
     );
     b.has("screen");
     // that it runs is no permission: its own guard refuses the picture until the user has answered
     let own = tg_screen::Guard::new(&b.dir);
-    let why = "DJI drone lost, may be flying";
+    let why = "DJI drone lost while armed";
     assert_eq!(own.may_start(), Err(why.into()));
     assert_eq!(own.may_go_on(), Err(why.into()));
     // the core keeps nothing from its last look: with a sign of an aircraft it does not start again

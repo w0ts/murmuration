@@ -84,8 +84,9 @@ host's control server (`host-<sha16>/tinkerglass_link`, one folder per build, pu
 missing; `adb push` creates the folders and the `file_contexts` label, which is the data tree's,
 but this firmware's adbd runs `fs_config` for `/data` paths and writes a pushed file 0644
 whatever mode the sync protocol asks, so `pushFile` chmods it through the shell after the
-transport writes it; the tree check does not look at `tmp`, and the next commit repairs
-`/data/tinkerglass` itself) and `tgd`'s copy of itself for an uninstall (`tgd.<pid>`). It is not
+transport writes it; adbd also makes them system's, so `connectAdb` gives `tmp`, the folder and the
+program to root, then checks the program's sum, then starts it; `tgd` checks and repairs `tmp`'s own owner (root; adbd makes it system's), mode and label without looking at what is
+in it, and `/data/tinkerglass` itself) and `tgd`'s copy of itself for an uninstall (`tgd.<pid>`). It is not
 mapped to the tree of 0.3.0 and older (`tgc_legacy_data`). One accessor, `tgc_tmp_dir`, owns it:
 the first call after a boot (a `.boot` marker with the kernel's boot id, under a `flock`) empties
 it, keeping the running program's own file. Rule: a host starts its server before it writes
@@ -274,7 +275,8 @@ There is no per-mod quarantine. Any failure ends in the stock UI, and the logs s
 most likely responsible:
 
 - the loader writes a breadcrumb (`run/breadcrumb`) before each mod init; a death during init
-  names that mod;
+  names that mod. After the inits it names the first module that did not start (its init said no,
+  its SDK does not fit), the suspect when the start never becomes healthy;
 - a best-effort crash handler in the loader records the faulting address and the library that
   contains it (`run/crash`), then chains to the previous handler;
 - `tgd` copies both into `state/last_crash` (removed again when a later start is healthy) and the log; the web app shows "Mods stopped after a
@@ -496,12 +498,15 @@ programs can be connected at once (the web app and eyepiece-pc). Values: `contra
 - **RNDIS is part of the mode.** USB-host streamers (Cosmostreamer, Openstreamer) use the
   goggles' RNDIS network and receive the live view over UDP from port 9003, as in stock. DJI's
   own services configure `rndis0`; the host takes 192.168.60.1.
-- **The SD card behaves as in stock.** The mode name (`sys.usb.config`) contains
-  `mass_storage` because DJI's `vold` puts the card into the mass storage function only then
-  (it searches the name for that word). When a host configures USB, `vold` unmounts the card
-  from the goggles and exports it; when the host goes away, the goggles take it back. While a
-  PC is connected the goggles therefore have no card (no recording, no album), exactly as in
-  DJI's own mode.
+- **The SD card stays in the goggles** unless `tgd usb card computer` was chosen (Home: "SD card
+  on USB plugged", "Hand to computer"). DJI's `vold` puts the card into the mass storage function when a host configures USB
+  and the mode name (`sys.usb.config`) contains `mass_storage`; it looks at that moment only. So
+  the same mode has a second name without the word: the host sees a card reader without a card.
+  Under the first name it is as in DJI's own mode: the goggles have no card while a PC is connected.
+- **A card that was lent before the session** (DJI's software and the installed version run first
+  when a version is started from memory) stays with the computer until it is ejected there or the
+  cable goes. `tgd` watches the function's `lun.0/file` beside the session and, once that is empty,
+  asks `vold` for the card (`volume detach_pc`), once. It never asks while the card is lent.
 - **Windows binds WinUSB without a driver step.** Each of our interfaces is its own one-interface
   FunctionFS function (Windows' composite driver fails with code 10 on a function with several)
   carrying an MS OS descriptor (`WINUSB` + `DeviceInterfaceGUID`); the mode has its own
@@ -626,9 +631,10 @@ worker) and answers `StreamOpened{channel}`. With a `pid` (the client's Launch a
 checks the listener's credentials (`SO_PEERCRED`) and refuses another process (`CODE_NOT_FOUND`):
 an older instance that still listens while the launched one starts never takes the stream. Bytes go both ways as they come, in frames of that
 channel. A stream ends with `StreamClose`, when the mod closes its end, and with the
-connection; core.link never waits for a mod: it writes to the mod's socket without blocking
-(`limits.link_stream_buffer`, 1 MiB of socket buffer) and drops the stream when that is full
-(`StreamClosed` "the mod stopped reading"), so one stream can never hold up the requests. At most
+connection. core.link writes to the mod's socket (`limits.link_stream_buffer`, 1 MiB of socket
+buffer). When that is full it waits for the mod, but only 250 ms for all streams of the connection
+together (it gets 1 ms back in 8), then it drops the stream (`StreamClosed` "the mod stopped
+reading"), so no stream holds up the requests or another stream for longer. At most
 `limits.link_streams_max` (4) per connection; the client ends existing streams as soon as the
 reader sees its connection end. The goggles send stream frames first (video never waits behind
 answers or events; after `limits.link_streams_max` stream frames in a row a waiting control frame

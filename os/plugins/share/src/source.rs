@@ -9,8 +9,9 @@ use std::thread::JoinHandle;
 
 use rustix::event::{poll, PollFd, PollFlags};
 
-use crate::client::{END, FEED_SOCKET as SOCKET, PICTURE, PICTURE_MAX};
-use crate::serve::{later, open, put};
+use crate::client::{END, FEED_SOCKET, PICTURE, PICTURE_MAX, ROOM_SOCKET};
+use crate::seat::{later, put};
+use crate::serve::open;
 
 /// Its name among the plugins, and of its folder.
 pub use crate::client::FEED as ID;
@@ -56,7 +57,16 @@ pub struct Source {
 impl Source {
     /// `folder`: the plugin's own.
     pub fn listen(folder: &Path) -> io::Result<Self> {
-        let listener = open(&folder.join(SOCKET))?;
+        Self::listen_at(&folder.join(FEED_SOCKET))
+    }
+
+    /// The whole view while the front cameras are open.
+    pub fn listen_room(folder: &Path) -> io::Result<Self> {
+        Self::listen_at(&folder.join(ROOM_SOCKET))
+    }
+
+    fn listen_at(socket: &Path) -> io::Result<Self> {
+        let listener = open(socket)?;
         let (bell, rung) = UnixStream::pair()?;
         bell.set_nonblocking(true)?;
         rung.set_nonblocking(true)?;
@@ -436,7 +446,8 @@ mod tests {
     fn who_takes_nothing_costs_pictures_and_no_time() {
         let b = bench("full");
         let source = b.source.as_ref().unwrap();
-        let mut stuck = UnixStream::connect(b._g.root().join("run/feed").join(SOCKET)).unwrap();
+        let mut stuck =
+            UnixStream::connect(b._g.root().join("run/feed").join(FEED_SOCKET)).unwrap();
         stuck.write_all(b"view\n").unwrap();
         until("asked", || source.is_watched());
         source.wants_key();

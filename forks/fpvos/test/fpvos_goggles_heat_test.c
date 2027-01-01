@@ -41,6 +41,10 @@ static void words(void) {
     assert(look(82, 70, 800) == FPVOS_AIR_SAY_NONE && fpvos_goggles_heat_stopped(&h)); /* still off, still in the strip */
     assert(fpvos_goggles_heat_text(&h, text, sizeof text) && strstr(text, "video stops"));
     assert(look(78, 70, 800) == FPVOS_AIR_SAY_NONE && !fpvos_goggles_heat_stopped(&h));
+    /* it sends again, with low power until it is 5 C below; the strip says that as long, and no box comes again and again */
+    assert(fpvos_goggles_heat_text(&h, text, sizeof text) && !strcmp(text, "Goggles hot (78 C): low power"));
+    assert(look(80, 70, 800) == FPVOS_AIR_SAY_NONE && look(75, 70, 800) == FPVOS_AIR_SAY_NONE && h.is == FPVOS_GH_LOW);
+    assert(look(74, 70, 800) == FPVOS_AIR_SAY_NONE && h.is == FPVOS_GH_WARM);
     assert(look(60, 60, 600) == FPVOS_AIR_SAY_NONE && !fpvos_goggles_heat_text(&h, text, sizeof text));
     assert(look(60, 60, 860) == FPVOS_AIR_SAY_OWN_WARM && h.value == 86); /* the chip's limits are 10 higher */
     assert(look(60, 60, 955) == FPVOS_AIR_SAY_OWN_STOP && h.value == 95);

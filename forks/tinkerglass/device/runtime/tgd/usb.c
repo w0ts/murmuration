@@ -35,6 +35,9 @@
  * DJI's own persist.dji.storage.exportable: that outlives us, and vold then never takes back a
  * card that is lent.
  *
+ * A version that is started from memory finds the card lent: DJI's software and the installed version were first. It is taken from
+ * nobody. When the computer has ejected it, nobody has it, and vold is asked for it once (card_watch).
+ *
  * The name on the computer (macOS and Windows show the product text): the goggles' own name, the one that the hotspot and the network
  * have; the core keeps it in a file of its own (goggles_name.rs). DJI's is "Goggles3-<serial number>". The serial number stays in its own field, by which computers and adb know the device. Our
  * host tools tell the goggles from a drone by the word "goggle" in this text, so a name without it gets it behind. It is written only
@@ -48,6 +51,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
@@ -65,6 +69,7 @@ int usb_mode_active(void) { return 0; }
 int usb_old_rc_loaded(void) { return 0; }
 void usb_mode_start(void) {}
 void usb_card_apply(int ours) { (void)ours; }
+void usb_card_start(void) {}
 #else
 
 #define GADGET_UDC "/sys/kernel/config/usb_gadget/g1/UDC"
@@ -301,18 +306,26 @@ static void enter(void) {
     plat_prop_set("sys.usb.config", was[0] ? was : TG_USB_CONFIG_STOCK);
 }
 
-/* Enter the mode in a detached child (about 15 s at most), so the caller never waits. */
-static void enter_detached(void) {
+/* 1 in a detached child, which has nothing open but `keep` (-1: nothing); 0 in the caller, which never waits; -1: no child */
+static int detach_child(int keep) {
     pid_t c = fork();
-    if (c < 0) { tgc_log('W', "usb", "fork: cannot switch USB"); return; }
-    if (c > 0) { waitpid(c, NULL, 0); return; }
+    if (c < 0) return -1;
+    if (c > 0) { waitpid(c, NULL, 0); return 0; }
     /* child: detach once more so the supervisor never has to reap it */
     if (fork() != 0) _exit(0);
-    /* it may run for ~15 s: hold none of the session's files, above all not its lock (flock
+    /* it may run for long: hold none of the session's files, above all not its lock (flock
      * locks are shared across fork), or the next start in that time finds a session running */
-    for (int fd = 3; fd < 1024; fd++) close(fd);
+    for (int fd = 3; fd < 1024; fd++) if (fd != keep) close(fd);
     int null = open("/dev/null", O_RDWR | O_CLOEXEC);
     if (null >= 0) { dup2(null, 0); dup2(null, 1); dup2(null, 2); if (null > 2) close(null); }
+    return 1;
+}
+
+/* Enter the mode in a detached child (about 15 s at most), so the caller never waits. */
+static void enter_detached(void) {
+    int child = detach_child(-1);
+    if (child < 0) tgc_log('W', "usb", "fork: cannot switch USB");
+    if (child <= 0) return;
     enter();
     _exit(0);
 }
@@ -365,10 +378,14 @@ static int cmd_usb_switch(void) {
 #define VOLD "/dev/socket/vold"
 #define LENT "/sys/kernel/config/usb_gadget/g1/functions/mass_storage.0/lun.0/file"
 
-static int is_lent(void) {
+/* -1: nobody can tell, which is not the same as no */
+static int who_is_lent(void) {
     char p[TGC_PATH_MAX], v[64] = "";
-    return tgc_read(P(p, LENT), v, sizeof v) > 0 && v[0] && v[0] != '\n';
+    if (tgc_read(P(p, LENT), v, sizeof v) < 0) return -1;
+    return v[0] && v[0] != '\n';
 }
+
+static int is_lent(void) { return who_is_lent() == 1; }
 
 #define CARD "/mnt/media_rw/sdcard0/"
 
@@ -406,9 +423,8 @@ static int card_in_use(void) {
     return uses;
 }
 
-/* What vold does by itself when a computer comes: with a computer there and the card mounted, it is lent. */
-static int ask_vold_to_lend(void) {
-    static const char ask[] = "7334 volume attach_pc";     /* with its zero */
+/* A connection to vold that has been asked `ask`, or -1 */
+static int ask_vold(const char *ask) {
     struct sockaddr_un a = { .sun_family = AF_UNIX };
     char p[TGC_PATH_MAX];
     P(p, VOLD);
@@ -416,17 +432,121 @@ static int ask_vold_to_lend(void) {
     strcpy(a.sun_path, p);
     int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (s < 0) return -1;
-    int ok = connect(s, (struct sockaddr *)&a, sizeof a) == 0 && send(s, ask, sizeof ask, MSG_NOSIGNAL) == (ssize_t)sizeof ask;
-    int err = errno;
+    const size_t n = strlen(ask) + 1;                      /* with its zero */
+    if (connect(s, (struct sockaddr *)&a, sizeof a) == 0 && send(s, ask, n, MSG_NOSIGNAL) == (ssize_t)n) return s;
+    const int err = errno;
+    close(s);
+    errno = err;
+    return -1;
+}
+
+/* What vold does by itself when a computer comes: with a computer there and the card mounted, it is lent. */
+static int ask_vold_to_lend(void) {
+    int s = ask_vold("7334 volume attach_pc");
+    if (s < 0) return -1;
     /* vold tells everybody everything: what counts is the card itself */
-    for (int64_t t0 = tgc_mono_ms(); ok && !is_lent() && tgc_mono_ms() - t0 < 10000;) {
+    for (int64_t t0 = tgc_mono_ms(); !is_lent() && tgc_mono_ms() - t0 < 10000;) {
         char said[256];
         struct pollfd f = { .fd = s, .events = POLLIN };
         if (poll(&f, 1, 200) > 0 && read(s, said, sizeof said) <= 0) break;
     }
     close(s);
-    errno = err;
-    return ok ? 0 : -1;
+    return 0;
+}
+
+/* ---- a card that was lent before we came ---- */
+
+#define CABLE "/sys/class/android_usb/android0/state"
+#define CARD_NODE "/dev/block/vold/sdcard0"
+/* "1": vold was asked, and the card did not come. Then nobody watches for it again until the next power-on; Home can still ask */
+#define GIVEN_UP "dji.tinkerglass.card"
+enum { LOOK_MS = 2000, COMES_MS = 60000 };                 /* checking a big card takes time */
+
+static int look_ms(void) {
+#ifdef TG_HOST
+    const char *v = getenv("TG_TEST_CARD_LOOK_MS");
+    if (v && atoi(v) > 0) return atoi(v);
+#endif
+    return LOOK_MS;
+}
+
+static int has_computer(void) {
+    char p[TGC_PATH_MAX], v[32] = "";
+    return tgc_read(P(p, CABLE), v, sizeof v) > 0 && !strncmp(v, "CONFIGURED", 10);
+}
+
+static int is_mounted(void) {
+    char p[TGC_PATH_MAX], line[1024];
+    FILE *f = fopen(P(p, "/proc/mounts"), "re");
+    int is = 0;
+    while (f && !is && fgets(line, sizeof line, f)) is = strstr(line, " /mnt/media_rw/sdcard0 ") != NULL;
+    if (f) fclose(f);
+    return is;
+}
+
+/* vold would not lend it again */
+static int is_kept(void) {
+    char now[PROP_MAX] = "";
+    plat_prop_get("sys.usb.config", now, sizeof now);
+    return card_stays() && !strcmp(now, TG_USB_CONFIG_KEEPS);
+}
+
+/* The session holds the other end and never writes: it can only end */
+static int session_ends(int session, int ms) {
+    struct pollfd f = { .fd = session, .events = POLLIN };
+    return poll(&f, 1, ms) != 0;
+}
+
+/* The computer has ejected it: vold does what it does when the cable goes, checks the card and mounts it. It says "succeeded" also when
+ * it did nothing, so only the card itself counts. Never while it is lent: whether a computer that has it mounted is asked first is not known */
+static void take_ejected(int session) {
+    char p[TGC_PATH_MAX];
+    int s = ask_vold("7335 volume detach_pc");
+    if (s < 0) tgc_log('W', "usb", "vold cannot be asked for the SD card: %s", strerror(errno));
+    for (int64_t t0 = tgc_mono_ms(); s >= 0 && !is_mounted() && tgc_mono_ms() - t0 < (int64_t)look_ms() * (COMES_MS / LOOK_MS);) {
+        char said[256];
+        while (recv(s, said, sizeof said, MSG_DONTWAIT) > 0) {}      /* vold tells everybody everything, and would wait for us */
+        if (session_ends(session, look_ms())) { close(s); return; }
+    }
+    if (s >= 0) close(s);
+    if (is_mounted()) { tgc_log('I', "usb", "the SD card is back from the computer"); return; }
+    if (!tgc_exists(P(p, CARD_NODE))) return;              /* taken out meanwhile */
+    tgc_log('W', "usb", "the SD card did not come back from the computer");
+    if (plat_prop_set(GIVEN_UP, "1") < 0) tgc_log('W', "usb", "cannot note that it is given up");
+}
+
+/* As long as the computer has it and the cable is in: when that goes, vold takes the card back by itself. Twice nobody's before vold is
+ * asked: it may have been about to lend it when we came */
+static void card_watch(int session) {
+    char p[TGC_PATH_MAX];
+    int nobodys = 0;
+    do {
+        const int lent = who_is_lent();
+        if (is_mounted() || !has_computer() || !tgc_exists(P(p, CARD_NODE))) return;
+        nobodys = lent == 0 ? nobodys + 1 : 0;
+        if (nobodys && !is_kept()) return;                 /* the computer's by choice */
+        if (nobodys == 2) { take_ejected(session); return; }
+    } while (!session_ends(session, look_ms()));
+}
+
+/* A session that no boot started: a card that is lent already comes back when it is ejected. */
+void usb_card_start(void) {
+    char given_up[PROP_MAX] = "";
+    int ends[2];
+    usb_card_apply(1);
+    plat_prop_get(GIVEN_UP, given_up, sizeof given_up);
+    if (!is_kept() || is_mounted() || !strcmp(given_up, "1")) return;
+    if (pipe(ends) < 0) { tgc_log('W', "usb", "nobody watches the SD card: %s", strerror(errno)); return; }
+    for (int i = 0; i < 2; i++) fcntl(ends[i], F_SETFD, FD_CLOEXEC);      /* the UI and the apps must not hold it open */
+    int child = detach_child(ends[0]);
+    if (child == 1) {
+        setsid();
+        card_watch(ends[0]);
+        _exit(0);
+    }
+    close(ends[0]);
+    if (child < 0) { close(ends[1]); tgc_log('W', "usb", "fork: nobody watches the SD card"); }
+    /* ends[1] stays open: it closes with this process, and that ends the child */
 }
 
 /* tgd usb card once: until the computer ejects it or the cable goes. Then it is as chosen again. */
@@ -453,7 +573,7 @@ static int cmd_usb_card(const char *to) {
     /* both are written: a choice stays when what counts without one changes */
     if (to && tgc_write_str(p, to) < 0) return tgd_fail("cannot write %s", p);
     if (to && name_mode(card_stays()) < 0) return tgd_fail("saved for the next start only: refused by init for this caller, use Home");
-    printf("SD card over USB: %s\n", card_stays() ? "goggles" : "computer");
+    printf("SD card on USB plugged: %s\n", card_stays() ? "keep on goggles" : "hand to computer");
     return 0;
 }
 

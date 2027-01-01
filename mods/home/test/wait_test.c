@@ -40,21 +40,13 @@ int given_write(const char *path, const char *boot) { (void)path; (void)boot; re
 
 /* the other parts of DJI's side, not asked here */
 void dji_ours_step(const char *boot, int64_t now) { (void)boot; (void)now; }
-void dji_camera_step(const char *boot, int armed, int64_t now) { (void)boot; (void)armed; (void)now; }
-void dji_link_step(const char *boot, int armed, int64_t now) { (void)boot; (void)armed; (void)now; }
 void clean_step(int64_t now) { (void)now; }
 void ask_step(int64_t now) { (void)now; }
 void dji_ours_look(void *root, int linked, int type, int64_t now) { (void)root; (void)linked; (void)type; (void)now; }
-void dji_camera_look(int linked, int64_t now) { (void)linked; (void)now; }
-void dji_link_look(int linked, int type, int64_t now) { (void)linked; (void)type; (void)now; }
 void clean_look(void *root, int linked, int64_t now) { (void)root; (void)linked; (void)now; }
 void dji_ours_changed(void) {}
-void dji_camera_changed(void) {}
-void dji_link_changed(void) {}
 void ask_init(const tg_host *host) { (void)host; }
 void dji_ours_init(const tg_host *host) { (void)host; }
-void dji_camera_init(const tg_host *host) { (void)host; }
-void dji_link_init(const tg_host *host) { (void)host; }
 void clean_init(const tg_host *host) { (void)host; }
 
 static void quiet(int level, const char *tag, const char *fmt, ...) { (void)level; (void)tag; (void)fmt; }

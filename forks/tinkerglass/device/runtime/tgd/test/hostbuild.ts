@@ -106,6 +106,7 @@ export const FAKE_RESCUE = `#!/bin/sh
 R="$TG_ROOT"
 echo "start pid=$$ args=$* preload=$LD_PRELOAD" >> "$R/menu.log"
 trap 'echo "stop pid=$$" >> "$R/menu.log"; exit 0' TERM
+case "$*" in "--why module "*) exit 0 ;; esac    # only a word on the screen, that goes by itself
 M="$(cat "$R/menu.mode" 2>/dev/null)"
 [ "$M" = crash ] && exit 1
 [ "$M" = stuck ] && : > "$R/stuck.$$"
@@ -118,7 +119,7 @@ while [ -d "$R" ]; do
 done
 `;
 
-// Fake UI. Behaviour from $TG_ROOT/ui.mode: ok | crash | crash-in-init | silent | late-crash | report-then-crash
+// Fake UI. Behaviour from $TG_ROOT/ui.mode: ok | crash | crash-in-init | refuses (a module) | silent | late-crash | report-then-crash
 // (reports healthy modules, then crashes after a second: fine at the early report, never healthy)
 // | held (modules loaded but no frame drawn until $TG_ROOT/ui.draw exists)
 // | stuck (as ok, but tgd cannot collect it: session.c test_waitpid).
@@ -131,6 +132,8 @@ trap 'if [ -f "$R/ui.onstop" ]; then . "$R/ui.onstop"; rm -f "$R/ui.onstop"; fi;
 case "$(cat "$R/ui.mode" 2>/dev/null)" in
   crash) kill -SEGV $$ ;;
   crash-in-init) echo "init $R/vendor/tinkerglass/vX/mods/bad/bad.so" > "$RUN/breadcrumb"; kill -SEGV $$ ;;
+  refuses) echo "refused $R/vendor/tinkerglass/vX/mods/bad/bad.so" > "$RUN/breadcrumb"
+           echo "pid=$$ loaded=$((TG_EXPECT - 1)) expected=$TG_EXPECT frames=12 t=30" > "$RUN/health" ;;
   silent) ;;
   stuck) : > "$R/stuck.$$"; echo "pid=$$ loaded=$TG_EXPECT expected=$TG_EXPECT frames=12 t=30" > "$RUN/health" ;;
   late-crash) echo "pid=$$ loaded=$TG_EXPECT expected=$TG_EXPECT frames=12 t=10" > "$RUN/health"; sleep 1; kill -SEGV $$ ;;
@@ -197,5 +200,5 @@ export function makeFakeRoot(dir: string): void {
 
 /** Short timers so sessions become healthy within ~1 s. */
 export function fakeEnv(dir: string): NodeJS.ProcessEnv {
-  return { ...process.env, TG_ROOT: dir, TG_TEST_HEALTH_MS: "1200", TG_TEST_SETTLE_MS: "0", TG_TEST_BYPASS_MS: "200", TG_TEST_RESPAWN_MS: "50", TG_TEST_HUB_RESTART_MS: "100", TG_TEST_RESCUE_STALL_MS: "1000", TG_TEST_RESCUE_REBOOT_MS: "300", TG_TEST_KILL_WAIT_MS: "400" };
+  return { ...process.env, TG_ROOT: dir, TG_TEST_HEALTH_MS: "1200", TG_TEST_SET_LASTED_MS: "0", TG_TEST_SETTLE_MS: "0", TG_TEST_BYPASS_MS: "200", TG_TEST_RESPAWN_MS: "50", TG_TEST_HUB_RESTART_MS: "100", TG_TEST_RESCUE_STALL_MS: "1000", TG_TEST_RESCUE_REBOOT_MS: "300", TG_TEST_KILL_WAIT_MS: "400" };
 }

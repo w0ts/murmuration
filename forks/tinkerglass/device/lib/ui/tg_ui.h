@@ -24,6 +24,7 @@
 #include <stdint.h>
 #include "icons.h"
 #include "tg_palette.h"
+#include "tg_theme.h"
 
 #define TG_UI_W 1920
 #define TG_UI_H 1080
@@ -43,6 +44,7 @@ enum tg_ui_zone {
     TG_UI_TAB,        /* a category in the rail */
     TG_UI_ITEM,       /* a selectable item */
     TG_UI_CARD,       /* the screen's card, a dialog or a list, but none of its targets */
+    TG_UI_CUSTOM,     /* a tg_ui_target_add target; index is its id */
 };
 enum tg_ui_part {
     TG_UI_WHOLE,      /* the tab or item, outside its controls */
@@ -125,6 +127,12 @@ uint32_t *tg_ui_pixels(tg_ui *ui);                /* canvas, TG_UI_W x TG_UI_H *
 /* The whole canvas too, for an app that says where it draws: the next frame is compared there only, and wherever the calls below drew.
  * After tg_ui_pixels every frame is compared whole. */
 uint32_t *tg_ui_pixels_in(tg_ui *ui, int x, int y, int w, int h);
+/* For an app that draws only what has changed: from tg_ui_note on the calls below only note where they would draw, until tg_ui_noted says
+ * it: left, top, right and bottom, and a hash of all that decides the pixels there. */
+void tg_ui_note(tg_ui *ui);
+uint64_t tg_ui_noted(tg_ui *ui, int box[4]);
+/* The calls below change nothing outside of this part, until another one is said. */
+void tg_ui_clip(tg_ui *ui, int x0, int y0, int x1, int y1);
 int tg_ui_present(tg_ui *ui);                     /* 0 ok */
 /* The same for an app that has drawn only with tg_ui_pixels_in's pointer, on parts far from each other: `lines` has a bit for every 16 pixels
  * of the canvas, from the top left on, the lowest one first. Only those are looked at, and whatever else was drawn on. */
@@ -132,9 +140,15 @@ int tg_ui_present(tg_ui *ui);                     /* 0 ok */
 int tg_ui_present_lines(tg_ui *ui, const uint64_t lines[TG_UI_LINES]);
 /* Next key, waiting up to timeout_ms (-1 = forever). TG_UI_NONE on timeout. */
 int tg_ui_key(tg_ui *ui, int timeout_ms);
+/* From now on tg_ui_key returns TG_UI_NONE at once, too, while there is something to read from `fd`: the app reads it. -1: nothing else is
+ * waited for. */
+void tg_ui_wake(tg_ui *ui, int fd);
 /* The direction or the press (TG_UI_UP .. TG_UI_OK) that was handed to the app and is still held down, or TG_UI_NONE: as far as tg_ui_key has
  * read. For an app that repeats it by itself: from the first call on, repeats of the kernel are no keys any more. The goggles' keys have none. */
 int tg_ui_held(tg_ui *ui);
+/* When the button of the last key went down (Back: up), by the kernel's own note, in microseconds of CLOCK_MONOTONIC: also what it waited until
+ * tg_ui_key was called is in it. 0: no button yet */
+int64_t tg_ui_pressed_us(const tg_ui *ui);
 /* The RC Motion 3 works in every app: Back, joystick, wheel (turn: up and down, click: OK) and
  * the trigger (OK); its input is grabbed, so the hidden stock UI does not get it (under SELinux
  * enforcing the grab is refused and core.display filters it). 0 turns that
@@ -145,6 +159,11 @@ void tg_ui_motion(tg_ui *ui, int on);
 void tg_ui_pointer(tg_ui *ui, int on);
 /* The target of the last TG_UI_POINT or TG_UI_CLICK on the last screen drawn. */
 tg_ui_target tg_ui_hit(const tg_ui *ui);
+/* A pointer target over what the app drew itself, in screen pixels; later targets are on top.
+ * tg_ui_pane, tg_ui_message and the dialogs drop all targets: add yours after them. An app
+ * without those clears the old ones before each redraw. */
+void tg_ui_target_add(tg_ui *ui, int x, int y, int w, int h, int id);
+void tg_ui_targets_clear(tg_ui *ui);
 /* For an app that Back has opened: presses in the first 0.4 s are dropped, they may belong to what was there before. With this a whole
  * press of Back counts from the start; the end of the one that opened the app does not. */
 void tg_ui_early_back(tg_ui *ui);
@@ -160,6 +179,8 @@ void tg_ui_outline(tg_ui *ui, int x, int y, int w, int h, int radius, int width,
 /* Text (UTF-8; unknown characters draw as '?'); y is the top of the line.
  * Returns the advance width. */
 int tg_ui_text(tg_ui *ui, int font, int x, int y, const char *s, uint32_t argb);
+/* The same with an edge of `edge` round the letters, `by` pixels wide (1 to 8), in one pass: for a picture below. */
+int tg_ui_text_edged(tg_ui *ui, int font, int x, int y, const char *s, uint32_t argb, uint32_t edge, int by);
 int tg_ui_text_width(tg_ui *ui, int font, const char *s);
 int tg_ui_line_height(tg_ui *ui, int font);
 
@@ -198,9 +219,9 @@ typedef struct {
     const char *keys;     /* hero, tile and live: the key hint ("OK  switch"); on hero and live it makes the item selectable, NULL: read-only */
 } tg_ui_item;
 
-#define TG_UI_DOT_GREY  0xff75778au
-#define TG_UI_DOT_GREEN 0xff3ec46du
-#define TG_UI_DOT_AMBER 0xffffb020u
+#define TG_UI_DOT_GREY  THEME_GREY
+#define TG_UI_DOT_GREEN THEME_GOOD
+#define TG_UI_DOT_AMBER THEME_WARN
 #define TG_UI_DOT_RED   0xffe5484du
 #define TG_UI_DOT_BLUE  0xff3b8cf6u
 

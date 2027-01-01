@@ -13,6 +13,7 @@ libc = "0.2"
 hmac = "0.13"
 sha2 = { version = "0.11", default-features = false }
 tg-sys = { path = "../os/sys" }
+tg-panel = { path = "../os/plugins/panel" }
 home-ui = { path = "ui" }
 home-radio = { path = "radio" }
 home-disk = { path = "disk" }
@@ -32,11 +33,18 @@ panic = "abort"
 [profile.release.package.home-flock]
 opt-level = 3
 
+[profile.dev.package.home-flock]
+opt-level = 3
+
 # the radio is not DJI's while it counts
 [profile.release.package.home-ear]
 opt-level = 3
 
 [profile.test.package.home-ear]
+opt-level = 3
+
+# whole pictures, in seconds
+[profile.test.package.home-flock]
 opt-level = 3
 
 # every order of events, in seconds

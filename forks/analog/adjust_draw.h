@@ -29,7 +29,7 @@ enum { AD_CAMERA, AD_BRIGHT, AD_CONTRAST, AD_COLOUR, AD_RESET, AD_TILES };
 #define AD_CAPTION 0xff8e969du
 #define AD_VALUE   0xffffffffu
 #define AD_DIM     0xff3a4046u
-#define AD_CHANGED 0xffffb020u
+#define AD_CHANGED THEME_WARN
 
 /* The value a tile sets, NULL for the others */
 static inline int8_t *adjust_value(tone_file_t *t, int tile)

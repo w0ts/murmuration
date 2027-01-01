@@ -6,6 +6,8 @@ use home_ui::tg;
 
 use super::{Entry, Part, Parts, Press, CAMERA_VIEW, HOME};
 use crate::field::{Field, Kind, Only};
+use crate::fpvos::held::What;
+use crate::fpvos::{power, ME};
 use crate::scan::{cut, number};
 
 const PARTS: usize = 40;
@@ -17,14 +19,13 @@ const LOGS: usize = 2;
 const FILE_MOST: u64 = 65_535;
 
 /// What the user calls them; the others keep the name of their author
-const NAMES: [(&str, &str); 17] = [
+const NAMES: [(&str, &str); 16] = [
     ("analog", "Analog"),
-    ("twotoz_analog", "Raven"),
     ("fpvos", "fpvOS"),
     ("open_ofdm", "HDZero"),
     ("qol", "DJI's warnings and OSD"),
     ("osd_fonts", "OSD fonts"),
-    (CAMERA_VIEW, "Front camera FOV"),
+    (CAMERA_VIEW, "Front camera"),
     ("bfconfig", "Betaflight setup"),
     ("pcdisplay", "PC display"),
     ("screencast", "Screen mirroring to PC"),
@@ -46,7 +47,7 @@ const NEEDS: [(&str, &str, &str, &str); 4] = [
     (HOME, "bf_font", "inav", "bf-inav.dpf"),
 ];
 
-fn name_of(id: &str, theirs: &str) -> String {
+pub(crate) fn name_of(id: &str, theirs: &str) -> String {
     NAMES.iter().find(|(of, _)| *of == id).map_or_else(|| cut(theirs, 63), |(_, name)| name).to_owned()
 }
 
@@ -115,6 +116,13 @@ impl Part {
         }
     }
 
+    /// The air unit's power and bandwidth are no settings of the part: its session has them. A module of before has them among its own
+    fn add_held(&mut self) {
+        self.fields.retain(|f| power::what(&f.key).is_none());
+        let held = [What::Width, What::Power].map(|what| self.held.field(what));
+        self.fields.splice(0..0, held);
+    }
+
     /// A switch is 1 or 0 in the file, on or off here
     fn name_switches(&mut self) {
         let switches: Vec<String> = self.fields.iter().filter(|f| f.kind == Kind::Switch).map(|f| f.key.clone()).collect();
@@ -141,6 +149,7 @@ impl Parts {
             }
         }
         all.list.iter_mut().for_each(Part::name_switches);
+        all.list.iter_mut().filter(|p| p.id == ME).for_each(Part::add_held);
         all.drop_choices(has);
         lines(menu).for_each(|l| all.menu_line(l));
         all
@@ -148,7 +157,14 @@ impl Parts {
 
     pub fn load() -> Self {
         let text = |name: &str| crate::notes::beginning(&tg::installed(name), FILE_MOST).unwrap_or_default();
-        Self::read(&text(FILE_INDEX), &text(FILE_SETTINGS), &text(FILE_MENU), |name| tg::installed(name).exists())
+        // the index is the base's: it does not know the modules on /data. One may bring several parts (`core`)
+        let index = tg::modules().iter().fold(text(FILE_INDEX), |all, m| {
+            let list = crate::notes::beginning(&m.folder.join("list"), FILE_MOST).unwrap_or_default();
+            let parts: Vec<_> = lines(&list).filter(|l| l.starts_with("mod ")).collect();
+            let itself = format!("mod {} {} mod", m.name, m.version);
+            format!("{all}\n{}\n", if parts.is_empty() { itself } else { parts.join("\n") })
+        });
+        Self::read(&index, &text(FILE_SETTINGS), &text(FILE_MENU), |name| tg::installed(name).exists())
     }
 
     fn index_line(&mut self, line: &str) {

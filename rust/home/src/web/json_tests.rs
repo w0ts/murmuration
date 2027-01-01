@@ -65,9 +65,12 @@ fn it_is_strict() {
 fn the_keys() {
     for why in ["", "Drone \"armed\"\n"] {
         for is_late in [false, true] {
-            let said = show_keys(why, is_late);
+            let said = show_keys(why, is_late, 1234);
+            assert!(said.contains("\"at\":1234"), "{said}");
             assert!(is_json(&said), "{said}");
             assert_eq!((said.contains("\"late\":true"), said.contains("\"off\":\"\"")), (is_late, why.is_empty()), "{said}");
+            let with = with_no(said.clone(), "Not \"pressed\"");
+            assert!(is_json(&with) && with.starts_with(said.trim_end_matches('}')) && with.contains("\"no\":\"Not "), "{with}");
         }
     }
 }
@@ -77,12 +80,12 @@ fn every_page() {
     for h in [installed(), Home::default()] {
         for place in Place::LISTS {
             for at in 0..=h.parts.list.len() {
-                let said = show(&h, place, at, "Not \"now\"");
+                let said = show(&h, May::Change, place, at, "Not \"now\"");
                 assert!(is_json(&said), "{place:?} {at}: {said}");
             }
         }
         for more in [false, true] {
-            assert!(is_json(&show_clips(&h, "", more)));
+            assert!(is_json(&show_clips(&h, May::Change, "", more)));
         }
     }
 }

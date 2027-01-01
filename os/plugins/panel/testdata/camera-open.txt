@@ -1,0 +1,37 @@
+VOP 0 - vop_lcdc0:
+	plane 4 - video:
+		status   : user enabled, actually enabled, src: offline
+		frame    : res: 1920x1080, fmt: yuv420sp-8, idx: 3125, phy: 0x31640000
+		           frame cnt: 2552, in queue: 1, out queue: 1
+		           frame total drop: 10, repeat: 0, total repeat: 711
+		           frame cfg_frame_by_sequence: 0, cfg_frame_delay_cnt: 0
+		crop     : disabled
+		blending : pos: 0-0, order: 0, alpha: 255, alg: 0
+	plane 5 - gfx0:
+		status   : user enabled, actually enabled, src: offline
+		frame    : res: 1920x1080, fmt: argb8888, idx: 2, phy: 0x36364000
+		           frame cnt: 3, in queue: 0, out queue: 1
+		           frame total drop: 0, repeat: 2364, total repeat: 146702
+		           frame cfg_frame_by_sequence: 0, cfg_frame_delay_cnt: 0
+		crop     : disabled
+		blending : pos: 0-0, order: 1, alpha: pixel, alg: 0
+	plane 6 - gfx1:
+		status   : user disabled, actually disabled, src: offline
+		frame    : no input frame
+		crop     : disabled
+		blending : disabled
+	plane 7 - wrb:
+		status   : user disabled, actually disabled, src: offline
+		frame    : no input frame
+		wrb ref  : none-0
+VOP 1 - vop_lcdc1:
+	plane 4 - video:
+		status   : user disabled, actually disabled, src: offline
+		frame    : no input frame
+		crop     : disabled
+		blending : pos: 0-0, order: 0, alpha: 0, alg: 0
+	plane 5 - gfx0:
+		status   : user disabled, actually disabled, src: offline
+		frame    : no input frame
+		crop     : disabled
+		blending : disabled

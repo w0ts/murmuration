@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use home_pages::logs::{self, Level};
-use home_pages::readings::{heat, Heat, Meter, Reading, What};
+use home_pages::readings::{heat, heat_from, Heat, Meter, Reading, What};
 use home_pages::slot;
 
 struct Goggles(PathBuf);
@@ -53,11 +53,12 @@ fn sensors(goggles: &Goggles) {
     put("temp3", "80000\n"); // the hottest counts, though two before it are not there
     assert_eq!(heat(), Heat::Hot);
     put("temp3", "79999\n");
-    assert_eq!(heat(), Heat::Fine);
+    assert_eq!((heat(), heat_from(80_000), heat_from(79_999)), (Heat::Fine, Heat::Fine, Heat::Hot));
     for none in ["", "\n", "x\n", "0\n", "-274000\n", "999000\n"] {
         put("temp0", none);
         put("temp3", none);
         assert_eq!((heat(), &*shown()), (Heat::Unknown, "Unknown"), "{none:?}");
+        assert_eq!(heat_from(70_000), Heat::Unknown);
     }
 }
 

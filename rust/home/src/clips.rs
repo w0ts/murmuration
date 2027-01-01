@@ -7,10 +7,13 @@ use std::fs::{self, Metadata};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::cells;
-use crate::movie::{self, Movie};
+use crate::movie::{self, Movie, State};
 
+/// A file that was written to so shortly ago is still being recorded
+const STILL_S: i64 = 10;
 /// So many are listed
 pub const MOST: usize = 200;
 /// The longest name Home keeps, in bytes: longer than any that Home gives (naming.rs)
@@ -19,7 +22,7 @@ pub const BESIDE: &str = "OpenOFDM";
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Clip {
     /// Below the card's folder, "100MEDIA/DJI_0001.MOV", or next to it, "OpenOFDM/OFDM_0006.cells". As the card has it, which
     /// need not be UTF-8
@@ -103,6 +106,12 @@ fn clip(card: &Path, below: &Path, file: &OsStr, about: &Metadata) -> Option<Cli
     }
 }
 
+/// `when`: the last time that something was written to it
+pub fn is_recorded(when: i64) -> bool {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    (0..STILL_S).contains(&(now - when))
+}
+
 impl Clip {
     /// Next to the card's folder, not in it
     pub fn is_beside(&self) -> bool {
@@ -112,10 +121,10 @@ impl Clip {
     /// What its files say of it
     pub fn movie(&self, card: &Path) -> Movie {
         let first = self.file(card, 1);
-        if self.parts > 0 {
-            cells::read(&first, &self.file(card, self.parts))
-        } else {
-            movie::read(&first)
+        let movie = if self.parts > 0 { cells::read(&first, &self.file(card, self.parts)) } else { movie::read(&first) };
+        match self.now(card) {
+            Now::There(on) if movie.state == State::Broken && is_recorded(on.when) => Movie { state: State::Recording, ..movie },
+            _ => movie,
         }
     }
 

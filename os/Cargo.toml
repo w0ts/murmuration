@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["plugin", "core", "sys", "plugins/airdrop", "plugins/network", "plugins/screencast", "plugins/firewall", "plugins/screen", "plugins/panel", "plugins/airplay", "plugins/pcdisplay", "plugins/air", "plugins/nearby", "plugins/share", "plugins/smbshare", "plugins/receivers", "plugins/betaflight", "plugins/backpack", "plugins/pack", "mirror"]
+members = ["plugin", "core", "sys", "plugins/airdrop", "plugins/network", "plugins/screencast", "plugins/firewall", "plugins/screen", "plugins/panel", "plugins/airplay", "plugins/pcdisplay", "plugins/air", "plugins/nearby", "plugins/share", "plugins/smbshare", "plugins/receivers", "plugins/betaflight", "plugins/backpack", "plugins/usbnet", "plugins/pack", "mirror"]
 # all but the Mac's program
-default-members = ["plugin", "core", "sys", "plugins/airdrop", "plugins/network", "plugins/screencast", "plugins/firewall", "plugins/screen", "plugins/panel", "plugins/airplay", "plugins/pcdisplay", "plugins/air", "plugins/nearby", "plugins/share", "plugins/smbshare", "plugins/receivers", "plugins/betaflight", "plugins/backpack", "plugins/pack"]
+default-members = ["plugin", "core", "sys", "plugins/airdrop", "plugins/network", "plugins/screencast", "plugins/firewall", "plugins/screen", "plugins/panel", "plugins/airplay", "plugins/pcdisplay", "plugins/air", "plugins/nearby", "plugins/share", "plugins/smbshare", "plugins/receivers", "plugins/betaflight", "plugins/backpack", "plugins/usbnet", "plugins/pack"]
 
 [workspace.package]
 version = "0.1.0"
@@ -25,6 +25,7 @@ plugin-network = { path = "plugins/network" }
 plugin-screencast = { path = "plugins/screencast" }
 tg-air = { path = "plugins/air" }
 tg-nearby = { path = "plugins/nearby" }
+tg-usbnet = { path = "plugins/usbnet" }
 tg-receivers = { path = "plugins/receivers" }
 plugin-backpack = { path = "plugins/backpack" }
 plugin-betaflight = { path = "plugins/betaflight" }
@@ -43,6 +44,8 @@ strip = true
 
 # it works on millions of points for each picture
 [profile.release.package.tg-panel]
+opt-level = 3
+[profile.dev.package.tg-panel]
 opt-level = 3
 
 # not in a hurry, and room is short on the goggles

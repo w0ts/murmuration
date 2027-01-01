@@ -2,7 +2,8 @@
 # What is off leaves nothing: tests/off.rs, on a Linux with docker. off.sh <folder with the built `off`, `test-pack` and
 # `tinkerglass_core`>. Rules, routes and addresses only exist inside the containers. ONLY=<id>: one service.
 # Built on a Mac: cargo zigbuild --target x86_64-unknown-linux-musl -p tg-core -p tg-plugins --bins --test off \
-#     --features tg-plugins/airplay,tg-plugins/airplaytv,tg-plugins/betaflight,tg-plugins/firewall,tg-plugins/pcdisplay,tg-plugins/smbshare
+#     --features tg-plugins/airplay,tg-plugins/airplaytv,tg-plugins/firewall,tg-plugins/pcdisplay,tg-plugins/smbshare
+# With Betaflight setup, which is left out of the package: also tg-plugins/betaflight
 set -eu
 folder=$(cd "$1" && pwd)
 image=tg-off-test

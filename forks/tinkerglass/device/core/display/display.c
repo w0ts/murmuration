@@ -51,7 +51,7 @@
  *    (core.settings), through a launch request; with a popup, a lease that
  *    takes LEFT (a hidden GUI, or LEFT among the claimed keys) or anything else of
  *    the UI open, LEFT is the UI's as before. Over a DJI aircraft that may be in the air it opens nothing (air.h).
- *  - Panels of our home screen at the edge of DJI's picture: the four directions of the goggles' own joystick (edge.h). Off by default.
+ *  - The left panel of our home screen over DJI's picture: Left of the goggles' own joystick (edge.h). Up, Down and Right stay DJI's.
  *  - Our home screen, when installed, also comes up by itself once after the start (atstart.h).
  *  - The overlay card: one mod's always-on picture (e.g. analog's reception HUD), in
  *    run/display/overlay (tg_popup.h) while it holds flock(LOCK_EX) on
@@ -106,9 +106,11 @@
 #include "layers.h"
 #include "slide.h"
 #include "tutorial.h"
+#include "otgset.h"
 #include "bgsupp.h"
 #include "badge.h"
 #include "cameras.h"
+#include "refused.h"
 #include "doubletap.h"
 #include "uisound.h"
 #include "cull.h"
@@ -117,14 +119,24 @@
 #include "alone.h"
 #include "air.h"
 #include "edge.h"
+#include "djinote_in.h"
 
 TG_MOD("core.display");
+
+/* Built twice (host/cli/src/build.ts). The base for modules on /data has the small one, which the rescue menu and the base alone need:
+ * frames, popups, their keys, screenshots, leases. What Home and the receivers ask for is only in the whole one, which the module
+ * `core` brings instead of it: their keys, the panels, the pills, the overlay, DJI's cameras, the double tap, the start of Home. */
+#ifdef TG_BASE_SCREEN
+enum { WHOLE = 0 };
+#else
+enum { WHOLE = 1 };
+#endif
 
 #define FRAME_SIZE ((long)TG_SCREEN_W * TG_SCREEN_H * 4)
 #define MAX_FRAMEBUFFERS 4
 
 static const tg_host *H;
-static char g_hide[256], g_hidden[256], g_req[256], g_cap[256], g_busy_path[256];
+static char g_hide[256], g_hidden[256], g_hide_why[256], g_req[256], g_cap[256], g_busy_path[256];
 
 typedef int (*push_frame_fn)(void *, int, void *);
 static push_frame_fn g_real_push_frame;
@@ -140,11 +152,11 @@ static volatile int g_ui_busy;       /* the UI shows something that takes the bu
 static volatile int g_ui_dialog;     /* DJI's dialog layer is shown (UI thread) */
 static volatile int g_ui_home;       /* the UI's focus is on its OSD view: the home screen (UI thread) */
 enum { HOME_BACK = 1, HOME_LEFT };
-static volatile int g_edge_on;       /* the setting: panels over DJI's picture */
+static volatile int g_edge_on;       /* the setting: the left panel over DJI's picture */
 static volatile int g_edge_word;     /* the worker: EDGE_OURS, EDGE_DEAF, EDGE_CALM; it counts for EDGE_WORD_MS */
 static volatile long g_edge_at;
-static volatile int g_edge_want;     /* edge_side: this direction was taken */
-static volatile int g_edge_other;    /* DJI got OK or Back while a panel was awaited */
+static volatile int g_edge_want;     /* edge_side: Left was taken */
+static volatile int g_edge_other;    /* DJI got another button while the panel was awaited */
 static volatile int g_edge_notes;    /* how many notifications of DJI's have come */
 static volatile int g_home_want;     /* HOME_*: that key there, with our home screen installed; the worker asks */
 static volatile int g_has_home;      /* it is installed (mods/home) */
@@ -264,6 +276,31 @@ static push_frame_fn install_detour(void *target, void *hook) {
 
 /* Exported: LD_PRELOAD interposition catches calls that go through the PLT;
  * the detour catches the rest. */
+/* How long a press takes until the GUI gives the display the page that follows from it, for the log. Only while an app says in TIMES which page
+ * that is ("page=", then "pressed=", in microseconds of CLOCK_MONOTONIC). All of it is the UI thread's */
+#define TIMES TG_PATH_RUN "/home/times"
+static struct { uint32_t page; int64_t pressed, found, copied; } g_press;
+
+static int64_t mono_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000; }
+
+static void press_copied(uint32_t page, int64_t found) {
+    char text[256];
+    unsigned said;
+    long long pressed;
+    if (tgc_read(TIMES, text, sizeof text) <= 0 || sscanf(text, "page=%u pressed=%lld", &said, &pressed) != 2) return;
+    if (said != page || pressed <= 0 || pressed > found || found - pressed > 10000000) return;
+    g_press = (__typeof__(g_press)){ page, pressed, found, mono_us() };
+}
+
+static void press_pushed(void) {
+    const __typeof__(g_press) p = g_press;
+    if (!p.page) return;
+    g_press.page = 0;
+    const int64_t now = mono_us();
+    TG_LOG(H, TG_INFO, "press: page %u: %.1f ms until found, %.1f copied, %.1f until the GUI's picture was given to the display: %.1f in all", p.page,
+           (double)(p.found - p.pressed) / 1e3, (double)(p.copied - p.found) / 1e3, (double)(now - p.copied) / 1e3, (double)(now - p.pressed) / 1e3);
+}
+
 __attribute__((visibility("default")))
 int duss_hal_display_push_frame(void *handle, int plane, void *frame) {
     __atomic_fetch_add(&g_frames, 1, __ATOMIC_RELAXED);
@@ -275,6 +312,7 @@ int duss_hal_display_push_frame(void *handle, int plane, void *frame) {
     if (!g_real_push_frame)   /* preloaded into a process where we were never initialised */
         g_real_push_frame = (push_frame_fn)tg_sym_next("duss_hal_display_push_frame", (const void *)duss_hal_display_push_frame);
     int r = g_real_push_frame ? g_real_push_frame(handle, plane, frame) : 0;
+    if (plane == g_gui_plane) press_pushed();
     return r;
 }
 
@@ -337,7 +375,6 @@ static int is_joystick(int fd) {
     return syscall(__NR_ioctl, fd, EVIOCGNAME(sizeof name - 1), name) >= 0 && !strcmp(name, EDGE_JOYSTICK);
 }
 
-static const unsigned g_edge_codes[] = { [EDGE_NONE] = KEY_MAX + 1, [EDGE_UP] = TG_KEY_UP_CODE, [EDGE_DOWN] = TG_KEY_DOWN_CODE, [EDGE_LEFT] = TG_KEY_LEFT_CODE, [EDGE_RIGHT] = TG_KEY_RIGHT_CODE };
 
 /* worker: the gap begins before the UI gets the buttons */
 static void lease_is(int held) {
@@ -346,6 +383,7 @@ static void lease_is(int held) {
 }
 
 static int edge_now(void) {
+    if (!WHOLE) return 0;
     const int word = __atomic_load_n(&g_edge_word, __ATOMIC_ACQUIRE);
     return word ? edge_heard(word, __atomic_load_n(&g_edge_at, __ATOMIC_RELAXED), mono_ms()) : 0;
 }
@@ -377,8 +415,8 @@ static ssize_t ui_read(int fd, void *buf, size_t count) {
         /* the console key (LEFT), only where the UI itself would ignore it (see ui_tick) and it is nobody's
          * else: not behind a popup or a hidden GUI, not among a shown GUI's claimed keys (analog's
          * lease shows the GUI and claims only UP) */
-        int console = __atomic_load_n(&g_console_key, __ATOMIC_RELAXED) && __atomic_load_n(&g_ui_home, __ATOMIC_RELAXED);
-        const int at_home = __atomic_load_n(&g_has_home, __ATOMIC_RELAXED) && __atomic_load_n(&g_ui_home, __ATOMIC_RELAXED);
+        int console = WHOLE && __atomic_load_n(&g_console_key, __ATOMIC_RELAXED) && __atomic_load_n(&g_ui_home, __ATOMIC_RELAXED);
+        const int at_home = WHOLE && __atomic_load_n(&g_has_home, __ATOMIC_RELAXED) && __atomic_load_n(&g_ui_home, __ATOMIC_RELAXED);
         unsigned triggers[8];
         int ntriggers = 0;
         if (console && !kf_watched(TG_KEY_LEFT_CODE, drop, ndrop)) {
@@ -393,12 +431,13 @@ static ssize_t ui_read(int fd, void *buf, size_t count) {
         }
         int side = EDGE_NONE;
         if (edge && !ndrop) {
-            static const unsigned other[] = { TG_KEY_OK_CODE, TG_KEY_BACK_CODE };
-            for (int i = EDGE_UP; i <= EDGE_RIGHT && !side; i++)
-                if (kf_pressed((const struct input_event *)buf, in, &g_edge_codes[i], 1)) side = i;
-            if (side && !is_joystick(fd)) side = EDGE_NONE;
-            if (side) for (int i = EDGE_UP; i <= EDGE_RIGHT; i++) triggers[ntriggers++] = g_edge_codes[i];
-            if ((edge & EDGE_DEAF) && kf_pressed((const struct input_event *)buf, in, other, 2)) __atomic_store_n(&g_edge_other, 1, __ATOMIC_RELEASE);
+            static const unsigned left[] = { TG_KEY_LEFT_CODE };
+            static const unsigned other[] = { TG_KEY_OK_CODE, TG_KEY_BACK_CODE, TG_KEY_UP_CODE, TG_KEY_DOWN_CODE, TG_KEY_RIGHT_CODE };
+            if (kf_pressed((const struct input_event *)buf, in, left, 1) && is_joystick(fd)) {
+                side = EDGE_LEFT;
+                triggers[ntriggers++] = TG_KEY_LEFT_CODE;
+            }
+            if ((edge & EDGE_DEAF) && kf_pressed((const struct input_event *)buf, in, other, sizeof other / sizeof other[0])) __atomic_store_n(&g_edge_other, 1, __ATOMIC_RELEASE);
         }
         int fired = 0;
         size_t n = kf_filter(&g_kf, (struct input_event *)buf, in, drop, ndrop, g_kf_codes, ncodes, triggers,
@@ -513,7 +552,6 @@ static int g_ew_ok = -1;
 /* The mapped frame file of one popup. The worker creates it; popup_remove (UI thread, posted
  * after every apply that uses it) unmaps and frees it. */
 typedef struct { tg_popup_hdr *map; size_t len; int fd; dev_t dev; ino_t ino; const uint32_t *screen; } popmap;
-static int g_popup_maps;    /* popup frames mapped, those waiting for popup_remove too */
 static popmap *g_pm;                         /* worker only */
 static volatile int g_pop_pending;           /* an apply is queued */
 static volatile uint32_t g_pop_have;         /* the frame the bitmap holds (0: none usable) */
@@ -709,12 +747,8 @@ static void popup_remove(void *arg) {
         __atomic_store_n(&g_pop_have, 0, __ATOMIC_RELAXED);
     }
     munmap(pm->map, pm->len);
-    /* a crashed app leaves its file, which takes RAM; a live one holds a lock on it (emptied under
-     * a mapping, it would crash the app) */
-    if (flock(pm->fd, LOCK_EX | LOCK_NB) == 0 && ftruncate(pm->fd, 0) < 0) TG_LOG(H, TG_WARN, "popup: frame file not emptied: %s", strerror(errno));
-    close(pm->fd);
+    close(pm->fd);                      /* never emptied: others may have it mapped, too (home_over), and would end with SIGBUS */
     free(pm);
-    __atomic_sub_fetch(&g_popup_maps, 1, __ATOMIC_RELEASE);
 }
 
 /* Copy `a` of the frame straight from the frame file into the bitmap (BGRA in memory on both
@@ -761,6 +795,7 @@ static void popup_apply(void *arg) {
     const tg_popup_hdr *hd = pm->map;
     void *root = __atomic_load_n(&g_root, __ATOMIC_RELAXED);
     uint32_t seq = tg_popup_begin(hd);
+    const int64_t found = mono_us();
     if (!root || ew_load() <= 0 || !seq) goto out;
     if (g_pop_view && g_pop_pm != pm) goto out;   /* not reached: the old popup's remove runs first */
     tg_popup_rect a = { 0, 0, hd->w, hd->h };
@@ -826,6 +861,7 @@ static void popup_apply(void *arg) {
     popup_on_top();
     XRect dirty = { a.x0, a.y0, a.x1, a.y1 };
     E.invalidate(g_pop_group, dirty);
+    if (whole) press_copied(seq, found);
     goto out;
 failed:
     __atomic_store_n(&g_pop_have, seq, __ATOMIC_RELAXED);
@@ -892,15 +928,26 @@ static popmap *popup_map(const char *path) {
 
 static const uint32_t *last_screen(void);
 
-/* An app that died before its frame was mapped leaves it reserved in RAM. A live one holds a lock on it.
- * Not while any frame is mapped: emptied under a mapping, it would crash the UI. */
+/* `path` still names the open file */
+static int popup_names(const char *path, int fd) {
+    struct stat is, named;
+    return fstat(fd, &is) == 0 && lstat(path, &named) == 0 && is.st_dev == named.st_dev && is.st_ino == named.st_ino;
+}
+
+/* A crashed app leaves its frame in RAM. Only its name goes, never its length: the memory is free once the last one who has it
+ * mapped lets go, and nobody loses its pages. A live app holds a lock on it, and popup.lock from before it makes the file: with that in
+ * our hand no new one can have taken the name */
 static void popup_ram_reclaim(void) {
-    if (__atomic_load_n(&g_popup_maps, __ATOMIC_ACQUIRE)) return;
-    int fd = open(TG_PATH_RAM_TMP "/" TG_FILE_POPUP_FRAME, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+    static const char ram[] = TG_PATH_RAM_TMP "/" TG_FILE_POPUP_FRAME;
+    static int told;
+    const int fd = open(ram, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return;
-    struct stat st;
-    if (flock(fd, LOCK_EX | LOCK_NB) == 0 && fstat(fd, &st) == 0 && st.st_size && ftruncate(fd, 0) < 0)
-        TG_LOG(H, TG_WARN, "popup: frame file not emptied: %s", strerror(errno));
+    const int lock = flock(fd, LOCK_EX | LOCK_NB) == 0 ? open(g_pop_lock, O_RDWR | O_CREAT | O_CLOEXEC, 0644) : -1;
+    if (lock >= 0 && flock(lock, LOCK_SH | LOCK_NB) == 0 && popup_names(g_pop_lock, lock)) {
+        if (popup_names(ram, fd) && unlink(ram) < 0 && !told++) TG_LOG(H, TG_WARN, "popup: a frame file stays: %s", strerror(errno));
+        unlink(g_pop_lock);             /* before it is let go, as in lock_held */
+    }
+    if (lock >= 0) close(lock);
     close(fd);
 }
 
@@ -981,7 +1028,7 @@ static void alone_poll(void) {
 }
 
 /* worker, every round. held: an app has the popup. 1: it hangs, and counts as closed. Its file is read, never
- * mapped, here: the app or popup_ram_reclaim may empty it. */
+ * mapped, here: whatever happens to it, this goes on. */
 static int life_poll(int held) {
     static int fd = -1, gone, judged;   /* judged: hung, and what follows from it is done */
     static off_t at;
@@ -1057,7 +1104,7 @@ static int life_poll(int held) {
     return 1;
 }
 
-/* ---- panels over DJI's picture (edge.h) ------------------------------------- */
+/* ---- the left panel over DJI's picture (edge.h) ----------------------------- */
 
 /* DJI's notifications. The same one again soon, a new number in its text for example, is not a new one */
 static void edge_note(const void *note) {
@@ -1073,6 +1120,7 @@ static void edge_note(const void *note) {
     __atomic_add_fetch(&g_edge_notes, 1, __ATOMIC_RELEASE);
 }
 
+#ifndef TG_BASE_SCREEN
 #define EDGE_WRAP(name) \
     __attribute__((visibility("default"))) void name(void *self, void *note) { \
         static void (*real)(void *, void *); \
@@ -1082,6 +1130,7 @@ static void edge_note(const void *note) {
     }
 EDGE_WRAP(DuNotificationViewCapsule_UpdateCaption)
 EDGE_WRAP(DuNotificationViewToast_PopUpWithNotification)
+#endif
 
 /* What Home counts while it is hidden: how long it has been quiet; -1: there is none */
 static long edge_quiet(void) {
@@ -1122,6 +1171,7 @@ static int edge_sent(long now) {
 
 /* The worker, every round. held: an app has a card open. hung: it had one, and life_poll took it off. 1: it is not shown */
 static int edge_poll(int held, int hung) {
+    if (!WHOLE) return 0;
     static edge_state e;
     static air_t air;
     static long looked;
@@ -1190,7 +1240,6 @@ static void popup_poll(void) {
     if (!held) { popup_ram_reclaim(); return; }
     if (!g_pm) {
         if (!(g_pm = popup_map(g_pop))) return;
-        __atomic_add_fetch(&g_popup_maps, 1, __ATOMIC_RELAXED);
         /* the app says when the file is there, and draws meanwhile */
         if (!__atomic_load_n(&g_hidden_now, __ATOMIC_RELAXED) && (g_pm->screen = last_screen())) api_ui_post(still_take, g_pm);
     }
@@ -1341,7 +1390,7 @@ static void *g_badge_spare;   /* a bitmap a failed construction left: the retry 
 static void badge_load(void) {
     static char text[65536];
     char p[300];
-    snprintf(p, sizeof p, "%s/%s", tgc_current_dir(), TG_FILE_SETTINGS);
+    if (!tgc_modules_list(p, sizeof p, TG_FILE_SETTINGS)) snprintf(p, sizeof p, "%s/%s", tgc_current_dir(), TG_FILE_SETTINGS);
     if (tg_status_read(p, text, sizeof text) < 0) return;
     badge_decl decl[BADGE_SOURCES_MAX];
     g_nbsrc = badge_declarations(text, decl);
@@ -1371,6 +1420,7 @@ static int realview_open(void) {
 static volatile int g_cam_want;         /* a page wants DJI's cameras behind it (cameras.h) */
 static volatile int g_cam_shown;        /* and is told that it can be over them */
 static int g_cam_aside;                 /* atomic: it was tapped away */
+static long g_cam_tap;                  /* atomic: when DJI last got a tap; 0: never */
 
 static int tap_passes(void) {
     int aside = __atomic_load_n(&g_cam_aside, __ATOMIC_RELAXED);
@@ -1379,7 +1429,10 @@ static int tap_passes(void) {
         TG_LOG(H, TG_INFO, "double tap: the page over the cameras %s", aside ? "makes way" : "comes back");
         return 0;
     }
-    if (dt_passes(__atomic_load_n(&g_tap_allowed, __ATOMIC_RELAXED), realview_open())) return 1;
+    if (dt_passes(__atomic_load_n(&g_tap_allowed, __ATOMIC_RELAXED), realview_open())) {
+        __atomic_store_n(&g_cam_tap, mono_ms(), __ATOMIC_RELAXED);
+        return 1;
+    }
     TG_LOG(H, TG_INFO, "double tap ignored (Real View is closed)");
     return 0;
 }
@@ -1401,7 +1454,7 @@ static void tap_hook(void) {
 }
 
 __attribute__((visibility("default"))) void tg_mod_changed(int what) {
-    if (!(what & TG_CHANGED_CONFIG)) return;
+    if (!WHOLE || !(what & TG_CHANGED_CONFIG)) return;      /* the small one has no settings */
     char value[16];
     int allowed = H->cfg_get(NULL, "double_tap", value, sizeof value) < 0 ||
                   (strcmp(value, "0") && strcmp(value, "false") && strcmp(value, "off"));
@@ -1412,8 +1465,8 @@ __attribute__((visibility("default"))) void tg_mod_changed(int what) {
     __atomic_store_n(&g_console_key, key, __ATOMIC_RELAXED);
     const int panels = H->cfg_get(NULL, "dji_panels", value, sizeof value) > 0 && !strcmp(value, "1");
     __atomic_store_n(&g_edge_on, panels, __ATOMIC_RELAXED);
-    char home[TGC_PATH_MAX];
-    tgc_join(home, sizeof home, tgc_current_dir(), "mods/home/bin/home");
+    char at[TGC_PATH_MAX], home[TGC_PATH_MAX];
+    tgc_path(home, sizeof home, tgc_installed(at, sizeof at, "mods/home/bin/home"));
     __atomic_store_n(&g_has_home, access(home, X_OK) == 0, __ATOMIC_RELAXED);
     if (!g_nbsrc) return;
     badge_show mode = badge_show_of(H->cfg_get(NULL, "status_icons", value, sizeof value) >= 0 ? value : NULL);
@@ -2036,8 +2089,8 @@ static int ask_menu(const char *line, const char *what) {
 }
 
 #define AT_START_POLL_MS 100
-#define AT_START_FILE "display/at_start"     /* the session (boot and tgd) that had its look */
-#define DJI_LINK_FILE "radio/dji"            /* mods/home/preload/dji.c */
+#define AT_START_FILE "display/at_start"     /* the session that had its look: as_mark() */
+#define DJI_LINK_FILE "radio/dji"            /* mods/home/preload/dji.c; without Home djinote.c */
 
 static void run_file(const char *name, char *text, size_t n) {
     char p[TGC_PATH_MAX];
@@ -2061,6 +2114,18 @@ static air_t air_now(void) {
     return air_of(dji, answered, boot, (int)getpid(), access(tgc_join(p, sizeof p, TG_PATH_RUN, "radio/flying"), F_OK) == 0);
 }
 
+/* The same for what only covers it */
+static air_over_t air_over_now(void) {
+    char p[TGC_PATH_MAX], dji[512], answered[128], boot[64];
+    run_file(DJI_LINK_FILE, dji, sizeof dji);
+    const int64_t up = tg_dji_now_ms();
+    const int fresh = tg_dji_weigh(dji, up);
+    run_file("radio/answered", answered, sizeof answered);
+    if (tgc_read("/proc/sys/kernel/random/boot_id", boot, sizeof boot) < 0) boot[0] = 0;
+    boot[strcspn(boot, "\n")] = 0;
+    return air_over(dji, answered, boot, (int)getpid(), access(tgc_join(p, sizeof p, TG_PATH_RUN, "radio/flying"), F_OK) == 0, fresh, up > AIR_SILENT_MS);
+}
+
 static int life_flight(void) {
     char dji[512], boot[64];
     dji_file(dji, sizeof dji);
@@ -2073,7 +2138,9 @@ static int life_flight(void) {
 
 #define CAMERAS_FILE "display/cameras"
 #define CAMERAS_WANT "display/cameras.want"
-#define CAMERAS_WHY  "display/cameras.why"     /* "not worn": wanted, and DJI would not open them. For the page */
+#define CAMERAS_WHY  "display/cameras.why"     /* wanted, and not there: cam_why_not(). For the page */
+#define CAMERAS_FULL "display/cameras.full"    /* the User's own view, over Home: cam_full(). For Home */
+#define CAMERAS_BACK "display/cameras.back"    /* Home's: a button was pressed while the view has the screen alone. Taken away */
 #define OVER_LOCK    "display/over.lock"
 #define OVER_LOOK_MS 100
 #define OVER_BACK_MS 5000               /* the view closes meanwhile, and DJI's screen changes hands */
@@ -2152,19 +2219,45 @@ static void over_ui(void) {
 }
 
 /* Said once when it changes: else nobody can tell a camera that waits from one that is broken */
-static void cam_why(int unworn) {
-    static int said = -1;
-    if (unworn == said) return;
+static void cam_why(const char *why) {
+    static char said[16] = "?";
+    if (!strcmp(why ? why : "", said)) return;
     char p[TGC_PATH_MAX];
     tgc_join(p, sizeof p, TG_PATH_RUN, CAMERAS_WHY);
-    if (!unworn) unlink(p);
-    else if (tgc_write_str(p, "not worn\n") < 0) TG_LOG(H, TG_WARN, "%s: %s", p, strerror(errno));
-    if (unworn) TG_LOG(H, TG_INFO, "cameras: wanted, and the goggles are not worn: they open when they are");
-    said = unworn;
+    char text[20];
+    snprintf(text, sizeof text, "%s\n", why ? why : "");
+    if (!why) unlink(p);
+    else if (tgc_write_str(p, text) < 0) TG_LOG(H, TG_WARN, "%s: %s", p, strerror(errno));
+    if (why) TG_LOG(H, TG_INFO, "cameras: wanted, and not there for the page: %s", why);
+    snprintf(said, sizeof said, "%s", why ? why : "");
+}
+
+/* The call of a double tap, when the view is still as it is now */
+static void cam_switch(int open) {
+    __atomic_store_n(&g_cam_open, open, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_cam_queued, 1, __ATOMIC_RELAXED);
+    if (api_ui_post(cam_call, NULL) < 0) __atomic_store_n(&g_cam_queued, 0, __ATOMIC_RELAXED);
+}
+
+static void cam_full_say(int is) {
+    static int said = -1;
+    if (is == said) return;
+    char p[TGC_PATH_MAX];
+    tgc_join(p, sizeof p, TG_PATH_RUN, CAMERAS_FULL);
+    if (is == CAM_FULL_NOT) unlink(p);
+    else if (tgc_write_str(p, is == CAM_FULL_IS ? "open\n" : "opens\n") < 0) TG_LOG(H, TG_WARN, "%s: %s", p, strerror(errno));
+    said = is;
+}
+
+/* Home got a button while it was not to be seen: it comes back. An old word counts for nothing */
+static int cam_back(int alone) {
+    char p[TGC_PATH_MAX];
+    return unlink(tgc_join(p, sizeof p, TG_PATH_RUN, CAMERAS_BACK)) == 0 && alone;
 }
 
 static void cameras_poll(void) {
     static cam_t c;
+    static cam_full_t full;
     static int told, may;
     static long looked = -EDGE_AIR_MS;
     char p[TGC_PATH_MAX], left[32];
@@ -2176,15 +2269,29 @@ static void cameras_poll(void) {
     const int want = lock_held(tgc_join(p, sizeof p, TG_PATH_RUN, CAMERAS_WANT), NULL);
     __atomic_store_n(&g_cam_want, want, __ATOMIC_RELAXED);
     if (__atomic_load_n(&g_cam_queued, __ATOMIC_ACQUIRE)) return;
-    const int rests = cam_rests(&c, want, over);
+    const long tap = __atomic_load_n(&g_cam_tap, __ATOMIC_RELAXED);
+    const int rests = cam_rests(&c, want, over) && !full.is && tap == full.tap;
     if (!rests && mono_ms() - looked >= EDGE_AIR_MS) {
         looked = mono_ms();
-        may = air_now() == AIR_NONE;
+        may = air_over_now() == AIR_LETS;
     }
     const int open = !rests && realview_open(), free_now = may && !__atomic_load_n(&g_hidden_now, __ATOMIC_RELAXED);
     /* a hung page's own layer goes with its card: without this file its program leaves it (mods/home/over) */
     if (!want || !open || !free_now) __atomic_store_n(&g_cam_aside, 0, __ATOMIC_RELAXED);
-    const int tell = open && free_now && !g_pop_off && !__atomic_load_n(&g_cam_aside, __ATOMIC_RELAXED);
+    const int alone = cam_full(&full, free_now && !want && !g_pop_off && g_home_card && __atomic_load_n(&g_popup_now, __ATOMIC_RELAXED), tap, open, mono_ms());
+    cam_full_say(alone);
+    if (!rests && cam_back(alone == CAM_FULL_IS || __atomic_load_n(&g_cam_aside, __ATOMIC_RELAXED))) {
+        TG_LOG(H, TG_INFO, "a button in the camera view: the home screen comes back");
+        __atomic_store_n(&g_cam_aside, 0, __ATOMIC_RELAXED);
+        if (alone == CAM_FULL_IS) {
+            if (cam_full_shut(&full, mono_ms())) cam_switch(open);
+            return;
+        }
+    }
+    const int wears = want && worn(), off = cam_is_off(&c, mono_ms());
+    const int aside = g_pop_off || __atomic_load_n(&g_cam_aside, __ATOMIC_RELAXED);
+    cam_why(cam_why_not(want, aside, may, may && !free_now, (!open || off) && !wears));     /* before the file goes: Home looks why */
+    const int tell = open && free_now && !off && !aside;
     if (tell != told) {
         told = tell;
         __atomic_store_n(&g_cam_shown, told, __ATOMIC_RELAXED);
@@ -2192,15 +2299,11 @@ static void cameras_poll(void) {
         if (!told) unlink(p);
         else if (tgc_write_str(p, "open\n") < 0) TG_LOG(H, TG_WARN, "%s: %s", p, strerror(errno));
     }
-    const int wears = want && !open && worn();
-    cam_why(want && !open && free_now && !wears);
     if (rests) return;
     left[0] = 0;
-    if (!want && c.ours) run_file(CAMERAS_WANT, left, sizeof left);
+    if (!want && (c.ours || c.closing)) run_file(CAMERAS_WANT, left, sizeof left);
     if (!cam_step(&c, want, open, free_now, wears, over, cam_left_to(left), mono_ms())) return;
-    __atomic_store_n(&g_cam_open, open, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_cam_queued, 1, __ATOMIC_RELAXED);
-    if (api_ui_post(cam_call, NULL) < 0) __atomic_store_n(&g_cam_queued, 0, __ATOMIC_RELAXED);
+    cam_switch(open);
 }
 
 /* Always, but with dji_at_start=1, which no page has: `tg config` sets it. at_start, which had a row in Settings, is not read any more:
@@ -2215,6 +2318,16 @@ static int start_fast(void) {
     return H->cfg_get("home", "start_fast", v, sizeof v) >= 0 && !strcmp(v, "1");
 }
 
+/* Which session this is, as_mark(); boot: this power-on */
+static void session_mark(char *out, size_t n, char *boot, size_t room, long tgd) {
+    char p[TGC_PATH_MAX];
+    if (tgc_read("/proc/sys/kernel/random/boot_id", boot, room) < 0) boot[0] = 0;
+    boot[strcspn(boot, "\n")] = 0;
+    struct stat modules;
+    const int noted = stat(tgc_join(p, sizeof p, TG_PATH_RUN, TGC_FILE_MODULES), &modules) == 0;
+    as_mark(out, n, boot, tgd, noted ? (long long)modules.st_mtim.tv_sec : 0, noted ? (long)modules.st_mtim.tv_nsec : 0);
+}
+
 /* The worker, every round. asked: the user opens it with a key */
 static void at_start_tick(int asked) {
     static long looked;
@@ -2227,14 +2340,14 @@ static void at_start_tick(int asked) {
     run_file(TG_FILE_SESSION, text, sizeof text);
     const int whole = as_whole(text, (int)getpid(), &tgd);
     run_file(AT_START_FILE, text, sizeof text);
-    if (tgc_read("/proc/sys/kernel/random/boot_id", boot, sizeof boot) < 0) boot[0] = 0;
-    boot[strcspn(boot, "\n")] = 0;
-    snprintf(session, sizeof session, "%s %ld\n", boot, tgd);
+    session_mark(session, sizeof session, boot, sizeof boot, tgd);
+    const int again = as_again(text, boot);
     if (whole == AS_YES && !strcmp(text, session)) { g_at_start_over = 1; return; }
     dji_file(text, sizeof text);
     const int taken = asked || __atomic_load_n(&g_popup_now, __ATOMIC_RELAXED) || __atomic_load_n(&g_hidden_now, __ATOMIC_RELAXED);
     const int sure = as_heard(text, (int)getpid()) && start_fast();
-    const as_step_t step = as_step(&clock, looked, whole, as_aircraft(text, (int)getpid()), sure, taken);
+    const int aircraft = again ? air_again(air_now(), text, (int)getpid()) : as_aircraft(text, (int)getpid());
+    const as_step_t step = as_step(&clock, looked, whole, aircraft, sure, taken, again);
     if (step == AS_LOOK) return;
     g_at_start_over = 1;
     if (whole != AS_YES) {              /* no mark: the start after a rescue may be the same tgd's */
@@ -2246,14 +2359,53 @@ static void at_start_tick(int asked) {
         TG_LOG(H, TG_WARN, "start: no home screen: %s: %s", mark, strerror(errno));
         return;
     }
-    if (step == AS_AIRCRAFT) TG_LOG(H, TG_INFO, "start: no home screen: an aircraft is armed");
+    if (step == AS_AIRCRAFT) TG_LOG(H, TG_INFO, "start: no home screen: an aircraft %s", again ? "may be there" : "is armed or lost");
     else if (step == AS_OPEN && at_start_wanted()) ask_menu("home --start\n", "start: the home screen");
+}
+
+/* Nobody at the port for a while, no receiver and no aircraft: DJI switches the port off and on for the setting */
+static int otg_free(otgset *s, long now, const char *boot) {
+    char state[32], want[512];
+    if (tgc_read("/sys/class/android_usb/android0/state", state, sizeof state) < 0) state[0] = 0;
+    if (!otgset_apart(s, now, state, otgset_is_host(TG_PATH_USB_SYSFS))) return 0;
+    run_file(TG_FILE_RADIO_WANT, want, sizeof want);
+    return !alone_wanted(want, boot) && air_now() == AIR_NONE;
+}
+
+/* Goggles 3 only: the N3 reports the setting another way */
+static void otg_setting(void) {
+    static otgset s;
+    static int whole = AS_UNKNOWN;
+    static long looked = -OTGSET_RETRY_MS;
+    static char session[128], boot[64];
+    const long now = mono_ms();
+    if (s.done || strcmp(TG_PLATFORM, "zv902") || !__atomic_load_n(&g_frames, __ATOMIC_RELAXED) || now - looked < OTGSET_RETRY_MS) return;
+    looked = now;
+    if (whole == AS_UNKNOWN) {
+        char text[512];
+        long tgd;
+        run_file(TG_FILE_SESSION, text, sizeof text);
+        whole = as_whole(text, (int)getpid(), &tgd);
+        if (whole == AS_YES) {
+            session_mark(session, sizeof session, boot, sizeof boot, tgd);
+            run_file(OTGSET_FILE, text, sizeof text);
+            if (!strcmp(text, session)) s.done = 1;       /* the screen before this one, in the same session */
+        }
+    }
+    if (!otgset_wanted(&s, whole) || s.done || !otg_free(&s, now, boot)) return;
+    int r = otgset_step(&s, now, (otgset_instance_fn)tg_sym(OTGSET_SYM_INSTANCE), (otgset_status_fn)tg_sym(OTGSET_SYM_STATUS));
+    if (r > 0) {
+        char p[TGC_PATH_MAX];
+        TG_LOG(H, TG_INFO, "OTG setting: available (try %d)", s.tries);
+        if (tgc_write_str(tgc_join(p, sizeof p, TG_PATH_RUN, OTGSET_FILE), session) < 0) TG_LOG(H, TG_WARN, "OTG setting: %s: %s", p, strerror(errno));
+    } else if (r < 0) TG_LOG(H, TG_WARN, "OTG setting: the UI did not take its status");
 }
 
 static void *worker(void *arg) {
     (void)arg;
     int wait_ms = 20;
     blending_set_fn bset = NULL;
+    refused_t refused = { 0, 0, 0, 0 };
     int busy_published = 0, place = 0;      /* place: the GUI layer's, as last set */
     int shown = -1;                         /* the alpha set last: the lease's, or 255 for the lens card (-1: stock) */
     long badge_at = mono_ms(), place_at = badge_at;
@@ -2285,25 +2437,25 @@ static void *worker(void *arg) {
                 sound_invalid_warned = 1;
             }
         }
-        cameras_poll();
-        over_ui();
+        if (WHOLE) otg_setting();
+        if (WHOLE) { cameras_poll(); djinote_write(); }
+        over_ui();                              /* the small one too: the run before may have left DJI's screen clear */
         popup_poll();
-        overlay_poll();
+        if (WHOLE) overlay_poll();
         int sample = mono_ms() - badge_at >= TG_STATUS_BADGE_POLL_MS;
         if (sample) badge_at = mono_ms();
-        badge_sync(sample);
-        if (__atomic_exchange_n(&g_console_want, 0, __ATOMIC_ACQUIRE)) ask_menu("core.settings --console-key\n", "Left: the console");
-        const int key = __atomic_exchange_n(&g_home_want, 0, __ATOMIC_ACQUIRE);
+        if (WHOLE) badge_sync(sample);
+        if (WHOLE && __atomic_exchange_n(&g_console_want, 0, __ATOMIC_ACQUIRE)) ask_menu("core.settings --console-key\n", "Left: the console");
+        const int key = !WHOLE ? 0 : __atomic_exchange_n(&g_home_want, 0, __ATOMIC_ACQUIRE);
         if (key == HOME_BACK && g_quiet.on && quiet_drops(&g_quiet, life_armed(), mono_ms())) TG_LOG(H, TG_INFO, "Back: the home screen has just gone, in flight: not opened");
         /* with our panels Home's page would not be shown (edge_shows), and only be in their way */
         else if (EDGE_BACK_WAITS && key == HOME_BACK && __atomic_load_n(&g_edge_on, __ATOMIC_RELAXED) && !__atomic_load_n(&g_hidden_now, __ATOMIC_RELAXED) && air_now() == AIR_ARMED) TG_LOG(H, TG_INFO, "Back: an armed DJI aircraft: no home screen over its picture");
         else if (key == HOME_BACK) ask_menu("home\n", "Back: the home screen");
-        /* a whole page: never over the picture of a DJI aircraft that may be in the air. Home looks again before it opens one */
-        if (key == HOME_LEFT && !__atomic_load_n(&g_hidden_now, __ATOMIC_RELAXED) && air_now() != AIR_NONE)
-            TG_LOG(H, TG_INFO, "Left: a DJI aircraft is there, or nobody knows: no settings over its picture");
+        /* a whole page: never over the picture of a DJI aircraft that is there. Not known: Home asks. It looks again before it opens one */
+        if (key == HOME_LEFT && !__atomic_load_n(&g_hidden_now, __ATOMIC_RELAXED) && air_over_now() == AIR_STAYS)
+            TG_LOG(H, TG_INFO, "Left: a DJI aircraft is there: no settings over its picture");
         else if (key == HOME_LEFT) ask_menu("home --settings\n", "Left: the home screen's settings");
-        at_start_tick(key != 0);
-        alone_poll();
+        if (WHOLE) { at_start_tick(key != 0); alone_poll(); }
         /* while an app hides the GUI it answers screenshots itself (tg_ui) */
         if (!(g_hidden_now && !g_alpha_now) && access(g_req, F_OK) == 0) { int sc = read_scale(); unlink(g_req); screencap(sc); }
 
@@ -2332,6 +2484,7 @@ static void *worker(void *arg) {
         }
         const int same = held == g_hidden_now && (!held || alpha == g_alpha_now);
         if (same && show == shown && !moved) {
+            if (refused.code) { refused_ends(&refused); unlink(g_hide_why); }     /* the lease went before the screen came */
             if (lens_plane_set(lens, alpha) != lens)
                 __atomic_compare_exchange_n(&g_lens, &lens, lens_plane_set(lens, alpha), 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
             continue;
@@ -2340,6 +2493,7 @@ static void *worker(void *arg) {
         if (plane < 0 || !h) continue;          /* GUI has not pushed a frame yet */
         if (!bset) bset = (blending_set_fn)tg_sym("duss_hal_display_plane_blending_set");
         if (!bset) { TG_LOG(H, TG_ERROR, "gui_hide: no blending_set"); wait_ms = 1000; continue; }
+        if (refused_rests(&refused, realview_open(), mono_ms())) continue;
         int want = gui_place(plane);
         /* stock GUI blending: per-pixel alpha, its order from layers.h. A lease below 255 sets
          * a global alpha instead; at 255 the plane keeps per-pixel alpha, because with the global
@@ -2349,7 +2503,20 @@ static void *worker(void *arg) {
         gui_blend_t b = { 1, (unsigned char)glb, 0, 0, glb ? (unsigned)show : 255u, 0,
                           (unsigned char)want, { 0, 0 }, 0, 0, 0 };
         int r = bset(h, (signed char)plane, &b);
-        if (r != 0) { TG_LOG(H, TG_WARN, "gui_hide: blending_set failed (%d)", r); continue; }   /* tried again */
+        if (r != 0) {                           /* tried again */
+            const int view = realview_open();
+            if (refused_is_new(&refused, r, mono_ms()))
+                TG_LOG(H, TG_WARN, "gui_hide: blending_set failed (%d)%s", r, view ? ": waits for the camera view to close" : "");
+            const int tells = refused_tells(&refused, held && view);
+            if (tells > 0 && tgc_write_str(g_hide_why, "cameras\n") < 0) TG_LOG(H, TG_WARN, "%s: %s", g_hide_why, strerror(errno));
+            else if (tells < 0) unlink(g_hide_why);
+            continue;
+        }
+        if (refused.code) {
+            TG_LOG(H, TG_INFO, "gui_hide: blending_set done after %ld ms", mono_ms() - refused.since);
+            refused_ends(&refused);
+            unlink(g_hide_why);
+        }
         place = want;
         if (show != shown && same) TG_LOG(H, TG_INFO, "GUI plane %s", show ? "shows the lens card" : "hidden again");
         shown = show;
@@ -2420,10 +2587,11 @@ __attribute__((visibility("default"))) int EwProcessSignals(void) {
     if (out_step()) r = 1;
     if (lens_tick()) r = 1;
     ui_tick();
+    if (WHOLE) djinote_look();
     return r;
 }
 
-static int api_overlay_shown(void) { return g_ovl_group && !overlay_blocked(); }     /* blocked: its removal may still be queued */
+static int api_overlay_shown(void) { return WHOLE && g_ovl_group && !overlay_blocked(); }     /* blocked: its removal may still be queued */
 
 static const tg_display_api g_api = { api_frames, api_gui_plane, api_gui_hidden, api_ui_post, api_overlay_shown };
 
@@ -2435,6 +2603,8 @@ int tg_mod_init(const tg_host *host) {
     /* contract file names are relative to run/ and start with "display/" */
     snprintf(g_hide, sizeof g_hide, "%s/%s", run, strchr(TG_FILE_GUI_HIDE, '/') + 1);
     snprintf(g_hidden, sizeof g_hidden, "%s/%s", run, strchr(TG_FILE_GUI_HIDDEN, '/') + 1);
+    snprintf(g_hide_why, sizeof g_hide_why, "%s/gui_hide.why", run);    /* read by the player (rust/player/edge/src/lease.rs) */
+    unlink(g_hide_why);
     snprintf(g_busy_path, sizeof g_busy_path, "%s/%s", run, strchr(TG_FILE_UI_BUSY, '/') + 1);
     snprintf(g_req, sizeof g_req, "%s/%s", run, strchr(TG_FILE_SCREENCAP_REQ, '/') + 1);
     snprintf(g_cap, sizeof g_cap, "%s/%s", run, strchr(TG_FILE_SCREENCAP, '/') + 1);
@@ -2443,9 +2613,12 @@ int tg_mod_init(const tg_host *host) {
     snprintf(g_pop_off_file, sizeof g_pop_off_file, "%s/%s", run, strchr(TG_FILE_POPUP_OFF, '/') + 1);
     snprintf(g_ovl, sizeof g_ovl, "%s/%s", run, strchr(TG_FILE_OVERLAY, '/') + 1);
     snprintf(g_ovl_lock, sizeof g_ovl_lock, "%s/%s", run, strchr(TG_FILE_OVERLAY_LOCK, '/') + 1);
-    badge_load();
-    tg_mod_changed(TG_CHANGED_CONFIG);
-    tap_hook();
+    if (WHOLE) {
+        badge_load();
+        tg_mod_changed(TG_CHANGED_CONFIG);
+        tap_hook();
+        djinote_init(host);
+    }
 
     push_frame_fn real = (push_frame_fn)tg_sym_next("duss_hal_display_push_frame", (const void *)duss_hal_display_push_frame);
     if (!real) {

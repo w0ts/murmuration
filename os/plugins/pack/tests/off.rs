@@ -18,7 +18,7 @@ const SETTLES: Duration = Duration::from_secs(45);
 /// What off.sh gave the made-up Wi-Fi.
 const ADDRESS: &str = "192.168.77.50";
 const BRIDGE: &str = "#!/bin/sh\ntrap 'rm -f \"$TG_RUN_DIR/ready\"; exit 0' TERM\necho $$ > \"$TG_RUN_DIR/ready.new\" && mv \"$TG_RUN_DIR/ready.new\" \"$TG_RUN_DIR/ready\"\nwhile :; do sleep 0.05; done\n";
-const SERVICES: [&str; 9] = [
+const SERVICES: &[&str] = &[
     "network",
     "airdrop",
     "screencast",
@@ -26,19 +26,26 @@ const SERVICES: [&str; 9] = [
     "airplaytv",
     "pcdisplay",
     "firewall",
+    #[cfg(feature = "betaflight")]
     "betaflight",
     "smbshare",
 ];
 /// They begin and end with some of these.
 const HELPERS: [&str; 1] = ["share"];
 /// Kept on purpose, or said by a program that is gone and is only believed with its number. Below the folder of tinkerglass.
-const STAYS: [&str; 18] = [
+const STAYS: [&str; 21] = [
+    // what was on in this power-on
+    "data/core/now.json",
+    // the web page's way over the cable: its next start removes it first, and after a kill nobody else could
+    "run/airdrop/usb.sock",
     // empty: only who holds its lock has the Wi-Fi
     "run/wifi.lock",
     "log/fakes",
     "log/tinkerglass.log",
     "data/core/power_on",
     "data/core/choices.json",
+    // empty: they have been saved once
+    "data/core/chosen",
     // the network to try first, and the hotspot's own password
     "run/network/last",
     "data/network/last",
@@ -97,7 +104,7 @@ impl Goggles {
             root.join("v/bin/tinkerglass_core"),
         )
         .unwrap();
-        for id in SERVICES.into_iter().chain(HELPERS) {
+        for id in SERVICES.iter().copied().chain(HELPERS) {
             let info = Command::new(&pack).args([id, "--info"]).output().unwrap();
             fs::write(root.join(format!("v/assets/{id}.json")), info.stdout).unwrap();
         }
@@ -468,6 +475,10 @@ fn signal(name: &str, pid: u32) {
 
 fn start(g: &Goggles, id: &str) {
     let mut home = g.connect();
+    if id == "airdrop" {
+        // it does not bring back what was switched off after the last round
+        assert_eq!(home.ask("on\tnetwork"), "ok");
+    }
     assert_eq!(home.ask(&format!("on\t{id}")), "ok");
     home.until(id, &["on"]);
     if ["airdrop", "airplaytv", "screencast"].contains(&id) {
@@ -532,6 +543,11 @@ fn end(g: &mut Goggles, id: &str, how: End) {
         }
     }
     let mut home = g.connect();
+    if matches!(how, End::CoreKilled | End::BothKilled | End::CoreEnds) {
+        // the core's next start in the same power-on brings back what was on
+        home.until(id, &["on", "failed"]);
+        assert_eq!(home.ask(&format!("off\t{id}")), "ok");
+    }
     home.until(id, &["off", "failed"]);
     // it was switched on along with the service
     assert_eq!(home.ask("off\tnetwork"), "ok");

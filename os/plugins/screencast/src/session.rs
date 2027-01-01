@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use plugin_share::client::{is_late, Share, NOT_THERE};
 use plugin_share::kept::Kept;
-use plugin_share::rules::{Picture, Who};
+use plugin_share::rules::{Picture, Wanted, Who, NEEDS_LOGIN};
 use plugin_share::trust;
 use tg_plugin::Trusted;
 use tg_sys::mdc::Media;
@@ -17,7 +17,7 @@ use tg_sys::mdc::Media;
 use crate::pc::{Pc, Said};
 use crate::room::Stop;
 use crate::source::{self, now_us, Next, Open, Unit};
-use crate::wire::{numbers, Format, Hello, Tally, Want, NETWORK_SCALE};
+use crate::wire::{numbers, Format, Hello, Tally, Want, FEED, NETWORK_SCALE};
 
 const USB_HELLO: Duration = Duration::from_secs(30);
 /// Anyone on the network can connect.
@@ -107,24 +107,35 @@ impl Host {
         }
     }
 
-    /// `Err`: why this PC may not see it, for the user.
-    fn may(&self, peer: &Peer, format: Format) -> Result<Who, String> {
+    /// Who it is, and what it gets. `Err`: why this PC may not see it, for the user.
+    fn may(&self, peer: &Peer, format: Format) -> Result<(Who, Wanted), String> {
         let who = self.who(peer);
-        let is_whole = format == Format::H264;
+        let wanted = match format {
+            Format::Nv12 => Wanted::Camera,
+            Format::H264 if who == Who::PcUsb => Wanted::Of(Picture::View),
+            // its program has no login: without one there is the drone's picture alone
+            Format::H264 => Wanted::Of(Picture::Feed),
+        };
         // over the cable the camera is open to everybody, whatever becomes of the sharing service
-        if is_whole || who != Who::PcUsb {
-            self.share.may(who, is_whole)?;
+        if (who, wanted) != (Who::PcUsb, Wanted::Camera) {
+            self.share.may(who, wanted).map_err(|why| {
+                let is_off = why == Picture::Feed.off();
+                if is_off {
+                    NEEDS_LOGIN.into()
+                } else {
+                    why
+                }
+            })?;
         }
-        Ok(who)
+        Ok((who, wanted))
     }
 
     /// The same again and again for who came in as `who`. One silent answer ends nothing, a second one does.
-    fn may_still(&self, who: Who, format: Format) -> Result<Still, String> {
+    fn may_still(&self, who: Who, wanted: Wanted) -> Result<Still, String> {
         let (share, trusted) = (self.share.clone(), self.trusted.clone());
-        let is_whole = format == Format::H264;
         let mut was_silent = false;
         let look = move || {
-            if who == Who::PcUsb && !is_whole {
+            if (who, wanted) == (Who::PcUsb, Wanted::Camera) {
                 return Ok(());
             }
             let trusted = trusted.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -136,7 +147,7 @@ impl Host {
             } else {
                 who
             };
-            let said = share.may_still(now, is_whole);
+            let said = share.may_still(now, wanted);
             let is_silent = is_trusted.is_none() || said.as_ref().is_err_and(is_late);
             let is_first = is_silent && !was_silent;
             was_silent = is_silent;
@@ -264,24 +275,26 @@ fn prepare<'a>(
     if *peer != Peer::Usb && want.format == Format::Nv12 && want.scale != NETWORK_SCALE {
         return Err(format!("NV12 over the network needs scale {NETWORK_SCALE}"));
     }
-    let who = host.may(peer, want.format)?;
+    let (who, wanted) = host.may(peer, want.format)?;
     let viewer = Viewer {
         peer: peer.clone(),
         format: want.format,
     };
     let seat = host.sit_down(viewer, stop)?;
-    let open = match want.format {
-        Format::H264 => source::open(&host.share.view(who, Picture::View), &want, stop)?,
-        Format::Nv12 => source::open(host.media.as_ref(), &want, stop)?,
+    let mut open = match wanted {
+        Wanted::Of(picture) => source::open(&host.share.view(who, picture), &want, stop)?,
+        Wanted::Camera => source::open(host.media.as_ref(), &want, stop)?,
     };
-    let may = host.may_still(who, want.format)?;
+    if wanted == Wanted::Of(Picture::Feed) {
+        open.size = Some(FEED);
+    }
+    let may = host.may_still(who, wanted)?;
     Ok((seat, want, open, may))
 }
 
 /// Until it ends; why. The source is closed then.
 fn cast(host: &Host, pc: &mut Pc, may: Still, hello: &Hello, want: Want, mut open: Open) -> String {
-    let first = open.first.take();
-    let size = first.as_ref().and_then(|unit| unit.size);
+    let (first, size) = (open.first.take(), open.size);
     if pc.send(b"INFO", &hello.info(size), &[]).is_err() {
         return NOT_READING.into();
     }
@@ -340,7 +353,7 @@ impl Cast<'_, '_> {
                 }
             },
         };
-        if unit.size != self.size {
+        if unit.size.is_some() && unit.size != self.size {
             return Err("Video size changed. Restart".into());
         }
         let head = [&unit.at.to_be_bytes()[..], &numbers(&[self.number])].concat();

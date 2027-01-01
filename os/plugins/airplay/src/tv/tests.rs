@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 
 use super::cast::{Cast, Event, Job, To, BY_OTHERS};
 use super::find::{Finder, Tv, AIRPLAY};
+use super::last_words;
 use super::near::Near;
 use super::own::Own;
-use super::testing::{AppleTv, Moods, Video, CLOCK, NEW_CLOCK};
+use super::testing::{made, time, AppleTv, LargeVideo, Moods, Video, CLOCK, NEW_CLOCK};
 use crate::codes::Codes;
 use crate::keyring::Keyring;
 use crate::mdns;
@@ -21,6 +22,7 @@ use crate::session::{Ports, Shared};
 use crate::testing::{no_aircraft, nowhere, Folder, Screen};
 use crate::trace::Trace;
 use tg_screen::Guard;
+use tg_sys::mdc::Media;
 
 const HOME: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const SOON: Duration = Duration::from_secs(20);
@@ -82,12 +84,16 @@ fn cast(tv: Tv, ring: &Arc<Keyring>, silent: bool) -> (Cast, Receiver<Event>) {
 }
 
 fn cast_to(to: To, tv: Tv, ring: &Arc<Keyring>, silent: bool) -> (Cast, Receiver<Event>) {
+    cast_of(Arc::new(Video { silent }), to, tv, ring)
+}
+
+fn cast_of(media: Arc<dyn Media>, to: To, tv: Tv, ring: &Arc<Keyring>) -> (Cast, Receiver<Event>) {
     let (tell, events) = mpsc::channel();
     let job = Job {
         tv,
         name: "Attic".into(),
         ring: ring.clone(),
-        media: Arc::new(Video { silent }),
+        media,
         to,
         tell,
         trace: Trace::new(std::path::Path::new("/nowhere")),
@@ -346,6 +352,85 @@ fn an_apple_tv_gets_each_picture_in_its_own_time() {
     assert_eq!(methods.last(), Some(&"TEARDOWN"));
 }
 
+/// For so long the whole view goes to a TV over a network like this: when each picture was made, and how old it was there, in
+/// milliseconds. And what the log says.
+fn watched(name: &str, moods: Moods, long: Duration) -> (Vec<(u32, u32)>, Vec<String>) {
+    let folder = Folder::new(name);
+    let theirs = AppleTv::start(ring(&folder, "tv"), moods);
+    let to = tv(theirs.address.port(), APPLE);
+    let (one, events) = cast_of(Arc::new(LargeVideo), To::ItsWay, to, &ring(&folder, "ours"));
+    assert_eq!(shows(&events), Ok((1920, 1080)));
+    let (end, mut all) = (Instant::now() + long, vec![]);
+    while Instant::now() < end {
+        let (head, body) = theirs.packets.recv_timeout(SOON).unwrap();
+        if head[4] == 0 {
+            all.push((made(&body), time() - made(&body)));
+        }
+    }
+    // as at Stop
+    drop(one);
+    (all, last_words(&events))
+}
+
+fn oldest(all: &[(u32, u32)]) -> u32 {
+    all.iter().map(|(_, age)| *age).max().unwrap()
+}
+
+#[test]
+fn a_network_that_brings_all_has_each_picture_at_once() {
+    let moods = Moods {
+        carries: Some(5_000_000),
+        ..Moods::default()
+    };
+    let (all, said) = watched("tv-fast", moods, Duration::from_secs(3));
+    assert!(all.len() > 80 && oldest(&all) < 300);
+    let said = said.iter().find(|line| line.starts_with("video ")).unwrap();
+    let told = [
+        " made, ",
+        " sent, 0 left out, ",
+        " late, ",
+        " at most; delay 100 ms; ",
+    ];
+    assert!(told.iter().all(|part| said.contains(part)), "{said}");
+}
+
+/// 8 Mbit/s for a picture that needs 13.5: it goes on at the key pictures, and never falls far behind.
+#[test]
+fn a_network_that_is_too_slow_makes_it_no_slower_than_it_has_to() {
+    let moods = Moods {
+        carries: Some(1_000_000),
+        ..Moods::default()
+    };
+    let (all, _) = watched("tv-slow", moods, Duration::from_secs(8));
+    // from one that the TV gets to the next: how long it stands still
+    let gaps = all.windows(2).map(|w| w[1].0 + w[1].1 - w[0].0 - w[0].1);
+    let stands = gaps.max().unwrap();
+    let many = all.len();
+    println!(
+        "{many} pictures, the oldest {} ms, stands still {stands} ms",
+        oldest(&all)
+    );
+    assert!(oldest(&all) < 900 && many > 100, "{all:?}");
+}
+
+#[test]
+fn after_a_gap_it_is_soon_up_to_date() {
+    let gap = Duration::from_millis(800);
+    let moods = Moods {
+        carries: Some(3_000_000),
+        stands_still: Some(gap),
+        ..Moods::default()
+    };
+    let (all, _) = watched("tv-gap", moods, Duration::from_secs(4));
+    let late = |(_, age): &&(u32, u32)| *age > 200;
+    let (first, last) = (
+        all.iter().find(late).unwrap().0,
+        all.iter().rfind(late).unwrap(),
+    );
+    println!("late from {first} to {last:?}");
+    assert!(last.0 + last.1 - first < 1_500, "{all:?}");
+}
+
 #[test]
 fn one_that_hides_its_time_gets_ours() {
     let folder = Folder::new("tv-hides");
@@ -480,4 +565,10 @@ fn two_with_the_same_name_are_told_apart() {
         super::label(&other, &all),
         format!("{} (192.168.1.9)", other.name)
     );
+}
+
+#[test]
+fn why_no_video_comes_is_said_as_the_front_cameras_are_set() {
+    assert_eq!(super::no_video(true), super::Fail::NoPicture.to_string());
+    assert!(super::no_video(false).contains("front camera"));
 }

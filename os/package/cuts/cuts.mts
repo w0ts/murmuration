@@ -1,9 +1,10 @@
 // The power goes at every write of an update with the whole file, and of the ways back: what starts then?
+// BASE=1: the whole file is the base for modules (base/out/base.zip) instead.
 // node cuts.mjs <0.5.0 package> <whole file> <tgd of 0.5.0> <new tgd> <shim.so> <empty folder> [case ...]    README.md
 import { fork } from "node:child_process";
 import * as fs from "node:fs";
 import { join } from "node:path";
-import { copyAll, damage, fresh, installed, must, powerOn, receipt, run, session, stage, STAGE, versions, type Files, type Version } from "./goggles.mts";
+import { baseVersion, copyAll, damage, earlier, fresh, installed, must, powerOn, receipt, run, session, stage, STAGE, VENDOR, versions, type Files, type Version } from "./goggles.mts";
 import { build, readDisks, same, DISKS, statesOf, type State } from "./states.mts";
 
 const [OLD, WHOLE, TGD_OLD, TGD_NEW, SHIM, WORK, ...only] = process.argv.slice(2);
@@ -84,6 +85,16 @@ async function updateAndBack(label: string, d: string, from: Version, to: Versio
   copyAll(good, d);
 }
 
+/** The base runs and 0.5.0 is gone from the goggles: it comes back from the Mac's copy, by its own start program. */
+async function fromCopy(d: string, old: Version): Promise<void> {
+  fs.rmSync(join(d, VENDOR, old.plan.dir), { recursive: true });
+  stage(d, old);
+  await recorded("0.5.0 back from the Mac's copy", d, old, ["commit", STAGE], old);
+  const stop = await session(d, old);
+  await recorded("0.5.0 back from the Mac's copy: noted as good", d, old, ["settle", old.plan.dir, receipt(d), "arm"], old);
+  await stop();
+}
+
 async function main(files: Files): Promise<void> {
   const d = join(WORK, "goggles"), { older, old, whole, next } = files;
   fresh(join(WORK, "template")); copyAll(join(WORK, "template"), d);
@@ -94,9 +105,13 @@ async function main(files: Files): Promise<void> {
   console.log("before:", await powerOn(d, all(files)), "/ with Back:", await powerOn(d, all(files), true)); copyAll(start, d);
   // room for the new one only once 0.4.0 is gone: that goes first then
   await updateAndBack("0.5.0 to the whole", d, old, whole, { TG_TEST_VENDOR_BYTES: String(size(old) + size(whole) + 5 * 1024 * 1024) });
-  await updateAndBack("the whole to the next", d, whole, next);
+  if (process.env.BASE) await fromCopy(d, old); else await updateAndBack("the whole to the next", d, whole, next);
   console.log(bad ? `\n${bad} to look at` : "\nnothing odd");
 }
 
-const files = await versions({ old: OLD, whole: WHOLE, tgdOld: TGD_OLD, tgdNew: TGD_NEW });
+async function withBase(): Promise<Files> {
+  const base = await baseVersion(WHOLE, TGD_NEW);
+  return { ...await earlier(OLD, TGD_OLD), whole: base, next: base, wholes: [] };
+}
+const files = process.env.BASE ? await withBase() : await versions({ old: OLD, whole: WHOLE, tgdOld: TGD_OLD, tgdNew: TGD_NEW });
 if (SHARD) await shard(files); else { await main(files); process.exit(bad ? 1 : 0); }

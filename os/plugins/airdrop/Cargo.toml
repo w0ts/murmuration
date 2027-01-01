@@ -13,6 +13,8 @@ plugin-share.workspace = true
 tg-air.workspace = true
 # how it is found in the network
 tg-nearby.workspace = true
+# the network on the USB cable
+tg-usbnet.workspace = true
 # the picture of the screen
 tg-panel.workspace = true
 # the date of a recording in the goggles' time zone, and DJI's video

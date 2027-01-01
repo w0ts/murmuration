@@ -1,0 +1,111 @@
+tinkerglass — mod platform for DJI Goggles 3
+Copyright (c) 2026 Zuim
+
+tinkerglass is based on two AGPL-3.0 projects by grom-labs and keeps their notices:
+
+-------------------------------------------------------------------------------
+toolya — https://toolya.dev
+Copyright (c) 2026 grom-labs
+
+Additional terms under section 7(b) of the GNU Affero General Public License v3
+(they apply to toolya and to every work based on it):
+
+  You must preserve the attribution "toolya — https://toolya.dev" and this NOTICE file
+  in all copies and modified versions you distribute or make available over a network,
+  and in the Appropriate Legal Notices of the program (the `--version` output of the CLI
+  and the "about"/footer area of the web interface), if it displays them.
+-------------------------------------------------------------------------------
+natartos
+Copyright (c) 2026 grom-labs
+
+Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
+-------------------------------------------------------------------------------
+
+Taken over before it was merged: a sleeping 2.4 GHz module is never reset, by Dmitrii Galantsev (tinkerglass-mod-analog PR 83).
+DJI's menu opens after a start straight into Analog, by koorya (tinkerglass-mod-analog PR 76), changed for the home screen.
+By mishanw: the cross-colour filter (tinkerglass-mod-analog PR 87); the burst filter (PR 96), taken over before it was merged and put behind a switch.
+
+From other projects, changed here:
+
+view/camera_view.h           from OpenOFDM (https://github.com/fpvdangy/dji-goggles-3-dangy-ofdm, AGPL-3.0-or-later), by fpvdangy
+view/g3_analog_hud.h         from AnalG3N (https://codeberg.org/yi5/AnalG3N), by yi5, under the AGPL with the author's permission
+view/chip_tune.h, side.h, side_scan.h
+                             the radio chip's registers, tables and their order are from fpvOS (tinkerglass-mod-fpvos,
+                             https://github.com/bkleiner/tinkerglass-mod-fpvos), MIT: see THIRD-PARTY-NOTICES
+view/fm_cvbs_demod.c         from OpenDJI, see THIRD-PARTY-NOTICES; the click filter's threshold is from OpenDJI PR 15, by 0x796935
+
+Ideas from fpvDROID (https://github.com/Auburn/fpvDROID), by Auburn, written anew: view/follow.h, view/grain.c;
+in view/fm_cvbs_demod.c the colour reference, the fields and cross colour; in view/picture.c the averaging of weak colour.
+
+Licensed under the GNU Affero General Public License v3.0 or later. See LICENSE.
+
+Not affiliated with, authorized, or endorsed by DJI. DJI, Goggles 3, and related
+product names are trademarks of SZ DJI Technology Co., Ltd.
+This mod includes the following third-party code.
+Its license is reproduced below, as required.
+
+===================================================================
+OpenDJI
+===================================================================
+The receive program for the goggles' radio, the way to load it, the sample
+format and the video decoder, changed. https://github.com/LAP87/OpenDJI
+
+MIT License
+
+Copyright (c) 2026 LAP87
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+===================================================================
+OpenN3Display v0.4.2
+===================================================================
+https://github.com/nitinbngowda/OpenN3Display/tree/v0.4.2/device/analog-sdr/sdr
+Source revision 38f6c0d. Copyright (C) 2026 nitinbngowda.
+
+The scan-slot selection in hook/n3_scan_slot.h adapts n3_scan_slot.h. In
+contract.json the Goggles N3's "seize" stub, the words that open and hold its
+search ("tune") and the place of the second core's idle loop ("cp") are
+OpenN3Display's and analog-n3's, as are the order the words are written in and
+the test for samples that come twice (hook/hook.c, pk_probe_dup2). These parts
+retain GPL-3.0-or-later. See LICENSE.analog-n3 for the GPL v3 text. The
+combined work uses section 13. No additional linking permission is claimed.
+
+===================================================================
+fpvOS (tinkerglass-mod-fpvos)
+===================================================================
+https://github.com/bkleiner/tinkerglass-mod-fpvos
+include/fpvos_l1c_lite.h and dsp/m7/l1c/rfic.c, both marked MIT there
+
+The synthesizer's formula, the tables of the 5.8 GHz band and of the gain,
+and the order of the registers in view/chip_tune.h, view/side.h and
+view/side_scan.h are from these two files, changed.
+
+Copyright (c) 2026 Benedikt Kleiner, earlynerd and the other fpvOS authors
+
+MIT License: the permission and the disclaimer are those printed above under
+OpenDJI, with this copyright notice.
+
+===================================================================
+Raven
+===================================================================
+https://github.com/raven-analog/raven (AGPL-3.0-or-later)
+
+The words in contract.json ("four") that turn on all four receivers of the
+Goggles N3's radio, and the order view/load.c checks and writes them in,
+are LAP87's work (raven-analog/raven#73 and #74).

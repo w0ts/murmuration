@@ -28,7 +28,9 @@ export class FakeGoggles implements Device {
   };
   /** Device probes must never see the host's process list. */
   procs: string[] = [];
-  constructor(readonly root: string) {
+  readonly root: string;
+  constructor(root: string) {
+    this.root = root;
     mkdirSync(`${root}/bin`, { recursive: true });
     writeFileSync(`${root}/bin/ps`, '#!/bin/sh\nprintf "%s\\n" "$TG_TEST_PS"\n', { mode: 0o755 });
   }

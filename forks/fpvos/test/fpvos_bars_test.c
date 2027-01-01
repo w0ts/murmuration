@@ -89,6 +89,21 @@ static void test_calm(void) {
     assert(changes <= 1);
 }
 
+/* It goes by the second lowest: neither by the lowest, nor by the third */
+static void test_second_lowest(void) {
+    uint32_t n;
+    anew(5);
+    now = 20000000u;
+    for (uint32_t i = 0u; i < FPVOS_BARS_PARTS; i++) b.part[i] = 20.0, b.part_at[i] = now - i * FPVOS_BARS_PART_US;
+    b.part[3] = -5.0;
+    assert(fpvos_bars_reserve(&b, now, &n) == 20.0 && n == FPVOS_BARS_PARTS && fpvos_bars_level(&b, now, 4) == 4);
+    b.part[11] = 9.5, b.part[15] = 12.5;
+    assert(fpvos_bars_reserve(&b, now, &n) == 9.5 && fpvos_bars_level(&b, now, 4) == 2);
+    b.part[3] = 20.0; /* whichever comes first */
+    b.part[17] = -5.0;
+    assert(fpvos_bars_reserve(&b, now, &n) == 9.5);
+}
+
 static void test_not_known(void) {
     anew(5);
     before = 4;
@@ -159,6 +174,7 @@ int main(void) {
     test_reserve();
     test_way_down();
     test_calm();
+    test_second_lowest();
     test_not_known();
     test_begins();
     test_never_more();

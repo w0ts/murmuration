@@ -28,6 +28,8 @@ const GIVES_BACK: Duration = Duration::from_secs(1);
 struct Unit {
     data: Vec<u8>,
     extra: u16,
+    /// Login data may be in it, or in one that it needs.
+    is_secret: bool,
 }
 
 #[derive(Default)]
@@ -35,6 +37,10 @@ struct Reel {
     /// The number of the first one. The first of all is 1.
     first: u64,
     units: Vec<Unit>,
+    /// Those before. Only [`Got::look`] frees them, for its thread ends with the source. DJI's threads bring the pictures and never end, and
+    /// the C library keeps up to 16 freed pieces of each size for each thread: megabytes that nobody else can use.
+    old: Vec<Unit>,
+    old_bytes: usize,
     bytes: usize,
     /// Up to this one it was looked whether there is login data in them. The others wait.
     seen: u64,
@@ -68,7 +74,8 @@ pub struct Source {
 
 impl Source {
     /// DJI's service is asked in a thread of its own: it may take its time. `is_secret`: whether login data is on the screen. It is asked
-    /// for each picture after it came, in one more thread, so that a slow answer holds up nothing but the pictures it is about.
+    /// for each picture after it came, in one more thread, so that a slow answer holds up nothing but the pictures it is about. Home says
+    /// so before it draws such a page, and for a while after it.
     pub fn start(
         media: Arc<dyn Media>,
         bell: UnixStream,
@@ -125,18 +132,19 @@ impl Source {
     }
 
     /// What came behind the picture `has`, one after the other, until about [`MUCH`] of it is on its way: how long its parameters are,
-    /// and its data. Who is too far behind goes on at the last key picture. Returns the last one's number.
-    pub fn after(&self, has: u64, mut put: impl FnMut(u16, &[u8])) -> u64 {
+    /// its data, and whether login data may be in it. Who is too far behind goes on at the last key picture. `sees_all`: who does not
+    /// keeps what it had, and goes on at the first key picture that has none. Returns the last one's number.
+    pub fn after(&self, has: u64, sees_all: bool, mut put: impl FnMut(u16, &[u8], bool)) -> u64 {
         let reel = self.got.reel();
         let next = (has + 1).max(reel.first);
         let skip = usize::try_from(next - reel.first).unwrap_or(usize::MAX);
         let (mut last, mut bytes) = (has, 0);
         for (number, unit) in (reel.first..).zip(&reel.units).skip(skip) {
-            if bytes >= MUCH || number > reel.seen {
+            if bytes >= MUCH || number > reel.seen || unit.is_secret && !sees_all {
                 break;
             }
             bytes += unit.data.len();
-            put(unit.extra, &unit.data);
+            put(unit.extra, &unit.data, unit.is_secret);
             last = number;
         }
         last
@@ -157,26 +165,25 @@ impl Got {
         self.reel.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// While login data is on the screen nobody gets a picture, and nobody gets one from then afterwards.
+    /// No picture goes out before it was looked whether login data may be in it.
     fn look(&self, is_secret: impl Fn() -> bool) {
         let (mut was_secret, mut looked) = (false, 0);
         loop {
             let waits = |reel: &mut Reel| !reel.over && reel.came == looked;
             let reel = self.came.wait_while(self.reel(), waits);
-            let reel = reel.unwrap_or_else(PoisonError::into_inner);
+            let mut reel = reel.unwrap_or_else(PoisonError::into_inner);
+            let old = reel.take_old();
             if reel.over {
                 return;
             }
             let newest = reel.newest();
             looked = reel.came;
             drop(reel);
+            drop(old);
             let is_secret = is_secret();
             let mut reel = self.reel();
-            reel.seen = newest;
-            if is_secret || was_secret {
-                reel.start_over();
-                reel.seen = reel.newest();
-            }
+            // gone now, it may still have been there when these were made
+            reel.looked(newest, is_secret || was_secret);
             was_secret = is_secret;
             drop(reel);
             self.ring();
@@ -192,15 +199,20 @@ impl Got {
 impl Reel {
     /// `None`: one is lost, and those that need it are of no use.
     fn add(&mut self, unit: Option<Unit>) {
+        if self.over {
+            return;
+        }
         self.came += 1;
         let is_full = self.units.len() == UNITS_MAX || self.bytes > BYTES_MAX;
-        let Some(unit) = unit.filter(|unit| unit.extra > 0 || !is_full) else {
-            return self.start_over();
-        };
-        if unit.extra > 0 {
+        let is_key = unit.as_ref().is_some_and(|unit| unit.extra > 0);
+        if is_key || is_full || unit.is_none() {
             self.start_over();
-        } else if self.units.is_empty() {
+        }
+        let Some(unit) = unit else {
             return;
+        };
+        if !is_key && self.units.is_empty() {
+            return self.put_away(vec![unit]);
         }
         self.count(Instant::now(), unit.data.len());
         self.bytes += unit.data.len();
@@ -222,10 +234,44 @@ impl Reel {
         self.first.max(1) + self.units.len() as u64 - 1
     }
 
+    /// Up to this one. With one, all that need it are secret, too.
+    fn looked(&mut self, newest: u64, is_secret: bool) {
+        let (first, seen) = (self.first, self.seen);
+        let mut before = false;
+        for (number, unit) in (first..=newest).zip(&mut self.units) {
+            if number > seen {
+                unit.is_secret = is_secret || before;
+            }
+            before = unit.is_secret;
+        }
+        self.seen = newest;
+    }
+
     fn start_over(&mut self) {
         self.first = self.newest() + 1;
-        self.units.clear();
+        let units = std::mem::take(&mut self.units);
+        self.put_away(units);
         self.bytes = 0;
+    }
+
+    fn put_away(&mut self, mut units: Vec<Unit>) {
+        let bytes: usize = units.iter().map(|unit| unit.data.len()).sum();
+        // the look hangs
+        if self.old.len() >= UNITS_MAX || self.old_bytes + bytes > BYTES_MAX {
+            self.old.clear();
+            self.old_bytes = 0;
+        }
+        self.old.append(&mut units);
+        self.old_bytes += bytes;
+    }
+
+    /// At the end all of them.
+    fn take_old(&mut self) -> Vec<Unit> {
+        if self.over {
+            self.start_over();
+        }
+        self.old_bytes = 0;
+        std::mem::take(&mut self.old)
     }
 }
 
@@ -266,7 +312,11 @@ fn copy(buffer: &dyn Buffer) -> Option<Unit> {
     });
     let is_key = extra > 4 && data[4] & 31 == SPS;
     let extra = if is_key { extra as u16 } else { 0 };
-    whole.then_some(Unit { data, extra })
+    whole.then_some(Unit {
+        data,
+        extra,
+        is_secret: false,
+    })
 }
 
 #[cfg(test)]
@@ -286,7 +336,7 @@ mod tests {
             reel.newest() <= reel.seen
         });
         let mut all = vec![];
-        let last = source.after(has, |extra, data| {
+        let last = source.after(has, true, |extra, data, _| {
             all.push(data[usize::from(extra)..].to_vec())
         });
         (last, all)
@@ -302,7 +352,7 @@ mod tests {
         studio.next(b"two");
         let (has, all) = after(&source, 0);
         assert_eq!(all, [b"one", b"two"]);
-        source.after(0, |extra, data| {
+        source.after(0, true, |extra, data, _| {
             assert!(extra == 0 || data.starts_with(KEY))
         });
         assert_eq!(after(&source, has), (has, vec![]));
@@ -339,34 +389,50 @@ mod tests {
         let (say, says) = mpsc::channel();
         let look = move || says.recv().unwrap_or(true);
         let source = Source::start(studio.clone(), bell, look).unwrap();
-        let has = |wanted: &[&[u8]]| {
-            let mut all = vec![];
-            source.after(0, |extra, data| {
-                all.push(data[usize::from(extra)..].to_vec())
+        // for who sees all, with a mark at what is not for the others, and then for these
+        let has = |all: &[(&[u8], bool)], others: &[&[u8]]| {
+            let (mut mine, mut theirs) = (vec![], vec![]);
+            source.after(0, true, |extra, data, is_secret| {
+                mine.push((data[usize::from(extra)..].to_vec(), is_secret))
             });
-            assert_eq!(all, wanted);
+            source.after(0, false, |extra, data, _| {
+                theirs.push(data[usize::from(extra)..].to_vec())
+            });
+            let mine: Vec<_> = mine.iter().map(|(data, is)| (&data[..], *is)).collect();
+            assert_eq!(
+                (&mine[..], &theirs[..]),
+                (
+                    all,
+                    &others.iter().map(|o| o.to_vec()).collect::<Vec<_>>()[..]
+                )
+            );
         };
         let mut rings = || std::io::Read::read_exact(&mut rung, &mut [0]).unwrap();
         studio.key(b"one");
         std::thread::sleep(std::time::Duration::from_millis(50));
-        has(&[]);
+        has(&[], &[]);
         // this one came after the look had begun
         studio.next(b"two");
         say.send(false).unwrap();
         rings();
-        has(&[b"one"]);
+        has(&[(b"one", false)], &[b"one"]);
         say.send(true).unwrap();
         rings();
-        has(&[]);
+        has(&[(b"one", false), (b"two", true)], &[b"one"]);
         // it was gone when it was looked again, but not surely when this one was made
         studio.key(b"six");
         say.send(false).unwrap();
         rings();
-        has(&[]);
+        has(&[(b"six", true)], &[]);
+        // it needs that one
+        studio.next(b"ten");
+        say.send(false).unwrap();
+        rings();
+        has(&[(b"six", true), (b"ten", true)], &[]);
         studio.key(b"new");
         say.send(false).unwrap();
         rings();
-        has(&[b"new"]);
+        has(&[(b"new", false)], &[b"new"]);
     }
 
     #[test]
@@ -378,5 +444,77 @@ mod tests {
         crate::testing::until("said", || source.trouble().is_some());
         drop(source);
         crate::testing::until("over", || !studio.is_read());
+    }
+
+    #[test]
+    fn who_brings_the_pictures_frees_none() {
+        let studio = Arc::new(Studio::default());
+        let (bell, mut rung) = UnixStream::pair().unwrap();
+        let (say, says) = mpsc::channel();
+        let look = move || says.recv().unwrap_or(false);
+        let source = Source::start(studio.clone(), bell, look).unwrap();
+        let old = || source.got.reel().old.len();
+        studio.key(b"one");
+        std::thread::sleep(Duration::from_millis(50));
+        // the look goes on
+        studio.next(b"two");
+        studio.key(b"six");
+        assert_eq!(old(), 2);
+        say.send(false).unwrap();
+        std::io::Read::read_exact(&mut rung, &mut [0]).unwrap();
+        crate::testing::until("freed", || old() == 0);
+        // it hangs: they do not become more and more
+        for _ in 0..UNITS_MAX * 5 {
+            studio.key(b"new");
+        }
+        assert!(old() <= UNITS_MAX * 2);
+        drop(say);
+    }
+
+    #[test]
+    fn nor_does_it_free_what_is_of_no_use_and_what_waits_stays_small() {
+        let studio = Arc::new(Studio::default());
+        let (bell, _rung) = UnixStream::pair().unwrap();
+        let (say, says) = mpsc::channel();
+        let look = move || says.recv().unwrap_or(false);
+        let source = Source::start(studio.clone(), bell, look).unwrap();
+        studio.next(b"early");
+        std::thread::sleep(Duration::from_millis(50));
+        // the look goes on. Before the first key picture, and after a lost one
+        studio.next(b"early");
+        studio.key(b"one");
+        studio.next(b"");
+        studio.next(b"useless");
+        assert_eq!(source.got.reel().old.len(), 3);
+        // it hangs, and they are large
+        let large = vec![7; 400 << 10];
+        for _ in 0..40 {
+            studio.key(&large);
+            let bytes: usize = source.got.reel().old.iter().map(|u| u.data.len()).sum();
+            assert!(bytes <= BYTES_MAX, "{bytes}");
+        }
+        drop(say);
+    }
+
+    #[test]
+    fn after_the_last_viewer_nothing_is_left() {
+        let studio = Arc::new(Studio::default());
+        let (source, _rung) = source(&studio);
+        for data in [b"one", b"two"] {
+            studio.key(data);
+            studio.next(b"more");
+        }
+        let got = source.got.clone();
+        let left = || {
+            let reel = got.reel();
+            reel.units.len() + reel.old.len()
+        };
+        let late = got.reel().units.pop();
+        assert!(late.is_some() && left() > 0);
+        drop(source);
+        crate::testing::until("freed", || left() == 0);
+        // one that was on its way
+        got.reel().add(late);
+        assert_eq!(left(), 0);
     }
 }

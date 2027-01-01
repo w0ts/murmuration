@@ -14,7 +14,8 @@ extern "C" {
     fn tgc_dji_report(key: *const c_char, out: *mut c_char, n: usize) -> c_int;
     fn tgc_battery(soc: *mut c_int, charging: *mut c_int, temp_c10: *mut c_int) -> c_int;
     fn tgc_session_running() -> c_int;
-    fn tgc_current_dir() -> *const c_char;
+    fn tgc_installed(out: *mut c_char, n: usize, rel: *const c_char) -> *mut c_char;
+    fn tgc_modules_list(out: *mut c_char, n: usize, file: *const c_char) -> c_int;
     fn tgc_cfg_get_many(part: *const c_char, count: c_int, keys: *const *const c_char, out: *const *mut c_char, n: usize) -> c_int;
     fn tgc_cfg_set(
         part: *const c_char,
@@ -52,11 +53,46 @@ pub fn path(on_goggles: &str) -> PathBuf {
     Path::new(std::ffi::OsStr::from_bytes(written(&out))).to_owned()
 }
 
-/// A file of the installed version
+/// An installed file: in the folder of its module on /data while that runs, else in the version. The menu and the settings: those of all.
 pub fn installed(name: &str) -> PathBuf {
-    // SAFETY: it gives a C string that stays
-    let folder = unsafe { CStr::from_ptr(tgc_current_dir()) }.to_string_lossy();
-    path(&format!("{folder}/{name}"))
+    let file = CString::new(name).unwrap_or_default();
+    let mut out = [0u8; PATH];
+    // SAFETY: a C string, and `out` with its size; neither function keeps them
+    if unsafe { tgc_modules_list(out.as_mut_ptr().cast(), out.len(), file.as_ptr()) } == 1 {
+        return Path::new(std::ffi::OsStr::from_bytes(written(&out))).to_owned();
+    }
+    // SAFETY: as above
+    unsafe { tgc_installed(out.as_mut_ptr().cast(), out.len(), file.as_ptr()) };
+    path(&String::from_utf8_lossy(written(&out)))
+}
+
+/// A module on /data that runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Module {
+    pub name: String,
+    pub version: String,
+    pub folder: PathBuf,
+}
+
+/// Those that run, as tgd wrote before it started anything (tgd/modules.h). None: the base alone, or a version with its parts inside.
+pub fn modules() -> Vec<Module> {
+    let report = path(&format!("{}/modules", crate::contract::PATH_RUN));
+    let folders = path(&format!("{}/modules", crate::contract::PATH_DATA_ROOT));
+    std::fs::read_to_string(report).unwrap_or_default().lines().filter_map(|line| Module::of(line, &folders)).collect()
+}
+
+impl Module {
+    /// `module <name> v<version>-<id> runs`; another end: why it does not
+    fn of(line: &str, folders: &Path) -> Option<Self> {
+        let words: Vec<_> = line.split_ascii_whitespace().collect();
+        let ["module", name, folder, "runs"] = words[..] else { return None };
+        let fine = |c: char| c.is_ascii_alphanumeric() || "._-+".contains(c);
+        if [name, folder].iter().any(|w| w.starts_with('.') || !w.chars().all(fine)) {
+            return None;
+        }
+        let version = folder.strip_prefix('v')?.rsplit_once('-')?.0;
+        Some(Self { name: name.to_owned(), version: version.to_owned(), folder: folders.join(name).join(folder) })
+    }
 }
 
 /// A file whose place another program chose: a pipe or a device there must not hold us up.
@@ -169,12 +205,38 @@ pub fn lock(file: &File) -> bool {
     unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
 }
 
+/// How this thread stands behind others: -20 first, 0 as usual. What it starts meanwhile, a thread or a program, begins with 0
+pub fn nice(is: i32) -> std::io::Result<()> {
+    // on the Mac, as whoever started it, nobody may
+    if cfg!(target_os = "android") {
+        #[cfg(target_os = "android")]
+        if is < 0 {
+            // SAFETY: only numbers, all zero is one of its values
+            let none: libc::sched_param = unsafe { std::mem::zeroed() };
+            // SAFETY: `none` is there until it returns
+            if unsafe { libc::sched_setscheduler(0, libc::SCHED_NORMAL | libc::SCHED_RESET_ON_FORK, &none) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        // SAFETY: only numbers
+        if unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, is) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Since the goggles were started, ms. The receivers' files have times of this clock
 pub fn now() -> i64 {
+    now_us() / 1000
+}
+
+/// The same clock, in microseconds
+pub fn now_us() -> i64 {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: room for the answer; this clock is always there
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
-    t.tv_sec * 1000 + t.tv_nsec / 1_000_000
+    t.tv_sec * 1_000_000 + t.tv_nsec / 1000
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -290,6 +352,24 @@ mod tests {
         let stat = |state: &str| format!("77 (a) b) {state} 1{} 4711 99 0\n", " 0".repeat(17));
         assert!(is_it(&stat("S"), 0) && is_it(&stat("R"), 4711));
         assert!(!is_it(&stat("S"), 4712) && !is_it(&stat("Z"), 4711) && !is_it("77 (a", 0) && !is_it("", 0) && !is_it("77 (a) S 1", 5));
+    }
+
+    #[test]
+    fn only_a_module_that_runs_is_one() {
+        let of = |line: &str| Module::of(line, Path::new("/m")).map(|m| (m.name, m.version, m.folder));
+        let home = ("home".to_owned(), "1.0-rc".to_owned(), PathBuf::from("/m/home/v1.0-rc-ab12"));
+        assert_eq!(of("module home v1.0-rc-ab12 runs"), Some(home));
+        for no in [
+            "module home v1-ab needs start 8",
+            "ran set",
+            "module ../x v1-ab runs",
+            "module home ../v1-ab runs",
+            "module home 1-ab runs",
+            "module home v1 runs",
+            "",
+        ] {
+            assert_eq!(of(no), None, "{no}");
+        }
     }
 
     #[test]

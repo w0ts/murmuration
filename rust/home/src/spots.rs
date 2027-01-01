@@ -8,6 +8,8 @@ use crate::kit::Area;
 
 /// The line of the list of sections. A page's rows are line 0
 pub const SECTIONS: u8 = 1;
+/// The setting above the recordings
+pub const SETTING: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Spot {
@@ -32,6 +34,8 @@ pub struct Seen {
     pub at: usize,
     /// Home is on the screen, and nothing lies over the page
     pub is_open: bool,
+    /// A service has a question on its page: another page than before, also while that is not drawn yet
+    pub asks: bool,
 }
 
 #[derive(Debug, Default)]
@@ -85,7 +89,7 @@ mod tests {
     #[test]
     fn how_long_it_is_the_same_place() {
         let mut s = Spots::default();
-        let seen = |place| Seen { place, at: 0, is_open: true };
+        let seen = |place| Seen { place, at: 0, is_open: true, asks: false };
         let rows = |i| Some(vec![Spot::new(area(0, 0, 9, 9), 0, i, "a")]);
         s.say(seen(Place::Receivers), rows(0), 100);
         s.say(seen(Place::Receivers), rows(1), 200);
@@ -100,7 +104,7 @@ mod tests {
     fn another_page_has_another_number() {
         let mut s = Spots::default();
         let row = |what: &str| Some(vec![Spot::new(area(10, 10, 20, 20), 0, 3, what)]);
-        let seen = Seen { place: Place::Service, at: 0, is_open: true };
+        let seen = Seen { place: Place::Service, at: 0, is_open: true, asks: false };
         let mut say = |seen, drawn, now| {
             s.say(seen, drawn, now);
             s.page()
@@ -110,13 +114,14 @@ mod tests {
         assert_eq!(say(seen, row("b"), 700), 700, "another one at the same place");
         assert_eq!(say(Seen { at: 1, ..seen }, None, 700), 701);
         assert_eq!(say(Seen { at: 1, is_open: false, ..seen }, None, 700), 702);
+        assert_eq!(say(Seen { at: 1, is_open: false, asks: true, ..seen }, None, 700), 703);
     }
 
     #[test]
     fn what_lies_there() {
         let mut s = Spots::default();
         let (one, over) = (Spot::new(area(10, 10, 20, 20), 0, 3, "a"), Spot::new(area(20, 10, 20, 20), 1, 0, "b"));
-        s.say(Seen { place: Place::Home, at: 0, is_open: true }, Some(vec![one, over]), 1);
+        s.say(Seen { place: Place::Home, at: 0, is_open: true, asks: false }, Some(vec![one, over]), 1);
         assert_eq!((s.under(10, 10), s.under(29, 29), s.under(9, 10), s.under(40, 10)), (Some(one), Some(over), None, None));
     }
 }

@@ -18,12 +18,14 @@ pub struct Place {
     pub quick: bool,
 }
 
-/// The four that Home always looks at, installed or not
-pub const PLACES: [Place; 4] = [
+/// The four receivers that Home always looks at, installed or not, and DJI's own radio while it is switched off (rust/app/src/rest.rs): as long
+/// as that is so no receiver begins, and nobody asks for it by this name
+pub const PLACES: [Place; 5] = [
     Place { source: "analog", dir: "data/analog", lock: "service.lock", quick: true },
     Place { source: "raven", dir: "run/twotoz_analog", lock: "view.lock", quick: false },
-    Place { source: "fpvos", dir: "run/fpvos", lock: "view.lock", quick: true },
+    Place { source: "fpvos", dir: "run/fpvos", lock: "view.lock", quick: false },
     Place { source: "open_ofdm", dir: "run/open_ofdm", lock: "view.lock", quick: true },
+    Place { source: "dji_off", dir: "run/radio", lock: "rest.lock", quick: false },
 ];
 
 /// Of a file that could not be opened
@@ -105,7 +107,12 @@ impl Files {
     fn reason(&self) -> Option<Reason> {
         let text = read(&self.of("why"), 200).ok()?;
         let why = field(&text, "why", 80).filter(|w| !w.is_empty())?;
-        Some(Reason { seq: number(field(&text, "seq", 16)?), rx: index(&self.places, field(&text, "source", 24)?)?, text: why.into() })
+        Some(Reason {
+            seq: number(field(&text, "seq", 16)?),
+            rx: index(&self.places, field(&text, "source", 24)?)?,
+            stays: field(&text, "stays", 4).is_some(),
+            text: why.into(),
+        })
     }
 
     /// Without a look at the locks: that takes them for a moment, and not every receiver tries twice

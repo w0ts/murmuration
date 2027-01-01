@@ -32,17 +32,42 @@ static uint8_t crc8_d5(const uint8_t *p, size_t n) {
     return c;
 }
 
+/* A flight mode's text, as it comes: how flight controllers say in it that they are disarmed. Betaflight puts a sign behind
+ * the mode, '*', since 2025.12 also '!' (it cannot be armed) or '?'; "!FS!" is failsafe, armed or not. INAV and old Betaflight have words
+ * of their own for it. ArduPilot says it only when it is told to: so "armed" counts only after a "disarmed" (link_arm) */
+static int arm_said(const uint8_t *text, size_t size) {
+    static const char *const disarmed[] = { "OK", "WAIT", "!ERR" };
+    char t[17] = "";
+    size_t n = 0;
+    while (n < size && n < sizeof t - 1 && text[n]) { t[n] = (char)text[n]; n++; }
+    if (!n || !strcmp(t, "!FS!")) return -1;
+    for (size_t i = 0; i < sizeof disarmed / sizeof *disarmed; i++) if (!strcmp(t, disarmed[i])) return 0;
+    return !strchr("*!?", t[n - 1]);
+}
+
+/* The answer of a flight controller to MSP_NAME, which a script on the radio asked: to, from, status, size, number, name.
+ * Only a whole one in one part, MSP v1, no error, that can be printed */
+static void craft_said(const uint8_t *p, size_t n, char *out) {
+    enum { MSP_NAME = 10, FIRST_V1 = 0x30 };
+    if (n < 5 || (p[2] & 0xf0) != FIRST_V1 || p[4] != MSP_NAME || p[3] > MSG_CRAFT_MAX || n < 5u + p[3]) return;
+    for (size_t i = 0; i < p[3]; i++) if (p[5 + i] < ' ' || p[5 + i] > '~') return;
+    memcpy(out, p + 5, p[3]);
+    out[p[3]] = 0;
+}
+
 /* CRSF: address, length, kind, payload, checksum over kind and payload. 1 when it tells of the link */
-static int link_said(const uint8_t *d, size_t size, int *quality) {
-    enum { GPS = 0x02, BATTERY = 0x08, LINK = 0x14, FLIGHT_MODE = 0x21 };
+static int link_said(const uint8_t *d, size_t size, int *quality, int *arm, char *craft) {
+    enum { GPS = 0x02, BATTERY = 0x08, LINK = 0x14, FLIGHT_MODE = 0x21, MSP_ANSWER = 0x7B, FLIGHT_CONTROLLER = 0xC8 };
     if (size < 4 || d[1] < 2 || (size_t)d[1] + 2 > size || crc8_d5(d + 2, d[1] - 1u) != d[1 + d[1]]) return 0;
     if (d[2] == LINK && d[1] >= 12) { *quality = d[5]; return 1; }
     *quality = -1;
+    if (d[2] == FLIGHT_MODE) *arm = arm_said(d + 3, d[1] - 2u);
+    if (d[2] == MSP_ANSWER && d[1] >= 4 && d[4] == FLIGHT_CONTROLLER) { craft_said(d + 3, d[1] - 2u, craft); return 1; }
     return d[2] == GPS || d[2] == BATTERY || d[2] == FLIGHT_MODE;
 }
 
 static msg_t_ decode(const uint8_t *p, size_t size) {
-    msg_t_ m = { .kind = MSG_OTHER, .function = (uint16_t)(p[4] | p[5] << 8) };
+    msg_t_ m = { .kind = MSG_OTHER, .arm = -1, .function = (uint16_t)(p[4] | p[5] << 8) };
     const uint8_t *d = p + 8;
     const int command = p[2] == '<';
     if (command && (m.function == MSP_SET_VTX_CONFIG || m.function == MSP_SET_CHANNEL_INDEX) && size >= 1) {
@@ -72,7 +97,7 @@ static msg_t_ decode(const uint8_t *p, size_t size) {
         } else if (d[0] != MSP_OSD_CLEAR && d[0] != MSP_OSD_DRAW) return m;
         m.kind = MSG_OSD;
         m.op = d[0];
-    } else if (command && m.function == MSP_ELRS_CRSF_TLM && link_said(d, size, &m.quality)) m.kind = MSG_LINK;
+    } else if (command && m.function == MSP_ELRS_CRSF_TLM && link_said(d, size, &m.quality, &m.arm, m.craft)) m.kind = MSG_LINK;
     return m;
 }
 

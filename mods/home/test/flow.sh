@@ -15,6 +15,11 @@ saved() { grep -qx "$2" "$dir/$1/root/data/home/aircraft" || { echo "$1: not sav
 shots() { SIM_OUT="$dir/$1" timeout 90 sh "$sim" drive "$2" >"$dir/$1/log" 2>&1 || { cat "$dir/$1/log"; return 1; }; }
 
 switches() { shots switches RIGHT,OK,WAIT,BACK,RIGHT,OK,WAIT,BACK; want switches fpvos; saved switches 'last=fpvos|CH 15|Martin'; }
+# Home goes out of the receiver's way when that has the screen; one that never takes it: "Starting" stays for 8 s (receive.rs, SCREEN_MS), not for ever
+no_screen() { export HOME_HIDES=1; mkdir -p "$dir/$1/root"; touch "$dir/$1/root/no_screen"; shots "$1" "$2"; grep -q '^source=analog$' "$dir/$1/root/run/radio/want.kept"; grep -q '^up=1$' "$dir/$1/root/run/radio/want.kept"; }
+screen_there() { export HOME_HIDES=1; shots screen_there RIGHT,OK,WAIT,HIDDEN,END; gone screen_there; up screen_there; }
+screen_waits() { no_screen screen_waits RIGHT,OK,WAIT,KEEP,HIDDEN; stayed screen_waits; }
+screen_never() { no_screen screen_never RIGHT,OK,WAIT,WAIT,WAIT,WAIT,KEEP,HIDDEN,END; gone screen_never; }
 cancels() {     # fpvOS: Analog has the radio for the scan, so this always takes a switch, however slow the machine is
     shots cancels DOWN,RIGHT,RIGHT,OK,OK,OK,WAIT; want cancels none; ! grep -q ^last= "$dir/cancels/root/data/home/aircraft"
 }
@@ -29,22 +34,31 @@ dies_again() { shots dies_again RIGHT,OK,WAIT,CRASH,WAIT,CRASH,OK,WAIT; want die
 dies_cancel() { shots dies_cancel RIGHT,OK,WAIT,CRASH,WAIT,CRASH,RIGHT,OK,WAIT; want dies_cancel none; }               # "Cancel"
 dies_away() { shots dies_away RIGHT,OK,WAIT,BACK,UP,RIGHT,OK,CRASH,WAIT,BACK,WAIT; want dies_away analog; up dies_away; }     # while a page of Home is open
 dies_armed() { shots dies_armed RIGHT,OK,WAIT,ARM,CRASH,WAIT; want dies_armed none; }                                  # not started again over an armed aircraft
-pairs() {       # starts CH 15, and asks for fpvOS's own page once the screen is free
+pairs() {       # starts CH 15, and asks for pairing once it runs
     export HOME_HIDES=1; shots pairs DOWN,RIGHT,RIGHT,OK,RIGHT,OK,WAIT,WAIT,SHOW
-    want pairs fpvos; up pairs; grep -q '^channel=CH 15$' "$dir/pairs/root/run/radio/want"; asked pairs 'menu fpvos --pair'
+    want pairs fpvos; up pairs; grep -q '^channel=CH 15$' "$dir/pairs/root/run/radio/want"; asked pairs 'menu fpvos --last'; [ "$(cat "$dir/pairs/root/run/fpvos/pair")" = 1 ]
 }
-pairs_not() { export HOME_HIDES=1; shots pairs_not DOWN,RIGHT,RIGHT,OK,OK,WAIT,WAIT,SHOW; want pairs_not fpvos; [ ! -e "$dir/pairs_not/root/asked" ]; }
+pairs_button() {        # the request is taken: Home asks for the button until the air unit was pressed, then the video is there
+    mkdir -p "$dir/pairs_button/root"; echo 60000 >"$dir/pairs_button/root/button"
+    export HOME_HIDES=1; shots pairs_button DOWN,RIGHT,RIGHT,OK,RIGHT,OK,WAIT,WAIT,SHOW,WAIT; want pairs_button fpvos; up pairs_button
+    [ ! -e "$dir/pairs_button/root/run/fpvos/pair" ]; grep -q '^note=Press pairing button$' "$dir/pairs_button/root/run/radio/signs"
+}
+pairs_done() {  # and pressed at once
+    mkdir -p "$dir/pairs_done/root"; echo 1000 >"$dir/pairs_done/root/button"
+    export HOME_HIDES=1; shots pairs_done DOWN,RIGHT,RIGHT,OK,RIGHT,OK,WAIT,WAIT,SHOW,WAIT,WAIT; want pairs_done fpvos; up pairs_done
+    ! grep -q ^note= "$dir/pairs_done/root/run/radio/signs"
+}
+pairs_not() { export HOME_HIDES=1; shots pairs_not DOWN,RIGHT,RIGHT,OK,OK,WAIT,WAIT,SHOW; want pairs_not fpvos; [ ! -e "$dir/pairs_not/root/run/fpvos/pair" ]; }
 # Only these receivers are installed. What needs another one says so: nothing is asked of a receiver that is not there
 only() {
     mkdir -p "$dir/$1/installed"; cp "$here"/../sim/installed/* "$dir/$1/installed/"
     grep -Ev "^mod ($2) " "$here/../sim/installed/index" >"$dir/$1/installed/index"; export HOME_INSTALLED="$dir/$1/installed"
 }
 no_want() { [ ! -e "$dir/$1/root/run/radio/want" ] || want "$1" none; }
-lacks() { only lacks 'fpvos|open_ofdm|twotoz_analog'; shots lacks RIGHT,RIGHT,OK,WAIT,DOWN,OK,WAIT; no_want lacks; }       # a drone of one; and where its tile would be is Analog's, which asks for a channel first
-lacks_other() { only lacks_other 'fpvos|open_ofdm|twotoz_analog'; shots lacks_other RIGHT,OK,WAIT; want lacks_other analog; up lacks_other; }
-lacks_all() { only lacks_all 'fpvos|open_ofdm|twotoz_analog|analog'; shots lacks_all RIGHT,OK,WAIT,DOWN,OK,WAIT; no_want lacks_all; }
-lacks_scan() { only lacks_scan 'analog|twotoz_analog'; shots lacks_scan DOWN,RIGHT,OK,WAIT,OK,WAIT; want lacks_scan fpvos; up lacks_scan; [ ! -e "$dir/lacks_scan/root/run/radio/levels" ]; }    # no scan, but a start
-lacks_engine() { only lacks_engine analog; shots lacks_engine RIGHT,OK,WAIT; want lacks_engine raven; up lacks_engine; }      # the other program for analog video
+lacks() { only lacks 'fpvos|open_ofdm'; shots lacks RIGHT,RIGHT,OK,WAIT,DOWN,OK,WAIT; no_want lacks; }       # where a drone of one would be is the plus
+lacks_other() { only lacks_other 'fpvos|open_ofdm'; shots lacks_other RIGHT,OK,WAIT; want lacks_other analog; up lacks_other; }
+lacks_all() { only lacks_all 'fpvos|open_ofdm|analog'; shots lacks_all RIGHT,OK,WAIT,DOWN,OK,WAIT; no_want lacks_all; }
+lacks_scan() { only lacks_scan analog; shots lacks_scan DOWN,RIGHT,OK,WAIT,OK,WAIT; want lacks_scan fpvos; up lacks_scan; [ ! -e "$dir/lacks_scan/root/run/radio/levels" ]; }    # no scan, but a start
 lacks_resume() {
     only lacks_resume 'fpvos'; mkdir -p "$dir/lacks_resume/root/data/home"
     printf 'resume=1\nlast=fpvos|CH 15|x\ncraft=fpvos|CH 15|x\n' >"$dir/lacks_resume/root/data/home/aircraft"; shots lacks_resume WAIT; no_want lacks_resume
@@ -64,22 +78,23 @@ says_why() {    # fpvOS: its own words; and what only its status file says, late
 late_up() {     # it answers only after 40 s, when "none" cannot be written: its picture stays, and Home knows of it, so Back held stops it
     r=$dir/late_up/root
     ( n=0; until grep -qs '^source=analog' "$r/run/radio/want"; do sleep 0.1; n=$((n + 1)); [ $n -lt 300 ]; done
-      pid=$(pgrep -f "^$dir/late_up/receivers "); kill -STOP "$pid"; sleep 36; chmod 555 "$r/run/radio"; sleep 7; kill -CONT "$pid"; sleep 3; chmod 755 "$r/run/radio"; sleep 1
+      pid=$(pgrep -f "^$dir/late_up/receivers "); kill -STOP "$pid"; sleep 36; chmod 444 "$r/run/radio/want"; chmod 555 "$r/run/radio"; sleep 7; kill -CONT "$pid"; sleep 3; chmod 755 "$r/run/radio"; chmod 644 "$r/run/radio/want"; sleep 1
       cp "$r/run/radio/want" "$dir/late_up/want" ) &
-    shots late_up RIGHT,OK,WAIT,WAIT,WAIT,WAIT,WAIT,WAIT,HOLD_BACK,RIGHT,OK,WAIT,LEFT; wait $!
+    shots late_up RIGHT,OK,WAIT,WAIT,WAIT,WAIT,WAIT,WAIT,HOLD_BACK,WAIT,LEFT; wait $!
     grep -q '^source=analog$' "$dir/late_up/want"; grep -q '^up=1$' "$dir/late_up/want"; want late_up none
 }
 tunes() { shots tunes RIGHT,OK,WAIT,TUNE,WAIT,CRASH,WAIT; want tunes analog; grep -q '^channel=R3$' "$dir/tunes/root/run/radio/want"; }    # comes back on the channel chosen in its own menu
-stops() { shots stops RIGHT,OK,WAIT,HOLD_BACK,RIGHT,OK,WAIT,LEFT; want stops none; }           # it has a picture: "Stop Analog?"
+# Back held asks only of a drone that is surely armed, here by the radio's call. Without the question Left would lead to DJI, and Right to fpvOS
+stops() { export HOME_RADIO=1; shots stops RIGHT,OK,WAIT,RADIO_armed,HOLD_BACK,RIGHT,OK,WAIT,LEFT; want stops none; }           # "Stop Analog?"
 says() { mkdir -p "$dir/$1/root"; echo "$2" >"$dir/$1/root/says"; }
 stops_down() { says stops_down armed=0; shots stops_down RIGHT,OK,WAIT,HOLD_BACK,WAIT; want stops_down none; }                  # it knows
 stops_empty() { shots stops_empty RIGHT,RIGHT,OK,WAIT,HOLD_BACK,WAIT; want stops_empty none; }                  # no picture, no signal
-stops_not() { shots stops_not RIGHT,OK,WAIT,HOLD_BACK,WAIT,OK,WAIT; want stops_not analog; up stops_not; }                      # "Cancel" is selected
-stops_air() { says stops_air armed=1; export HOME_HIDES=1; shots stops_air RIGHT,OK,WAIT,HOLD_BACK,OK,WAIT,HIDDEN; want stops_air analog; up stops_air; gone stops_air; }      # it asks: Cancel is selected
-stops_home() { says stops_home armed=1; export HOME_HIDES=1; shots stops_home RIGHT,OK,WAIT,SHOW,WAIT,HOLD_BACK,WAIT; want stops_home none; }        # from Home it does not ask
+stops_not() { export HOME_RADIO=1; shots stops_not RIGHT,OK,WAIT,RADIO_armed,HOLD_BACK,WAIT,LEFT,OK,WAIT; want stops_not analog; up stops_not; }                      # "Cancel" is selected
+stops_air() { export HOME_RADIO=1 HOME_HIDES=1; shots stops_air RIGHT,OK,WAIT,RADIO_armed,HOLD_BACK,LEFT,OK,WAIT,HIDDEN; want stops_air analog; up stops_air; gone stops_air; }      # it asks: Cancel is selected
+stops_home() { export HOME_RADIO=1 HOME_HIDES=1; shots stops_home RIGHT,OK,WAIT,RADIO_armed,SHOW,WAIT,HOLD_BACK,WAIT; want stops_home none; }        # from Home it does not ask
 stops_early() { export HOME_HIDES=1 HOME_HOLDS=1.2; shots stops_early RIGHT,OK,WAIT,HOLD_BACK,WAIT,HIDDEN; want stops_early analog; up stops_early; gone stops_early; }     # let go before the end: the picture
 stops_twice() { shots stops_twice RIGHT,OK,WAIT,BACK+BACK,WAIT; want stops_twice analog; up stops_twice; }       # two presses are two
-stops_old() { mkdir -p "$dir/stops_old/root"; touch "$dir/stops_old/root/undated"; shots stops_old RIGHT,RIGHT,OK,WAIT,HOLD_BACK,WAIT; want stops_old fpvos; up stops_old; }      # nobody knows how old that word is
+stops_old() { mkdir -p "$dir/stops_old/root"; touch "$dir/stops_old/root/undated"; shots stops_old RIGHT,RIGHT,OK,WAIT,HOLD_BACK,WAIT; want stops_old none; }      # nobody knows how old that word is: it does not ask
 back_goes() { export HOME_HIDES=1; shots back_goes RIGHT,OK,WAIT,SHOW,WAIT,BACK,HIDDEN; want back_goes analog; up back_goes; gone back_goes; }     # one Back leads to the picture
 back_first() { export HOME_HIDES=1; shots back_first RIGHT,OK,WAIT,SHOW,WAIT,HOLD_BACK,WAIT; want back_first none; }      # held on the first page
 back_armed() { export HOME_HIDES=1; shots back_armed RIGHT,OK,WAIT,ARM,SHOW,BACK,SHOW,SHOW,HIDDEN; want back_armed analog; up back_armed; gone back_armed; }
@@ -113,10 +128,10 @@ last_bar() { export HOME_HIDES=1; off_on last_bar RIGHT,OK,WAIT,PUSH_RIGHT,DOWN,
 last_fpvos() { off_on last_fpvos RIGHT,RIGHT,OK,WAIT; want last_fpvos fpvos; up last_fpvos; on last_fpvos 'CH 15'; saved last_fpvos 'last=fpvos|CH 15|Martin'; }
 last_unheard() { export HOME_UNHEARD=1; off_on last_unheard RIGHT,OK,WAIT; grep -q '^last=analog|R5|' "$dir/last_unheard/before"; [ ! -e "$dir/last_unheard/root/run/radio/want" ] || want last_unheard none; }     # nobody linked, but DJI's radio has not said so: no start
 last_picked() { off_on last_picked DOWN,RIGHT,OK,WAIT,RIGHT,OK,WAIT; want last_picked analog; on last_picked R6; saved last_picked 'last=analog|R6|'; }        # out of a scan
-last_scan() { off_on last_scan RIGHT,OK,WAIT,TUNE,WAIT,HOLD_BACK,RIGHT,OK,WAIT,DOWN,RIGHT,OK,WAIT; want last_scan analog; on last_scan R3; }        # a scan is nothing that was used
+last_scan() { off_on last_scan RIGHT,OK,WAIT,TUNE,WAIT,HOLD_BACK,WAIT,DOWN,RIGHT,OK,WAIT; want last_scan analog; on last_scan R3; }        # a scan is nothing that was used
 last_dji() { export HOME_HIDES=1; off_on last_dji OK,WAIT,SHOW WAIT,WAIT,HIDDEN; grep -qx "last=none||Kestrel" "$dir/last_dji/before"; [ ! -e "$dir/last_dji/root/run/radio/want" ] || want last_dji none; stayed last_dji; }     # Home stays
 last_linked() { export HOME_LINKED=1; off_on last_linked WAIT; [ ! -e "$dir/last_linked/root/run/radio/want" ] || want last_linked none; }
-last_refused() { mkdir -p "$dir/last_refused/root"; off_on last_refused RIGHT,OK,WAIT,HOLD_BACK,RIGHT,OK,WAIT; want last_refused analog; on last_refused R5
+last_refused() { mkdir -p "$dir/last_refused/root"; off_on last_refused RIGHT,OK,WAIT,HOLD_BACK,WAIT; want last_refused analog; on last_refused R5
     touch "$dir/last_refused/root/refuse"; shots last_refused RIGHT,OK,WAIT,WAIT; saved last_refused 'last=analog|R5|Swift 75'; }
 
 # A receiver's tile in Home: pressed it starts at once on its last channel, held it opens what can be done with it: its channels, too
@@ -134,17 +149,34 @@ moved() { shots moved RIGHT,HOLD@OK,WAIT,LET,OK,RIGHT,OK; grep ^craft= "$dir/mov
 moved_back() { shots moved_back RIGHT,HOLD@OK,WAIT,LET,OK,RIGHT,BACK; grep ^craft= "$dir/moved_back/root/data/home/aircraft" | tail -1 | grep -q Martin; }
 moved_next() { used moved_next 'receiver=analog|R3|used'; shots moved_next DOWN,HOLD@OK,WAIT,LET,OK,RIGHT,OK,LEFT,OK,WAIT; saved moved_next order=analog,none,fpvos,open_ofdm; want moved_next analog; }     # what is at a place now is what starts there
 hidden_tile() { shots hidden_tile DOWN,RIGHT,HOLD@OK,WAIT,LET,DOWN,DOWN,DOWN,OK; saved hidden_tile hidden=analog; }
+# "Start on: Scan" (rust/home/src/start_on.rs): R5 has a picture, elsewhere there is none
+E2_SCANS='receiver=analog|E2|used
+start.analog=scan'
+was_scan() { grep -qx 'channel=scan' "$dir/$1/root/run/radio/want.kept" || { echo "$1: no scan:"; cat "$dir/$1/root/run/radio/want.kept"; return 1; }; }
+begin_scan() { used begin_scan "$E2_SCANS"; shots begin_scan DOWN,RIGHT,OK,WAIT,WAIT,KEEP,LEFT; was_scan begin_scan; [ -s "$dir/begin_scan/root/run/radio/levels" ]; saved begin_scan 'receiver=analog|E2|used'; }
+begin_back() { used begin_back "$E2_SCANS"; shots begin_back DOWN,RIGHT,OK,WAIT,BACK,WAIT; want begin_back analog; up begin_back; on begin_back E2; saved begin_back 'last=analog|E2|'; }
+begin_pick() { used begin_pick "$E2_SCANS"; shots begin_pick DOWN,RIGHT,OK,WAIT,RIGHT,OK,WAIT; up begin_pick; on begin_pick E3; saved begin_pick 'receiver=analog|E3|used'; saved begin_pick start.analog=scan; }
+begin_drone() { used begin_drone "$E2_SCANS
+craft=analog|R5|Swift 75"; shots begin_drone OK,WAIT; up begin_drone; on begin_drone R5; no_scan begin_drone; }     # a drone has its own channel
+begin_broken() { used begin_broken 'receiver=analog|E2|used
+start.analog=scam'; shots begin_broken DOWN,RIGHT,OK,WAIT; up begin_broken; on begin_broken E2; no_scan begin_broken; }
+begin_dies() { used begin_dies "$E2_SCANS"; shots begin_dies DOWN,RIGHT,OK,WAIT,BACK,WAIT,CRASH,WAIT,WAIT; up begin_dies; on begin_dies E2; }      # it comes back there
+# At power-on: the last channel, never a scan. The goggles may have been restarted in flight
+wakes() { used "$1" "$2
+start.analog=scan"; sed -i.was 's/^resume=0/resume=1/' "$dir/$1/root/data/home/aircraft"; export HOME_JUST_ON=1; shots "$1" "$3"; }
+begin_on() { wakes begin_on 'receiver=analog|E2|used
+last=analog|E2|' WAIT,WAIT,WAIT,WAIT,WAIT; up begin_on; on begin_on E2; no_scan begin_on; }
 press_linked() { export HOME_LINKED=1; used press_linked 'receiver=analog|R3|used'; shots press_linked DOWN,RIGHT,OK,WAIT; [ ! -e "$dir/press_linked/root/run/radio/want" ] || want press_linked none; }     # it asks first, as ever
 
 # Resume: after power-on, and once only
 resumes() {
     mkdir -p "$dir/resumes/root/data/home"
-    printf 'resume=1\nanalog=raven\nlast=analog|F4|\ncraft=analog|F4|x\n' >"$dir/resumes/root/data/home/aircraft"
-    shots resumes WAIT; want resumes raven; grep -q '^up=1$' "$dir/resumes/root/run/radio/want"
+    printf 'resume=1\nlast=analog|F4|\ncraft=analog|F4|x\n' >"$dir/resumes/root/data/home/aircraft"
+    shots resumes WAIT; want resumes analog; grep -q '^up=1$' "$dir/resumes/root/run/radio/want"
 }
 once() {
     mkdir -p "$dir/once/root/data/home" "$dir/once/root/run/home"
-    printf 'resume=1\nanalog=raven\nlast=analog|F4|\ncraft=analog|F4|x\n' >"$dir/once/root/data/home/aircraft"
+    printf 'resume=1\nlast=analog|F4|\ncraft=analog|F4|x\n' >"$dir/once/root/data/home/aircraft"
     ln -s ../../boot_id "$dir/once/root/run/home/boot"      # this power-on has had its start
     shots once WAIT; [ ! -e "$dir/once/root/run/radio/want" ] || want once none
 }
@@ -154,25 +186,25 @@ edits() {       # by the joystick alone: one more by the plus, with another name
 }
 conf() { grep -qx "$3" "$dir/$1/root/data/tinkerglass/config/$2.conf" || { echo "$1: $2 has not $3:"; cat "$dir/$1/root/data/tinkerglass/config/$2.conf"; return 1; }; }
 asked() { grep -qx "$2" "$dir/$1/root/asked" || { echo "$1: not asked for: $2"; cat "$dir/$1/root/asked"; return 1; }; }
-# Settings: the sections, Down from Status: Receivers, Network, Recordings, Drone Setup, General, Power. Up goes
-# round. The rows of General: Display, Sound, Controls, Device, Logs, About. Of Receivers: OSD, DJI, Analog, fpvOS, HDZero,
+# Settings: the sections, Down from Status: Receivers, Network, Recordings, General, Power. Drone Setup, behind Recordings, is only there with a program for the drone. Up goes
+# round. The rows of General: Display, Sound, Hold Back, Device, Logs, About. Of Receivers: OSD, DJI, Analog, fpvOS, HDZero,
 # ELRS Backpack, Auto-record. The fonts are on the page of the OSD, between its size and the receivers
-DISPLAY=UP,UP,OK,OK DRONE=DOWN,DOWN,DOWN,DOWN,OK NETWORK=DOWN,DOWN,OK POWER=UP,OK
+DISPLAY=DOWN,DOWN,DOWN,DOWN,OK,OK DRONE=DOWN,DOWN,DOWN,DOWN,OK NETWORK=DOWN,DOWN,OK POWER=DOWN,DOWN,DOWN,DOWN,DOWN,OK
 BACKPACK=DOWN,OK,DOWN,DOWN,DOWN,DOWN,DOWN,OK OSD=DOWN,OK,OK FONT=$(yes DOWN | head -30 | tr '\n' ,)UP,UP,UP,UP,UP
-engine() {      # into Display and back, then Receivers, Analog: Raven receives from now on
-    shots engine LEFT,$DISPLAY,BACK,BACK,UP,UP,UP,UP,OK,DOWN,DOWN,OK,DOWN,OK,BACK,BACK,BACK,RIGHT,OK,WAIT; saved engine analog=raven; want engine raven
-}
 keeps() {       # a setting is kept where its part reads it, and is there after a restart: one more step goes on from it
-    shots keeps LEFT,$OSD,$FONT,RIGHT,BACK,BACK,UP,UP,UP,OK,OK,DOWN,DOWN,DOWN,DOWN,DOWN,DOWN,OK,DOWN,DOWN,DOWN,OK,BACK,BACK,DOWN,OK,DOWN,RIGHT
+    shots keeps LEFT,$OSD,$FONT,RIGHT,BACK,BACK,DOWN,DOWN,DOWN,OK,OK,DOWN,DOWN,DOWN,DOWN,DOWN,OK,DOWN,DOWN,DOWN,OK,BACK,BACK,DOWN,OK,DOWN,RIGHT
     conf keeps home bf_font=betaflight; conf keeps home volume=60; conf keeps qol hide_low_power=1
-    shots keeps LEFT,$OSD,$FONT,RIGHT,BACK,BACK,UP,UP,UP,OK,OK,DOWN,DOWN,DOWN,DOWN,DOWN,DOWN,OK,DOWN,DOWN,DOWN,OK,BACK,BACK,DOWN,OK,DOWN,LEFT
+    shots keeps LEFT,$OSD,$FONT,RIGHT,BACK,BACK,DOWN,DOWN,DOWN,OK,OK,DOWN,DOWN,DOWN,DOWN,DOWN,OK,DOWN,DOWN,DOWN,OK,BACK,BACK,DOWN,OK,DOWN,LEFT
     conf keeps home bf_font=clarity; conf keeps home volume=50; conf keeps qol hide_low_power=0
 }
 types() {       # ELRS Backpack: switched on, and its bind phrase typed ("12")
     shots types LEFT,$BACKPACK,OK,WAIT,DOWN,DOWN,DOWN,DOWN,OK,OK,RIGHT,OK,DOWN,DOWN,DOWN,DOWN,RIGHT,RIGHT,RIGHT,OK
     asked types 'menu backpack.0'; conf types backpack bind_phrase=12
 }
-lends() {       # Betaflight setup has the screen, then Home is back where it was: then into Receivers, to ELRS Backpack
+lends() {       # another author's program for the drone has the screen, then Home is back where it was: then into Receivers, to ELRS Backpack
+    only lends none; bf=mods/bfconfig/bin/bfconfig
+    echo 'mod bfconfig 0.2.1 mod' >>"$HOME_INSTALLED/index"; printf 'bfconfig.0\t240\tBF Configurator\t\t\t%s\t\tapp\t\n' $bf >>"$HOME_INSTALLED/menu"
+    printf 'mod\tbfconfig\tBF Configurator\nopen\tbfconfig\tbfconfig.0\tBF Configurator\n' >>"$HOME_INSTALLED/settings"
     shots lends LEFT,$DRONE,OK,WAIT,WAIT,BACK,UP,UP,UP,UP,$BACKPACK,OK,WAIT; asked lends 'menu bfconfig.0'; asked lends 'menu backpack.0'
 }
 pairs_radio() { # ELRS Backpack on: a radio is paired on its page, behind all that is there
@@ -205,15 +237,22 @@ away_dead() { mkdir -p "$dir/away_dead/root/data/tinkerglass/run/display"; echo 
 away_asks() { known away_asks 0 0 DJI123; shots away_asks DJI,COVER,HIDDEN,LEFT,OK,WAIT; stayed away_asks; saved away_asks 'last=none||mini'; }     # the question about an aircraft is answered first
 away_quiet() { known away_quiet 0 0 DJI123; shots away_quiet WAIT,COVER,DJI,HIDDEN,UNCOVER; gone away_quiet; }          # and not asked over the picture
 away_shown() { shots away_shown WAIT,COVER,SHOW,WAIT,HIDDEN; stayed away_shown; }                  # asked for over it
-bare() {        # nothing installed, no core, no logs: Settings has what is left, and nothing breaks
+bare() {        # nothing installed, no core, no logs: Settings has what is left, and nothing breaks. General begins with Hold Back
     export HOME_BARE=1
-    shots bare LEFT,OK,DOWN,BACK,DOWN,OK,OK,DOWN,RIGHT,BACK,DOWN,DOWN,RIGHT,BACK,DOWN,OK,OK,BACK,DOWN,OK,OK,BACK,DOWN,OK,DOWN,DOWN,OK,RIGHT,BACK,BACK,DOWN,OK,DOWN,BACK,WAIT
+    shots bare LEFT,OK,DOWN,BACK,DOWN,OK,OK,DOWN,RIGHT,BACK,DOWN,DOWN,RIGHT,BACK,DOWN,OK,OK,BACK,DOWN,OK,DOWN,OK,BACK,DOWN,OK,RIGHT,BACK,DOWN,OK,DOWN,BACK,WAIT
     saved bare hold=3; saved bare record=video
 }
-left_first() {  # into Recordings: Left as the first key goes back and leaves "SD card over USB" as it is; after another key it changes it
+left_first() {  # into Recordings: Left as the first key goes back and leaves Auto-record as it is; after another key it changes the row, "SD card on USB plugged"
     in=LEFT,DOWN,DOWN,DOWN,RIGHT
     shots left_first $in,LEFT,UP,RIGHT,WAIT; [ ! -e "$dir/left_first/root/asked" ] || ! grep -qx 'tgd usb' "$dir/left_first/root/asked" || { echo "left_first: changed on the way in"; return 1; }
-    shots left_first $in,UP,LEFT,WAIT; [ "$(grep -cx 'tgd usb' "$dir/left_first/root/asked")" = 1 ]
+    ! grep -q '^record=' "$dir/left_first/root/data/home/aircraft" || { echo "left_first: Auto-record was changed on the way in"; return 1; }
+    shots left_first $in,DOWN,LEFT,WAIT; [ "$(grep -cx 'tgd usb' "$dir/left_first/root/asked")" = 1 ]
+}
+record_there() {        # Auto-record in Settings, Recordings: the same value as with the receivers
+    shots record_there LEFT,DOWN,DOWN,DOWN,OK,RIGHT,WAIT; saved record_there record=video
+}
+record_above() {        # and above the recordings, which "All recordings" opens
+    shots record_above DOWN,DOWN,RIGHT,RIGHT,RIGHT,OK,UP,RIGHT,DOWN,BACK,WAIT; saved record_above record=video
 }
 restarts() {    # Power: Restart is asked for, Cancel first
     shots restarts LEFT,$POWER,OK,OK,OK,DOWN,OK,WAIT
@@ -244,7 +283,7 @@ hides_stop() { export HOME_HIDES=1; shots hides_stop RIGHT,OK,WAIT,SHOW,HOLD_BAC
 hides_dies() { export HOME_HIDES=1; shots hides_dies RIGHT,OK,WAIT,CRASH,WAIT,CRASH,RIGHT,OK,RIGHT,OK,WAIT,SHOW; want hides_dies fpvos; }     # Home shows itself with the question
 settings() {    # Left opens them; Status, About, and Logs with a line in full, both in General, open and close
     d=DOWN,DOWN,DOWN,DOWN,DOWN
-    shots settings LEFT,OK,WAIT,$d,OK,DOWN,BACK,UP,UP,OK,UP,OK,$d,BACK,UP,OK,RIGHT,DOWN,RIGHT,DOWN,RIGHT,DOWN,OK,BACK,BACK,BACK,BACK,RIGHT,OK,WAIT; want settings analog
+    shots settings LEFT,OK,WAIT,$d,OK,DOWN,BACK,DOWN,DOWN,DOWN,DOWN,OK,UP,OK,$d,BACK,UP,OK,RIGHT,DOWN,RIGHT,DOWN,RIGHT,DOWN,OK,BACK,BACK,BACK,BACK,RIGHT,OK,WAIT; want settings analog
 }
 # A paired aircraft is switched on (page_seen.c). The list's DJI aircraft is known by a number: DJI123 is the one that comes
 known() {       # <flow> <connect by itself> <not before> <number>
@@ -306,11 +345,11 @@ ground_back() { shots ground_back DJI,BACK,RIGHT,OK,RIGHT,BACK,WAIT; untouched g
 ground_yes() { shots ground_yes DJI,BACK,RIGHT,OK,RIGHT,OK,WAIT; want ground_yes analog; up ground_yes; }
 ground_lost() { shots ground_lost LOST,RIGHT,OK,OK,WAIT; untouched ground_lost; }
 # A loss, or an aircraft that was switched off after landing: one question, and none after the answer. A second one would keep the receiver off: Cancel is in focus
-ground_once() { shots ground_once LOST,RIGHT,OK,RIGHT,OK,WAIT,HOLD_BACK,RIGHT,OK,WAIT,RIGHT,OK,WAIT; want ground_once fpvos; up ground_once; }       # stopped, then the next one in the row
-ground_next() { shots ground_next LOST,RIGHT,OK,RIGHT,OK,WAIT,HOLD_BACK,RIGHT,OK,WAIT,LOST2,RIGHT,OK,OK,WAIT; want ground_next none; }       # the next loss has its own
+ground_once() { shots ground_once LOST,RIGHT,OK,RIGHT,OK,WAIT,HOLD_BACK,WAIT,RIGHT,OK,WAIT; want ground_once fpvos; up ground_once; }       # stopped, then the next one in the row
+ground_next() { shots ground_next LOST,RIGHT,OK,RIGHT,OK,WAIT,HOLD_BACK,WAIT,LOST2,RIGHT,OK,OK,WAIT; want ground_next none; }       # the next loss has its own
 ground_again() {        # Home itself starts again after the answer: not asked once more; after the next loss it is
-    export HOME_THEN=RIGHT,OK,WAIT; shots ground_again LOST,RIGHT,OK,RIGHT,OK,WAIT,HOLD_BACK,RIGHT,OK,WAIT; up ground_again
-    export HOME_THEN=LOST2,RIGHT,OK,OK,WAIT; shots ground_again LOST,RIGHT,OK,RIGHT,OK,WAIT,HOLD_BACK,RIGHT,OK,WAIT; want ground_again none
+    export HOME_THEN=RIGHT,OK,WAIT; shots ground_again LOST,RIGHT,OK,RIGHT,OK,WAIT,HOLD_BACK,WAIT; up ground_again
+    export HOME_THEN=LOST2,RIGHT,OK,OK,WAIT; shots ground_again LOST,RIGHT,OK,RIGHT,OK,WAIT,HOLD_BACK,WAIT; want ground_again none
 }
 # "Search for fpvOS", held on a drone of it: the same question, and with the answer it goes on. Home keeps the answer as a file, for the receivers
 LOOK=RIGHT,RIGHT,HOLD@OK,WAIT,LET,DOWN,DOWN,DOWN,OK
@@ -378,7 +417,7 @@ begin() {       # <folder> <what to run>
 }
 # Long ones together, so that no round waits for one
 [ -z "${ONLY:-}" ] || { for t in $ONLY; do begin $t $t; done; collect; echo "flow: $bad failed"; exit $bad; }     # ONLY="dies stops": just these
-for t in flying late_up scan_fpvos menu_back switches goes_on back_goes back_first back_armed scan_other scan_pick scan_left scans stops stops_down stops_empty stops_not stops_air stops_home stops_early stops_twice stops_old edits engine keeps types lends pairs_radio services services_new services_many at_power_on at_power_on_new away away_dead away_asks away_quiet away_shown bare left_first restarts rescues dji_only settings hides hides_old hides_stop hides_dies held cancels goes_along dies dies_kept dies_back dies_linked dies_twice dies_again dies_cancel dies_away dies_armed leaves pairs pairs_not lacks lacks_other lacks_all lacks_scan lacks_engine lacks_resume refuses says_why tunes seen_ok seen_ignore ignore_dji ignore_fpvos ignore_who seen_again seen_later seen_still seen_self seen_other seen_armed seen_busy who_yes who_no who_both who_none who_later who_again who_gone who_swap who_late who_armed looks looks_none looks_alone looks_cut looks_old ground_cancel ground_back ground_yes ground_lost ground_once ground_next ground_again ground_back_on ground_time ground_power ground_mute ground_gone ground_scan ground_scans ground_crash ground_armed ground_resume ground_look ground_look_lost ground_look_no ground_look_yes plays armed flight_itself flight_stays flight_ours flight_back flight_again flight_tile flight_craft flight_held flight_settings flight_asked flight_stopped flight_mute flight_none flight_scan flight_quiet flight_ground resumes once resume_on last_craft last_tuned last_crash last_bar last_fpvos last_picked last_scan last_dji last_linked last_unheard last_refused press_before press_fpvos press_hdzero press_held moved moved_back moved_next hidden_tile press_last press_linked press_never press_next press_usual; do begin $t $t; done
+for t in pairs_button pairs_done flying late_up screen_there screen_waits screen_never scan_fpvos menu_back switches goes_on back_goes back_first back_armed scan_other scan_pick scan_left scans stops stops_down stops_empty stops_not stops_air stops_home stops_early stops_twice stops_old edits keeps types lends pairs_radio services services_new services_many at_power_on at_power_on_new away away_dead away_asks away_quiet away_shown bare left_first record_there record_above restarts rescues dji_only settings hides hides_old hides_stop hides_dies held cancels goes_along dies dies_kept dies_back dies_linked dies_twice dies_again dies_cancel dies_away dies_armed leaves pairs pairs_not lacks lacks_other lacks_all lacks_scan lacks_resume refuses says_why tunes seen_ok seen_ignore ignore_dji ignore_fpvos ignore_who seen_again seen_later seen_still seen_self seen_other seen_armed seen_busy who_yes who_no who_both who_none who_later who_again who_gone who_swap who_late who_armed looks looks_none looks_alone looks_cut looks_old ground_cancel ground_back ground_yes ground_lost ground_once ground_next ground_again ground_back_on ground_time ground_power ground_mute ground_gone ground_scan ground_scans ground_crash ground_armed ground_resume ground_look ground_look_lost ground_look_no ground_look_yes plays armed flight_itself flight_stays flight_ours flight_back flight_again flight_tile flight_craft flight_held flight_settings flight_asked flight_stopped flight_mute flight_none flight_scan flight_quiet flight_ground resumes once resume_on last_craft last_tuned last_crash last_bar last_fpvos last_picked last_scan last_dji last_linked last_unheard last_refused press_before press_fpvos press_hdzero press_held moved moved_back moved_next hidden_tile press_last press_linked press_never press_next press_usual begin_scan begin_back begin_pick begin_drone begin_broken begin_dies begin_on; do begin $t $t; done
 for s in 1 2 3 4; do begin random$s random $s; done
 collect
 echo "flow: $bad failed"

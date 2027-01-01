@@ -3,10 +3,11 @@
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use rustix::net::sockopt;
 use tg_sys::mdc::{Buffer, Channel, Media, Memory, Receive, Service, What};
 
 use super::client::Response;
@@ -26,6 +27,64 @@ pub const PARTS: [&[u8]; 3] = [&[0x68, 1, 2], &[0x65, 1, 2], &[0x61, 3]];
 pub fn marked(parts: &[&[u8]]) -> Vec<u8> {
     let marked = parts.iter().flat_map(|p| [&[0, 0, 0, 1], *p].concat());
     marked.collect()
+}
+
+/// The whole view beside Analog's menu, as measured on 30 December 2026: 13.5 Mbit/s, 30 a second, a key picture each second.
+pub const LARGE: usize = 56_000;
+pub const LARGE_EVERY: Duration = Duration::from_millis(33);
+const LARGE_GROUP: u32 = 30;
+
+/// Milliseconds since the first one asked, the same for who makes a picture and who gets it.
+pub fn time() -> u32 {
+    static BEGUN: OnceLock<Instant> = OnceLock::new();
+    BEGUN.get_or_init(Instant::now).elapsed().as_millis() as u32
+}
+
+/// One that says when it was made. No part of it looks like a start code.
+fn large(kind: u8) -> Vec<u8> {
+    let mut all = vec![0xaa; LARGE];
+    all[0] = kind;
+    let made = time();
+    for (i, byte) in all[1..5].iter_mut().enumerate() {
+        *byte = 0x80 | (made >> (7 * i)) as u8;
+    }
+    all
+}
+
+/// When it was made. `from`: as the TV has it, with its length in front.
+pub fn made(from: &[u8]) -> u32 {
+    let parts = from[5..9].iter().enumerate();
+    parts.map(|(i, b)| u32::from(b & 0x7f) << (7 * i)).sum()
+}
+
+/// As DJI's service: it waits for nobody.
+pub struct LargeVideo;
+
+impl Media for LargeVideo {
+    fn connect(&self, to: Arc<dyn Receive>) -> Result<Box<dyn Service>, String> {
+        let over = Arc::new(AtomicBool::new(false));
+        let until = over.clone();
+        let parameters = marked(&[&sps(1920, 1080), PARTS[0]]);
+        let play = move || {
+            let mut next = Instant::now();
+            for n in (0..LARGE_GROUP).cycle() {
+                if until.load(Ordering::Relaxed) {
+                    return;
+                }
+                if n == 0 {
+                    to.came(&Frame::new(&marked(&[&large(0x65)]), &parameters));
+                } else {
+                    to.came(&Frame::new(&marked(&[&large(0x61)]), &[]));
+                }
+                next += LARGE_EVERY;
+                thread::sleep(next.saturating_duration_since(Instant::now()));
+            }
+        };
+        Ok(Box::new(Playing {
+            over,
+            thread: Some(thread::spawn(play)),
+        }))
+    }
 }
 
 /// An answer that tells the TV's time.
@@ -137,6 +196,10 @@ pub struct Moods {
     pub refuses: Option<u16>,
     /// Nor does it know us.
     pub shows_no_code: bool,
+    /// The network brings so many bytes a second.
+    pub carries: Option<u32>,
+    /// It brings nothing for so long, once, a second after the first picture.
+    pub stands_still: Option<Duration>,
 }
 
 /// Heads of the picture's packets, and what was inside.
@@ -232,6 +295,10 @@ impl Side {
 
     fn setup(&mut self, wish: &Value) -> Answer {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        if self.moods.carries.is_some() {
+            // what waits here is on its way, and not in the network that is made up
+            sockopt::set_socket_recv_buffer_size(&listener, 8 << 10).unwrap();
+        }
         let port = int(listener.local_addr().unwrap().port());
         let shared = self.shared.clone().unwrap();
         if let Some(streams) = wish.get("streams").and_then(Value::list) {
@@ -260,12 +327,18 @@ impl Side {
         let mut stream = self.pictures.take().unwrap().accept().unwrap().0;
         let key: [u8; 32] = self.shared.clone().unwrap().try_into().unwrap();
         let (mut opener, tell) = (Sealer::new(&key), self.packets.clone());
+        let mut road = Road::new(self.moods);
         thread::spawn(move || {
             let mut head = [0; 128];
             while stream.read_exact(&mut head).is_ok() {
                 let long = u32::from_le_bytes(head[..4].try_into().unwrap());
                 let mut body = vec![0; long as usize];
-                stream.read_exact(&mut body).unwrap();
+                for part in body.chunks_mut(4 << 10) {
+                    road.brings(part.len());
+                    if stream.read_exact(part).is_err() {
+                        return;
+                    }
+                }
                 if head[4] == 0 {
                     body = opener.open(&head, &mut body).unwrap().to_vec();
                 }
@@ -274,6 +347,35 @@ impl Side {
                 }
             }
         });
+    }
+}
+
+/// The network to it, as slow as wanted.
+struct Road {
+    carries: Option<u32>,
+    stands_still: Option<Duration>,
+    begun: Instant,
+    free: Instant,
+}
+
+impl Road {
+    fn new(moods: Moods) -> Self {
+        Road {
+            carries: moods.carries,
+            stands_still: moods.stands_still,
+            begun: Instant::now(),
+            free: Instant::now(),
+        }
+    }
+
+    fn brings(&mut self, bytes: usize) {
+        if self.begun.elapsed() > Duration::from_secs(1) {
+            thread::sleep(self.stands_still.take().unwrap_or_default());
+        }
+        let Some(carries) = self.carries else { return };
+        let takes = Duration::from_secs_f64(bytes as f64 / f64::from(carries));
+        self.free = self.free.max(Instant::now()) + takes;
+        thread::sleep(self.free.saturating_duration_since(Instant::now()));
     }
 }
 

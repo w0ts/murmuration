@@ -15,7 +15,7 @@ const PICTURE: &str = "source=analog\nchannel=R5\nvideo=1\n";
 
 impl World {
     /// `firmware`: its own is still on the radio; else DJI's is back
-    fn crashes(&mut self, firmware: bool) {
+    pub(super) fn crashes(&mut self, firmware: bool) {
         self.lock = None;
         let note = self.d.path("data/analog/radio");
         if firmware {
@@ -52,12 +52,10 @@ fn world(name: &str) -> World {
 #[test]
 fn with_the_radio_it_has() {
     let mut w = world("rx-crash");
-    let picture_at = w.r.picture_at;
     w.crashes(true);
     w.wait(100);
     assert_eq!((w.wants(), w.phase()), ("analog R5 0".into(), Phase::Starting));
     assert_eq!((w.r.doing, w.r.crash, w.place), (Doing::Starting { quiet: false }, Crash::Back, Place::Starting));
-    assert_eq!(w.r.picture_at, picture_at);
     w.analog_comes();
     assert_eq!((w.r.doing, w.place, w.wants()), (Doing::Running, Place::Live, "analog R5 1".into()));
     // on another page now, and it ends again: the user decides

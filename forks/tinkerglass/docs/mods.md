@@ -53,6 +53,9 @@ The compatibility contract is:
   actual SDK version recorded in a built module.
 - `requires` and `conflicts`: maps from mod IDs to SemVer ranges defining which other mods must,
   or must not, be selected for the mod to **load**.
+  In a mod's source a range in `requires` may map platform IDs to ranges instead
+  (`"network": { "zv902": "^0.3.0" }`): only the platforms it names, which `platforms` must list too,
+  require that mod. The build resolves it, so bundles and archives carry plain ranges.
 - `platforms`: map from device platform IDs to firmware SemVer ranges on which the mod can load.
 
 Before installation, the planner checks each selected schema 3 mod's `sdk` range against the
@@ -585,6 +588,9 @@ not a substitute for trying the mod on an N3: declare `zv300` only after verifyi
   in range) or the default, so a mod needs no defaults or fallbacks of its own. It reads the file
   each time: call it when you use the value. Settings belong on the goggles (see architecture.md):
   the console renders this schema there; the web app shows it as a form too. On the goggles,
+  `"unsure": <value>` is what a bool or enum has while nobody can tell what was stored: the
+  file cannot be read or is damaged, or the stored value is none. Give it to a field whose default
+  opens, sends or records something; the next change writes it. A missing file has the defaults.
   `"live": true` saves the field immediately; other fields wait for Back or Apply. Only a changed
   non-live setting needs a UI reload. Export `void tg_mod_changed(int what)` to hear of changes: the
   loader calls it (on its watcher thread, a few hundred ms after the change) with
@@ -600,7 +606,9 @@ not a substitute for trying the mod on an N3: declare `zv300` only after verifyi
   filters them instead, untested). A program that reads the
   controller itself calls `tg_ui_motion(ui, 0)`. `tg_ui_pointer(ui, 1)` reports the pointer as
   `TG_UI_POINT`/`TG_UI_CLICK` with `tg_ui_hit()` naming the `tg_ui_pane` target under it (the
-  console does; the toolkit's dialogs and lists take the pointer in every program). Preview its
+  console does; the toolkit's dialogs and lists take the pointer in every program). What a program
+  draws itself becomes a target with `tg_ui_target_add()` (`TG_UI_CUSTOM`, its id in `index`),
+  added after `tg_ui_pane`, or after `tg_ui_targets_clear()` without a pane. Preview its
   screens on the PC: build it with `-DTG_HOST` (see `device/core/settings/test`), run it with
   `TG_UI_KEYS=OK,DOWN,CLICK@900:375,…` and `TG_UI_DUMP=/tmp/f-%02d.ppm`. `tg_ui_set_palette()` swaps the
   16-role `tg_palette` (`device/sdk/tg_palette.h`), and `tg_ui_load_palette()` syncs it live from
@@ -755,6 +763,8 @@ Rules:
 - Hooks run on the UI's threads: no blocking I/O, no sleeping, no locks the UI might hold.
 - Interposed functions (`open`, `ioctl`, …) must also work in processes where `tg_mod_init` was
   never called: `dji_glasses`' children inherit `LD_PRELOAD`. Resolve the real function lazily.
+- Find the function behind a hook with `tg_sym_next(name, NULL)`, or with the address of a static of yours. The hook's own
+  address is that of the first library's hook of that name: with core.display's before yours, yours would call itself.
 - Mods interposing libc functions build with `"cflags": ["-U_FORTIFY_SOURCE"]`.
 - Paths come from `h->path()`; never hard-code device paths.
 - Log with `TG_LOG`; the log is shared, rate-limited and shown in the app.

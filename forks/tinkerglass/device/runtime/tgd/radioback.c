@@ -42,7 +42,11 @@ static int own_core(void) {
     const size_t tail = strlen("/" TG_FILE_TGD);
     if ((size_t)n <= tail || strcmp(exe + n - tail, "/" TG_FILE_TGD) != 0) return 0;
     exe[(size_t)n - tail] = 0;
-    return snprintf(g_core, sizeof g_core, "%s/%s", exe, TG_FILE_CORE) < (int)sizeof g_core;
+    if (snprintf(g_core, sizeof g_core, "%s/%s", exe, TG_FILE_CORE) >= (int)sizeof g_core) return 0;
+    char module[TGC_PATH_MAX];
+    if (access(g_core, X_OK) != 0 && access(tgc_path(module, sizeof module, tgc_installed(exe, sizeof exe, TG_FILE_CORE)), X_OK) == 0)
+        snprintf(g_core, sizeof g_core, "%s", module);      /* the services are a module, of the session before */
+    return 1;
 }
 
 static void run_guard(void) {

@@ -2,13 +2,16 @@
 
 use home_ui::Key;
 
+use crate::downloads::OPEN;
 use crate::home::{Typed, Wish};
 use crate::rows::{Page, Row};
-use crate::services::{Phase, Service};
+use crate::services::{Phase, Service, ServiceRow, NETWORK, SHARE};
 use crate::settings::typing;
+use crate::streaming_page::is_told;
 
-const SWITCH: i32 = 1;
+pub(crate) const SWITCH: i32 = 1;
 const POWER_ON: i32 = 2;
+pub(crate) const OFF: i32 = 3;
 const FIELD: i32 = 10;
 const ROW: i32 = 60;
 /// Digits of the code that a Mac or TV shows
@@ -20,14 +23,53 @@ pub fn page<'a>(s: Option<&'a Service>) -> Page<'a> {
     let again = if s.phase == Phase::Failed { "Press: try again" } else { "" };
     let switch = Row::new(SWITCH, &s.name).help(if again.is_empty() { &*s.help } else { again }).value(s.word()).turns(true);
     if !s.follows {
-        page.rows.push(if s.phase == Phase::Off { switch } else { switch.color(s.color()) });
+        page.rows.push(if s.is_off() { switch } else { switch.color(s.color()) });
     }
     if let Some(on) = s.power_on {
         page.rows.push(Row::new(POWER_ON, "Auto-start").value(if on { "On" } else { "Off" }).turns(true));
     }
     let fields = (FIELD..).zip(&s.fields).filter(|(_, f)| f.is_shown(&s.fields) && s.goggles_name() != Some(f));
     page.rows.extend(fields.map(|(id, f)| Row::new(id, &f.label).help(&f.help).value(f.say()).of(f)));
-    page.rows.extend((ROW..).zip(&s.rows).map(|(id, r)| Row::new(if r.note { 0 } else { id }, &r.label).help(&r.help).state(&r.state).value(&r.value)));
+    // said in another way, see there
+    let own = (ROW..).zip(&s.rows).filter(|(_, r)| r.id != OPEN && !is_told(r));
+    page.rows.extend(own.map(|(id, r)| Row::new(if r.note { 0 } else { id }, &r.label).help(&r.help).state(&r.state).value(&r.value)));
+    // last: the rows above stay where they are when it comes and goes
+    if can_only_start(s) {
+        page.rows.push(Row::new(OFF, "Switch off"));
+    }
+    page
+}
+
+/// The user has it on, it does not run, and a press on its switch tries it again
+fn can_only_start(s: &Service) -> bool {
+    !s.follows && !s.is_on() && s.trouble().is_some()
+}
+
+/// In place of what lets somebody in
+pub const STARS: &str = "********";
+/// The hotspot's own password has a row
+const HOTSPOT_PASSWORD: &str = "password";
+/// So that row says that it has none of its own
+const NOT_ITS_OWN: &str = "Device password";
+
+/// A password, or a link that needs none
+pub fn lets_in(s: &Service, row: &ServiceRow) -> bool {
+    match &*s.id {
+        NETWORK => row.id == HOTSPOT_PASSWORD && row.value != NOT_ITS_OWN,
+        SHARE => crate::web::LINKS.iter().any(|(link, _)| *link == row.id),
+        _ => false,
+    }
+}
+
+/// The same page as the goggles show it: with stars, but for the row that the user has pressed
+pub fn covered<'a>(s: Option<&'a Service>, uncovered: &str) -> Page<'a> {
+    let mut page = page(s);
+    let rows = s.map_or(&[][..], |s| &s.rows);
+    for (id, row) in (ROW..).zip(rows).filter(|(_, r)| !r.value.is_empty() && r.id != uncovered) {
+        if s.is_some_and(|s| lets_in(s, row)) {
+            page.rows.iter_mut().filter(|r| r.id == id).for_each(|r| r.value = STARS.into());
+        }
+    }
     page
 }
 
@@ -40,8 +82,13 @@ pub fn press(s: Option<&Service>, id: i32, key: Key) -> Vec<Wish> {
     let nth = |from: i32| usize::try_from(id - from).unwrap_or(usize::MAX);
     match id {
         SWITCH => ask(if s.is_on() { "off" } else { "on" }, "", ""),
+        OFF if key == Key::Ok => ask("off", "", ""),
         POWER_ON => ask("power_on", if s.power_on == Some(true) { "0" } else { "1" }, ""),
-        ROW.. => s.rows.get(nth(ROW)).filter(|_| key == Key::Ok).map_or(vec![], |r| ask("press", &r.id, "")),
+        ROW.. => match s.rows.get(nth(ROW)).filter(|_| key == Key::Ok) {
+            Some(r) if lets_in(s, r) && !r.value.is_empty() => vec![Wish::Uncover(r.id.clone())],
+            Some(r) => ask("press", &r.id, ""),
+            None => vec![],
+        },
         FIELD.. => match s.fields.get(nth(FIELD)).map(|f| (f, f.next(key != Key::Left))) {
             Some((f, Some(v))) if v != f.value => ask("set", &f.key, &v),
             Some((f, None)) if key == Key::Ok => vec![typing(f, Typed::Service)],
@@ -49,6 +96,17 @@ pub fn press(s: Option<&Service>, id: i32, key: Key) -> Vec<Wish> {
         },
         _ => vec![],
     }
+}
+
+/// The row of this setting
+pub(crate) fn row_of(s: &Service, key: &str) -> Option<i32> {
+    (FIELD..).zip(&s.fields).find(|(_, f)| f.key == key).map(|(id, _)| id)
+}
+
+/// The setting behind this row
+pub(crate) fn field_at(s: &Service, row: i32) -> Option<&crate::field::Field> {
+    let at = usize::try_from(row - FIELD).ok()?;
+    s.fields.get(at).filter(|_| row < ROW)
 }
 
 /// These have a value, and a press does something
@@ -96,10 +154,14 @@ mod tests {
     use super::*;
     use crate::field::{Field, Kind};
     use crate::kit::{BAD, WARN};
-    use crate::services::{ServiceRow, Tone};
+    use crate::services::Tone;
 
     fn text(key: &str, value: &str) -> Field {
         Field { kind: Kind::Text, key: key.into(), label: key.into(), value: value.into(), ..Field::default() }
+    }
+
+    fn text_of(key: &str) -> Field {
+        text(key, "")
     }
 
     #[test]
@@ -135,11 +197,42 @@ mod tests {
         }
     }
 
+    /// It comes back at the next start as long as the user has it on: a press tries it again, and this ends that
+    #[test]
+    fn one_that_does_not_run_can_be_switched_off() {
+        let of = |phase, text: &str| Service { phase, text: text.into(), power_on: Some(true), fields: vec![text_of("a")], ..Service::default() };
+        let last = |s: &Service| page(Some(s)).rows.last().map(|r| (r.id, r.label.as_ref().map(|l| l.to_string()))).unwrap();
+        for s in [of(Phase::Failed, ""), of(Phase::Off, "Wi-Fi off")] {
+            assert_eq!(last(&s), (OFF, Some("Switch off".into())));
+            assert_eq!(press(Some(&s), OFF, Key::Ok), ask("off", "", ""));
+            assert_eq!(press(Some(&s), SWITCH, Key::Ok), ask("on", "", ""));
+        }
+        for s in [of(Phase::Off, ""), of(Phase::On, ""), of(Phase::Waiting, "Queued"), Service { follows: true, ..of(Phase::Failed, "") }] {
+            assert_ne!(last(&s).0, OFF);
+        }
+    }
+
     #[test]
     fn what_follows_others_has_no_switch() {
         let s = Service { follows: true, fields: vec![text("view", "Open")], ..Service::default() };
         let ids: Vec<_> = page(Some(&s)).rows.iter().map(|r| r.id).collect();
         assert_eq!(ids, [FIELD]);
+    }
+
+    #[test]
+    fn a_password_and_a_link_are_stars_until_their_row_is_pressed() {
+        let row = |id: &str, value: &str| ServiceRow { id: id.into(), label: id.into(), value: value.into(), ..ServiceRow::default() };
+        let of = |id: &str, rows| Service { id: id.into(), rows, ..Service::default() };
+        let values =
+            |s: &Service, uncovered: &str| covered(Some(s), uncovered).rows.iter().filter(|r| r.id >= ROW).map(|r| r.value.to_string()).collect::<Vec<_>>();
+        let share = of(SHARE, vec![row("link", "one"), row("new", ""), row("link-feed", "two"), row("address", "three")]);
+        assert_eq!(values(&share, ""), [STARS, "", STARS, "three"]);
+        assert_eq!(values(&share, "link-feed"), [STARS, "", "two", "three"]);
+        assert_eq!(press(Some(&share), ROW, Key::Ok), [Wish::Uncover("link".into())]);
+        assert_eq!(press(Some(&share), ROW, Key::Right), []);
+        assert_eq!(press(Some(&share), ROW + 1, Key::Ok), ask("press", "new", ""));
+        assert_eq!(values(&of(NETWORK, vec![row("password", "own"), row("signal", "-50 dBm")]), ""), [STARS, "-50 dBm"]);
+        assert_eq!(values(&of(NETWORK, vec![row("password", NOT_ITS_OWN)]), ""), [NOT_ITS_OWN]);
     }
 
     #[test]

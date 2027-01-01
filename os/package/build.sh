@@ -3,9 +3,11 @@
 # node bin/tg.js dev pack. The id is "screencast" because the PC programs ask for the app with that name.
 # AIRPLAY=1: with the AirPlay plugin. AIRPLAYTV=1: with AirPlay to a TV. FIREWALL=1: with the network filter.
 # BACKPACK=1: with ELRS Backpack.
-# BETAFLIGHT=1: with Betaflight setup.
+# BETAFLIGHT=1: with Betaflight setup, which is left out for now (only_with in parts.json).
 # SMBSHARE=1: with Recordings share.
 # PCDISPLAY=1: with PC display; it needs tinkerglass' PC Display from forks/tinkerglass, whose program asks us (owner.h).
+# The Mac app for the web page comes along when mac-app/build.sh has made it: about 0.7 MB in the module, none in a program. MACAPP=<file>: that
+# one, and it has to be there. MACAPP=0: without it.
 # OUT=<folder>: there instead of package/out; tg dev pack-all uses its own, so two builds do not meet.
 # SMALL=1: Rust's standard library is built along, without the part that decodes backtraces: ours have no symbols to decode.
 # A crash still says its message, file and line, and is still caught. It takes the library's source, once:
@@ -36,4 +38,10 @@ rm -rf "$out"
 mkdir "$out"
 cp target/device/aarch64-linux-android/release/tinkerglass_core target/device/aarch64-linux-android/release/tinkerglass_plugins "$out/"
 for id in airdrop ${AIRPLAY:+airplay} ${AIRPLAYTV:+airplaytv} ${BACKPACK:+backpack} ${BETAFLIGHT:+betaflight} ${FIREWALL:+firewall} network ${PCDISPLAY:+pcdisplay} screencast share ${SMBSHARE:+smbshare}; do target/release/tinkerglass_plugins "$id" --info > "$out/$id.json"; done
+case "${MACAPP:-}" in
+    0) app= ;;
+    "") app=$here/../../mac-app/out/Murmuration-Screen-Mirroring.zip; [ -f "$app" ] || { echo "without the Mac app: mac-app/build.sh makes it, on a Mac" >&2; app=; } ;;
+    *) app=$MACAPP ;;
+esac
+[ -z "$app" ] || cp "$app" "$out/Murmuration-Screen-Mirroring.zip"
 ls -l "$out"

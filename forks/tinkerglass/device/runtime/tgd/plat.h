@@ -45,6 +45,8 @@ long long plat_free_bytes(const char *mountpoint);
 
 /* 1 if the key is held or used (pressed, released) during the next window_ms. */
 int plat_key_bypass(int code, long window_ms, long still_ms);
+/* Reports of Back's line since the kernel started: two for a press and its release, more with bounces. -1: not known (pressed.h) */
+long plat_back_count(void);
 /* The key from now on, beside other work: 0 if no device opens. used: 1 if it was used since the last look or is down (a key
  * that is only held: needs permissive), -1 if a device has ended */
 int plat_key_watch(int code);

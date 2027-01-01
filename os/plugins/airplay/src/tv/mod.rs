@@ -4,6 +4,7 @@
 mod cast;
 mod client;
 mod clock;
+mod even;
 mod find;
 mod near;
 mod own;
@@ -26,7 +27,7 @@ use std::time::Duration;
 
 use plugin_share::client::Share;
 use plugin_share::rules::{Picture, Who};
-use plugin_share::HAS_FEED;
+use plugin_share::{has_camera, HAS_FEED};
 use tg_plugin::{name, Core, Info, Need, Page, Plugin, Result, Row, Setting, Tone};
 use tg_sys::mdc::Media;
 
@@ -52,7 +53,8 @@ pub mod sender {
 const KEPT: &str = "/data/tinkerglass/data/airplaytv";
 const CODE: &str = "code";
 const FORGET: &str = "forget";
-/// Which one the TV gets. Only where there is a feed to choose.
+/// Which one the TV gets. Only where there is a feed to choose. The goggles have these words stored, so they stay; Home says them in
+/// another way (`rust/home/src/field.rs`).
 const PICTURE: &str = "picture";
 const PICTURES: [&str; 2] = ["Whole goggles view", "Video feed"];
 const STOP: &str = "stop";
@@ -154,9 +156,7 @@ impl Display for Fail {
             }
             Fail::NoCode => "Code entry timed out",
             Fail::NoTime => "No time sync with device",
-            Fail::NoPicture => {
-                "No video. Not available while the front camera is on"
-            }
+            Fail::NoPicture => "No video",
             Fail::Dji(why) => return f.write_str(why),
         };
         f.write_str(text)
@@ -209,6 +209,8 @@ pub struct ToTv<P = Goggles> {
     own: Own,
     ring: Arc<Keyring>,
     media: [Arc<dyn Media>; 2],
+    /// What the user reads when none comes.
+    no_video: &'static str,
     cast: Option<Cast>,
     events: Receiver<Event>,
     tell: Sender<Event>,
@@ -216,6 +218,15 @@ pub struct ToTv<P = Goggles> {
     /// What the user sees already.
     said: Option<(Said, Page)>,
     place: PhantomData<P>,
+}
+
+/// `has_camera`: the view goes on while the front cameras are open.
+fn no_video(has_camera: bool) -> &'static str {
+    if has_camera {
+        "No video"
+    } else {
+        "No video. Not available while the front camera is on"
+    }
 }
 
 /// Tone, text, detail.
@@ -260,6 +271,7 @@ impl<P: Place> Plugin for ToTv<P> {
             own: place.own,
             ring: Arc::new(ring),
             media: place.media,
+            no_video: no_video(HAS_FEED && has_camera(Path::new("/"))),
             cast: None,
             events,
             tell,
@@ -279,7 +291,10 @@ impl<P: Place> Plugin for ToTv<P> {
                 Event::Code(waits) => self.now.code = waits,
                 Event::Showing(size) => self.now.size = Some(size),
                 Event::Over(why) => {
-                    let why = why.map(|why| why.to_string());
+                    let why = why.map(|why| match why {
+                        Fail::NoPicture => self.no_video.into(),
+                        why => why.to_string(),
+                    });
                     // there may be more than one in the list
                     let name = self.cast.as_ref().map(|c| c.tv.name.clone());
                     let why = why.map(|why| match &name {
@@ -289,7 +304,7 @@ impl<P: Place> Plugin for ToTv<P> {
                     if let Some(why) = &why {
                         core.log(why);
                     }
-                    self.end_cast();
+                    self.end_cast(core);
                     self.now.why = why;
                 }
             }
@@ -301,7 +316,7 @@ impl<P: Place> Plugin for ToTv<P> {
         if key == PICTURE {
             // the same TV goes on with the other one
             if let Some(id) = self.cast.as_ref().map(|c| c.tv.id.clone()) {
-                self.end_cast();
+                self.end_cast(core);
                 self.choose(core, &id);
             }
             return self.show(core);
@@ -320,7 +335,7 @@ impl<P: Place> Plugin for ToTv<P> {
     fn network(&mut self, core: &mut Core) {
         let ours = self.address.to_string();
         if core.network().is_some_and(|n| n.address != ours) {
-            self.end_cast();
+            self.end_cast(core);
             match Self::start(core) {
                 Ok(new) => *self = new,
                 Err(e) => core.fail(&e.to_string()),
@@ -330,9 +345,9 @@ impl<P: Place> Plugin for ToTv<P> {
 
     fn pressed(&mut self, core: &mut Core, row: &str) {
         if row == STOP {
-            self.end_cast();
+            self.end_cast(core);
         } else if row == FORGET {
-            self.end_cast();
+            self.end_cast(core);
             if let Err(e) = self.ring.forget_all() {
                 core.log(&format!("not forgotten: {e}"));
             }
@@ -343,15 +358,25 @@ impl<P: Place> Plugin for ToTv<P> {
     }
 
     fn stop(mut self) {
-        self.end_cast();
+        // the core does not listen any more
+        self.let_go();
     }
+}
+
+/// All that is left there for the log. The rest is about nothing now.
+fn last_words(events: &Receiver<Event>) -> Vec<String> {
+    let texts = events.try_iter().filter_map(|event| match event {
+        Event::Log(text) => Some(text),
+        _ => None,
+    });
+    texts.collect()
 }
 
 impl<P: Place> ToTv<P> {
     /// The one that shows it already: that ends. Another one takes over.
     fn choose(&mut self, core: &mut Core, id: &str) {
         let had = self.cast.as_ref().is_some_and(|c| c.tv.id == id);
-        self.end_cast();
+        self.end_cast(core);
         let tvs = self.finder.tvs();
         let Some(tv) = tvs.into_iter().find(|tv| tv.id == id && !had && fits(tv)) else {
             return;
@@ -383,12 +408,19 @@ impl<P: Place> ToTv<P> {
         }
     }
 
+    /// What it said last is still for the log.
+    fn end_cast(&mut self, core: &mut Core) {
+        for text in self.let_go() {
+            core.log(&text);
+        }
+    }
+
     /// Not named `end`: in `stop` that would be the plugin's own, which calls `stop` again.
-    fn end_cast(&mut self) {
+    fn let_go(&mut self) -> Vec<String> {
+        // it has ended when this is back: nothing more comes
         self.cast = None;
         self.now = Now::default();
-        // what it said is about nothing now
-        while self.events.try_recv().is_ok() {}
+        last_words(&self.events)
     }
 
     fn show(&mut self, core: &mut Core) {

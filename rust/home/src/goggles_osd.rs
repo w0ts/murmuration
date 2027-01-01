@@ -14,8 +14,9 @@ use home_ui::{Canvas, Edge as Line, Font, HEIGHT, WIDTH};
 
 use crate::kit::{self, area, Area, BAD, BUSY, GOOD, TEXT, WARN};
 use crate::osd_set::{Edge, Set, Side, Sign, Size, When, SIGNS};
-use crate::osd_signs::Space;
+use crate::osd_signs::{Space, HOT};
 use crate::panel::clock;
+use crate::theme::{over, NIGHT};
 
 /// From the edge of the screen. The strip lies in the first row of a 53x20 OSD (54 high)
 const MARGIN: i32 = 6;
@@ -36,7 +37,7 @@ const HOURS: i32 = 36;
 /// A bar that is not lit, seen on a dark ground and on a bright sky
 const UNLIT: u32 = 0x70ff_ffff;
 /// Darker than a panel's: small letters, and nobody reads them long
-const STRIP: u32 = 0xd010_111a;
+const STRIP: u32 = over(0xd0, NIGHT);
 const INK: u32 = 0xff10_1010;
 const UNUSED: u32 = 0xa0ff_ffff;
 pub const LOW_BATTERY: i32 = 15;
@@ -47,7 +48,7 @@ const SHORT_S: i64 = 600;
 const ROW: [(Sign, i32); SIGNS] = [
     (Sign::Aircraft, 122),
     (Sign::Loss, 118),
-    (Sign::Heat, 92),
+    (Sign::Heat, 150),
     (Sign::Latency, 100),
     (Sign::BitRate, 124),
     (Sign::Antennas, 284),
@@ -86,6 +87,8 @@ pub struct Osd {
     pub card: Option<Space>,
     pub picture: Option<String>,
     pub heat: Option<i32>,
+    /// It is so hot that it is shown also with its sign off
+    pub warm: bool,
     /// Of a thousand
     pub loss: Option<i32>,
     /// Percent of its battery
@@ -296,7 +299,8 @@ impl<C: Canvas> Pen<'_, C> {
             Sign::Latency => o.latency.map(|ms| format!("{ms}ms")),
             Sign::Clock => o.clock.clone(),
             Sign::Picture => o.picture.clone(),
-            Sign::Heat => o.heat.map(|c| format!("{c}°C")),
+            // the goggles have a temperature, too
+            Sign::Heat => o.heat.map(|c| format!("VTX {c}°C")),
             Sign::Loss => o.loss.map(|n| format!("{}.{}%", n / 10, n % 10)),
             Sign::Aircraft => o.aircraft.map(|n| format!("{n}%")),
         };
@@ -305,7 +309,7 @@ impl<C: Canvas> Pen<'_, C> {
                 Sign::Loss => self.loss(b, &text),
                 Sign::Aircraft => self.aircraft(b, &text),
                 // up to the next one, that begins with a margin of its own
-                _ => self.left(area(b.x, b.y, b.w + self.one(PAD), b.h), &text, TEXT),
+                _ => self.left(area(b.x, b.y, b.w + self.one(PAD), b.h), &text, if sign == Sign::Heat && !old { o.heat_color() } else { TEXT }),
             }
         }
     }
@@ -329,7 +333,7 @@ impl<C: Canvas> Pen<'_, C> {
         let mut x = x0 + (middle - whole / 2).clamp(0, (width - whole).max(0));
         for (w, wide) in all.iter().zip(widths) {
             let b = area(x, y, wide, self.one(WARN_TALL));
-            let (ground, ink) = if w.red { (0xf0d8_1e1e, 0xffff_ffff) } else { (0xf0ff_b020, INK) };
+            let (ground, ink) = if w.red { (0xf0d8_1e1e, 0xffff_ffff) } else { (over(0xf0, WARN), INK) };
             self.c.rect(b.x, b.y, b.w, b.h, 14, ground);
             kit::center(self.c, Font::Strong, b, &w.text, ink);
             x += wide + GAP;
@@ -338,7 +342,7 @@ impl<C: Canvas> Pen<'_, C> {
 }
 
 /// As narrow as can be: "2h18m", "12h", "45min"
-fn time_left(seconds: i64) -> String {
+pub fn time_left(seconds: i64) -> String {
     match (seconds / 3600, seconds / 60 % 60) {
         (0, min) => format!("{min}min"),
         (h @ 1..10, min) => format!("{h}h{min:02}m"),
@@ -370,6 +374,23 @@ impl Osd {
             Sign::Loss => self.loss.is_some(),
             Sign::Aircraft => self.aircraft.is_some(),
         }
+    }
+
+    fn heat_color(&self) -> u32 {
+        match self.heat {
+            Some(HOT..) => BAD,
+            _ if self.warm => WARN,
+            _ => TEXT,
+        }
+    }
+
+    /// The settings with a place for what is shown whatever they say. It is left of the antennas: the others stay where they are
+    pub fn seen(&self, set: &Set) -> Set {
+        let mut set = *set;
+        if self.warm && !has(&set, Sign::Heat) {
+            set.when[Sign::Heat as usize] = When::Always;
+        }
+        set
     }
 
     pub fn is_empty(&self) -> bool {
@@ -404,6 +425,15 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_hot_vtx_moves_no_other_sign() {
+        for (side, size) in [(Side::Middle, Size::Normal), (Side::Middle, Size::Large), (Side::Right, Size::Normal)] {
+            let set = Set { side, size, ..Set::default() };
+            let (cool, hot) = (Layout::of(&set), Layout::of(&Osd { warm: true, ..Osd::default() }.seen(&set)));
+            assert_eq!((cool.frame.x + cool.x, cool.frame.x + cool.middle, cool.large), (hot.frame.x + hot.x, hot.frame.x + hot.middle, hot.large), "{side:?}");
         }
     }
 

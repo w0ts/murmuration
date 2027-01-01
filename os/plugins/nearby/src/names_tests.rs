@@ -26,7 +26,6 @@ fn claims(dotted: &str, address: Ipv4Addr) -> Vec<u8> {
 /// Each has its own mark, from its address here.
 fn device(address: Ipv4Addr, own: &str, now: Instant) -> Names {
     let wanted = Held {
-        shared: "goggles".into(),
         own: own.into(),
         device: format!("goggles-0{}", address.octets()[3]),
     };
@@ -69,14 +68,15 @@ impl Net {
         said
     }
 
+    /// Their own, and the device's.
     fn held(&self, at: usize) -> (String, String) {
         let held = self.all[at].held();
-        (held.shared, held.own)
+        (held.own, held.device)
     }
 }
 
-fn names(shared: &str, own: &str) -> (String, String) {
-    (shared.into(), own.into())
+fn names(own: &str, device: &str) -> (String, String) {
+    (own.into(), device.into())
 }
 
 fn records(message: &[u8]) -> Vec<(String, u16, u32, Vec<u8>)> {
@@ -109,20 +109,16 @@ fn is(name: &str, seconds: u32) -> (String, u32) {
 fn both_names_after_nobody_said_no() {
     let mut net = Net::new(&[(HOME, "mia")]);
     assert!(net.all[0]
-        .hear(&ask("goggles.local", A, 1), false, net.now)
+        .hear(&ask("mia.local", A, 1), false, net.now)
         .is_none());
     let said = net.runs(3);
-    assert_eq!(net.held(0), names("goggles", "mia"));
-    // 3 questions, each for all names, then twice what is so
+    assert_eq!(net.held(0), names("mia", "goggles-07"));
+    // 3 questions, each for both names, then twice what is so
     assert_eq!(said.len(), 5);
     let last = said.last().unwrap();
     assert_eq!(
         addresses(last),
-        [
-            is("goggles.local", 120),
-            is("mia.local", 120),
-            is("goggles-07.local", 120)
-        ]
+        [is("mia.local", 120), is("goggles-07.local", 120)]
     );
     // others forget it after two minutes, and it is said each minute
     let later = net.runs(121);
@@ -133,7 +129,7 @@ fn both_names_after_nobody_said_no() {
 fn each_name_is_answered_with_its_address() {
     let mut net = ready("mia");
     let now = net.now;
-    for asked in ["goggles.local", "GOGGLES.local", "mia.local"] {
+    for asked in ["mia.local", "MIA.local", "goggles-07.local"] {
         let reply = net.all[0].hear(&ask(asked, A, 1), false, now).unwrap();
         assert!(!reply.alone);
         let [address, none] = &records(&reply.message)[..] else {
@@ -146,9 +142,11 @@ fn each_name_is_answered_with_its_address() {
     assert!(alone.unwrap().alone);
     for other in [
         "printer.local",
-        "goggles-2.local",
-        "goggles.local.evil",
-        "goggles",
+        // over USB only
+        "goggles.local",
+        "mia-2.local",
+        "mia.local.evil",
+        "mia",
     ] {
         assert!(
             net.all[0].hear(&ask(other, A, 1), false, now).is_none(),
@@ -206,19 +204,19 @@ fn who_knows_it_gets_no_answer() {
 }
 
 #[test]
-fn the_second_goggles_step_aside_with_the_shared_name_only() {
+fn the_second_goggles_with_a_name_step_aside_with_it_only() {
     let mut net = Net::new(&[(HOME, "mia")]);
     net.runs(3);
     let now = net.now;
-    net.all.push(device(OTHER, "attic", now));
+    net.all.push(device(OTHER, "mia", now));
     net.runs(5);
-    assert_eq!(net.held(0), names("goggles", "mia"));
-    assert_eq!(net.held(1), names("goggles-2", "attic"));
+    assert_eq!(net.held(0), names("mia", "goggles-07"));
+    assert_eq!(net.held(1), names("mia-2", "goggles-09"));
     net.all
         .push(device(Ipv4Addr::new(192, 168, 1, 3), "mia", net.now));
     net.runs(5);
-    assert_eq!(net.held(2), names("goggles-3", "mia-2"));
-    assert_eq!(net.held(0), names("goggles", "mia"));
+    assert_eq!(net.held(2), names("mia-3", "goggles-03"));
+    assert_eq!(net.held(0), names("mia", "goggles-07"));
 }
 
 #[test]
@@ -226,56 +224,55 @@ fn switched_on_together_each_gets_its_own() {
     // also with the very same start, and the higher one first or last
     for (one, two) in [(7, 9), (9, 7), (1, 251)] {
         let at = |last| Ipv4Addr::new(192, 168, 1, last);
-        let mut net = Net::new(&[(at(one), "mia"), (at(two), "attic")]);
+        let mut net = Net::new(&[(at(one), "mia"), (at(two), "mia")]);
         net.runs(8);
         let mut both = [net.held(0).0, net.held(1).0];
         both.sort();
-        assert_eq!(both, ["goggles", "goggles-2"], "{one} {two}");
-        assert_eq!(
-            (net.held(0).1, net.held(1).1),
-            ("mia".into(), "attic".into())
-        );
+        assert_eq!(both, ["mia", "mia-2"], "{one} {two}");
+        let device = |last| format!("goggles-0{last}");
+        assert_eq!((net.held(0).1, net.held(1).1), (device(one), device(two)));
     }
 }
 
 /// Two networks became one.
 #[test]
 fn two_that_have_it_already_settle_it() {
-    let (mut a, mut b) = (Net::new(&[(HOME, "mia")]), Net::new(&[(OTHER, "attic")]));
+    let (mut a, mut b) = (Net::new(&[(HOME, "mia")]), Net::new(&[(OTHER, "mia")]));
     a.runs(3);
     b.runs(3);
     a.all.extend(b.all);
     a.runs(70);
     let mut both = [a.held(0).0, a.held(1).0];
     both.sort();
-    assert_eq!(both, ["goggles", "goggles-2"]);
+    assert_eq!(both, ["mia", "mia-2"]);
 }
 
 #[test]
-fn goggles_as_their_own_name() {
-    // without a mark there is only one name
-    let mut net = ready("goggles");
-    assert_eq!(net.held(0), names("goggles", "goggles"));
-    let reply = net.all[0].hear(&ask("goggles.local", A, 1), false, net.now);
+fn without_a_name_of_their_own() {
+    // both are the device's then
+    let mut net = ready("goggles-07");
+    assert_eq!(net.held(0), names("goggles-07", "goggles-07"));
+    let reply = net.all[0].hear(&ask("goggles-07.local", A, 1), false, net.now);
     assert_eq!(addresses(&reply.unwrap().message).len(), 1);
     let now = net.now;
-    net.all[0].hear(&claims("goggles.local", OTHER), false, now);
+    net.all[0].hear(&claims("goggles-07.local", OTHER), false, now);
     net.all[0].act(now);
-    net.all[0].hear(&claims("goggles.local", OTHER), false, now);
+    net.all[0].hear(&claims("goggles-07.local", OTHER), false, now);
     net.runs(3);
-    assert_eq!(net.held(0), names("goggles-2", "goggles-2"));
+    assert_eq!(net.held(0), names("goggles-07-2", "goggles-07-2"));
 }
 
 #[test]
 fn a_number_is_not_the_other_name() {
-    let mut net = ready("goggles-2");
-    let now = net.now;
-    net.all.push(device(OTHER, "goggles-2", now));
+    let mut net = ready("mia");
+    let wanted = Held {
+        own: "mia".into(),
+        device: "mia-2".into(),
+    };
+    net.all.push(Names::new(OTHER, wanted, net.now));
     net.runs(8);
-    assert_eq!(net.held(0), names("goggles", "goggles-2"));
-    let (shared, own) = net.held(1);
-    assert!(shared.starts_with("goggles-") && own.starts_with("goggles-2-"));
-    assert!(shared != "goggles-2" && shared != own);
+    assert_eq!(net.held(0), names("mia", "goggles-07"));
+    assert_eq!(net.held(1), names("mia-3", "mia-2"));
 }
 
 #[test]
@@ -288,18 +285,18 @@ fn a_new_name_counts_at_once_and_the_old_one_goes() {
         .hear(&ask("mia.local", A, 1), false, now)
         .is_none());
     assert!(net.all[0]
-        .hear(&ask("goggles.local", A, 1), false, now)
+        .hear(&ask("goggles-07.local", A, 1), false, now)
         .is_some());
-    assert_eq!(net.held(0), names("goggles", ""));
+    assert_eq!(net.held(0), names("", "goggles-07"));
     net.runs(1);
-    assert_eq!(net.held(0), names("goggles", "attic"));
+    assert_eq!(net.held(0), names("attic", "goggles-07"));
     assert!(net.all[0].rename("attic", now).is_none(), "the same");
-    // and to the one that all have
-    net.all[0].rename("goggles", net.now).unwrap();
-    assert_eq!(net.held(0), names("goggles", "goggles"));
+    // and to none of their own
+    let gone = net.all[0].rename("goggles-07", net.now).unwrap();
+    assert_eq!(addresses(&gone), [is("attic.local", 0)]);
+    assert_eq!(net.held(0), names("goggles-07", "goggles-07"));
     let bye = net.all[0].goodbye().unwrap();
-    let both = [is("goggles.local", 0), is("goggles-07.local", 0)];
-    assert_eq!(addresses(&bye), both);
+    assert_eq!(addresses(&bye), [is("goggles-07.local", 0)]);
 }
 
 #[test]
@@ -308,20 +305,20 @@ fn a_liar_is_not_followed_for_ever() {
     // somebody who has every name
     for _ in 0..40 {
         for number in 1..=NUMBERS_MAX {
-            let taken = format!("{}.local", numbered("goggles", number));
+            let taken = format!("{}.local", numbered("mia", number));
             net.all[0].hear(&claims(&taken, OTHER), false, net.now);
         }
         net.runs(1);
     }
-    assert_eq!(net.held(0), names("", "mia"));
+    assert_eq!(net.held(0), names("", "goggles-07"));
     let before = net.now;
     net.runs(70);
     assert!(net.now > before);
-    assert_eq!(net.held(0), names("goggles", "mia"), "tried again");
+    assert_eq!(net.held(0), names("mia", "goggles-07"), "tried again");
     // a message from another port than the shared one says nothing
-    net.all[0].hear(&claims("goggles.local", OTHER), true, net.now);
+    net.all[0].hear(&claims("mia.local", OTHER), true, net.now);
     assert!(net.all[0]
-        .hear(&ask("goggles.local", A, 1), false, net.now)
+        .hear(&ask("mia.local", A, 1), false, net.now)
         .is_some());
 }
 
@@ -331,7 +328,7 @@ fn broken_messages_never_crash() {
     let now = net.now;
     let good = [
         ask("mia.local", A, 1),
-        claims("goggles.local", OTHER),
+        claims("goggles-07.local", OTHER),
         question(&[&Claim::new("mia", now)], OTHER),
     ];
     for message in &good {
@@ -348,8 +345,7 @@ fn broken_messages_never_crash() {
 fn a_name_in_doubt_does_not_count_for_long() {
     // each so many steps, the first one at this step. The last pair: always just before it would be ours
     let times = [(10, 0), (10, 9), (14, 13), (33, 14)];
-    let all =
-        ["goggles", "mia", "goggles-07"].map(|n| times.map(|(every, first)| (n, every, first)));
+    let all = ["mia", "goggles-07"].map(|n| times.map(|(every, first)| (n, every, first)));
     for (wanted, every, first) in all.into_iter().flatten() {
         let mut net = ready("mia");
         let dotted = format!("{wanted}.local");
@@ -366,7 +362,7 @@ fn a_name_in_doubt_does_not_count_for_long() {
             }
             net.all[0].act(net.now);
             let held = net.all[0].held();
-            let shown = [&held.shared, &held.own, &held.device].map(|h| h == wanted);
+            let shown = [&held.own, &held.device].map(|h| h == wanted);
             let answers = net.all[0].hear(&ask(&dotted, A, 1), false, net.now);
             if shown.contains(&true) && answers.is_none() {
                 wrong += Duration::from_millis(50);
@@ -379,9 +375,7 @@ fn a_name_in_doubt_does_not_count_for_long() {
             "{wanted} {every} {first}: {wrong:?}"
         );
         assert!(changes <= 4, "{wanted}: {changes}");
-        assert!([before.shared, before.own, before.device]
-            .iter()
-            .all(|h| !h.is_empty()));
+        assert!(!before.own.is_empty() && !before.device.is_empty());
     }
 }
 
@@ -405,7 +399,7 @@ fn it_moves_on_less_and_less_often() {
     }
     assert!(changes[1] < changes[0] && changes[1] <= 24, "{changes:?}");
     assert!(said < 400, "{said} in ten minutes");
-    assert_eq!(net.held(0).1, "mia", "the others stay");
+    assert_eq!(net.held(0).1, "goggles-07", "the other one stays");
 }
 
 /// Also when one name is asked for by many.

@@ -1,0 +1,38 @@
+Update Blocker 0.2.1 by tfourj: https://github.com/tfourj/tinkerglass-mod-update-blocker, commit e870876
+
+Changed by w0ts on 2026-12-31: blocking is on by default, also when the settings cannot be read (mod.json, src/policy.h,
+src/update_block.c); the updater is stopped after 15 s of idle instead of 5, and not while it checks or updates a chip
+(src/chips.h, src/policy.h); settings are read once a second and when changed, not for each message (src/spoof.c); the
+reported version is the installed one by default, and "Older" is no choice (mod.json, src/spoof.c); shorter texts; DJI's
+files (assets/), the script that takes them out of an update, the pictures and the CI are not here; README.md says what
+is true here; test/default_test.*, test/chips_test.c, test/settings_test.c and test/run.sh are new. Changes: Copyright
+(c) 2026 w0ts, same licence.
+
+-------------------------------------------------------------------------------
+tinkerglass — mod platform for DJI Goggles 3
+Copyright (c) 2026 Zuim
+
+tinkerglass is based on two AGPL-3.0 projects by grom-labs and keeps their notices:
+
+-------------------------------------------------------------------------------
+toolya — https://toolya.dev
+Copyright (c) 2026 grom-labs
+
+Additional terms under section 7(b) of the GNU Affero General Public License v3
+(they apply to toolya and to every work based on it):
+
+  You must preserve the attribution "toolya — https://toolya.dev" and this NOTICE file
+  in all copies and modified versions you distribute or make available over a network,
+  and in the Appropriate Legal Notices of the program (the `--version` output of the CLI
+  and the "about"/footer area of the web interface), if it displays them.
+-------------------------------------------------------------------------------
+natartos
+Copyright (c) 2026 grom-labs
+
+Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
+-------------------------------------------------------------------------------
+
+Licensed under the GNU Affero General Public License v3.0 or later. See LICENSE.
+
+Not affiliated with, authorized, or endorsed by DJI. DJI, Goggles 3, and related
+product names are trademarks of SZ DJI Technology Co., Ltd.

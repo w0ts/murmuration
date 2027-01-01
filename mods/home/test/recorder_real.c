@@ -1,5 +1,5 @@
 /* The other receivers' real record.c as parts for recorder_order_test.c and recorder_mix_test.c: a worker that does what theirs
- * (entry.c) does with the recorder, and a picture that is a switch. Built once each: -DPART_ANALOG, -DPART_RAVEN, -DPART_HDZERO.
+ * (entry.c) does with the recorder, and a picture that is a switch. Built once each: -DPART_ANALOG, -DPART_HDZERO.
  * Linux only, as they are. SPDX-License-Identifier: AGPL-3.0-or-later */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -43,7 +43,6 @@ static void press(int runs) { (void)runs; (void)ofdm_record_press(OFDM_RECORD_BY
 #define START record_start
 #define RUNS record_runs
 int stock_ui_analog(void) { return shown(); }
-#ifdef PART_ANALOG
 #define ME "analog"
 int stock_ui_post(void (*fn)(void *), void *arg) { fn(arg); return 0; }     /* DJI's UI thread is this one here */
 #define STATUS "state=viewing\nstandard=NTSC\nvideo=1\n"
@@ -53,18 +52,6 @@ static void home(int on) { (void)on;
 #endif
 }
 static void step(int on) { if (!on) home(0); record_step(on, on ? STATUS : NULL); }
-#else
-#define ME "raven"
-#include <sys/system_properties.h>
-int __system_property_get(const char *name, char *value) { (void)name; strcpy(value, "38460"); return 5; }
-#define STATUS "state=viewing\nstandard=NTSC\nvideo=1\n"
-static void home(int on) { (void)on;
-#if MOVES
-    (void)record_home(on, on ? STATUS : NULL, on);
-#endif
-}
-static void step(int on) { if (!on) home(0); record_panel_locked(on); record_step(on, on ? STATUS : ""); }
-#endif
 static void before(int on) { if (on) home(1); }
 #if MOVES
 static int homes(void) { return record_is_homes(); }

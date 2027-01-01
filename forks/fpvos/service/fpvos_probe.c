@@ -51,10 +51,10 @@ static int64_t mono_ms(void) {
 }
 
 /* The address the air unit knows: from the pairing, else the one of these goggles (as join). 0, or -1 */
-static int ground_load(const char *assets, uint8_t ground[4]) {
+static int ground_load(const char *data, uint8_t ground[4]) {
     char path[400], line[4096];
     unsigned v[4];
-    snprintf(path, sizeof path, "%s/pair", assets);
+    snprintf(path, sizeof path, "%s/pair", data);
     FILE *f = fopen(path, "re");
     int have = 0;
     while (f && fgets(line, sizeof line, f)) {
@@ -166,20 +166,20 @@ static int radio_load(int *tried) {
 
 int cmd_probe(int argc, char **argv) {
     static probe p = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER, .ear_mu = PTHREAD_MUTEX_INITIALIZER };
-    const char *assets = NULL;
+    const char *data = NULL;
     int channel = -1;
     unsigned seq = 0;
     p.until = mono_ms() + FPVOS_PROBE_SPAN_MS;
     for (int i = 3; i < argc; i++) {
-        if (!strncmp(argv[i], "--assets=", 9)) assets = argv[i] + 9;
+        if (!strncmp(argv[i], "--data=", 7)) data = argv[i] + 7;
         else if (!strncmp(argv[i], "--channel=", 10)) channel = atoi(argv[i] + 10);
         else if (!strncmp(argv[i], "--seq=", 6)) seq = (unsigned)strtoul(argv[i] + 6, NULL, 10);
     }
     const int row = fpvos_ch_row(channel);
-    if (!assets || row < 0) { fprintf(stderr, "usage: fpvos_view probe --session --assets=DIR --channel=N --seq=N\n"); return 2; }
+    if (!data || row < 0) { fprintf(stderr, "usage: fpvos_view probe --session --data=DIR --channel=N --seq=N\n"); return 2; }
     const int mhz = FPVOS_CH[row].mhz;
     alarm(ALARM_S);
-    if (ground_load(assets, p.ear.ground) != 0) { printf("probe: no address\n"); return 1; }
+    if (ground_load(data, p.ear.ground) != 0) { printf("probe: no address\n"); return 1; }
 
     int tried = 0;
     const int loaded = radio_load(&tried) == 0, ms = loaded ? listen_in(&p, mhz) : -1;
@@ -187,9 +187,9 @@ int cmd_probe(int argc, char **argv) {
     const fpvos_probe_ear ear = p.ear;
     pthread_mutex_unlock(&p.ear_mu);
     const int end = verdict(&ear, ms);
-    /* Said before the radio is given back; the home screen reads it once the lock is free. No address of ours in the log */
+    /* Said before the radio is given back. No address of ours in the log */
     if (fpvos_look_answer(seq, end, &ear, channel, mhz, mono_ms(), ms > 0 ? ms : 0) != 0) printf("probe: the answer cannot be written\n");
     printf("probe: CH %d, %d ms, %d packets of ours, %d of others, %u slots dropped\n", channel, ms, ear.packets, ear.foreign, p.dropped);
-    const int back = !tried || !fpvos_radio_taken() || fpvos_radio_stock() == 0;
+    const int back = !tried || fpvos_radio_stock() == 0;
     return back && end != FPVOS_PROBE_FAILED ? 0 : 1;
 }

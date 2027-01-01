@@ -62,7 +62,7 @@ fn command(program: &Path, fleet: &Fleet) -> Command {
 
 impl Runs {
     pub(crate) fn found(&self, fleet: &Fleet, parts: &Parts) -> Found {
-        let has = |source| engine_for(fleet, &|engine| parts.installed(engine), source).is_some();
+        let has = |source| engine_for(&|engine| parts.installed(engine), source).is_some();
         Found::of(self.rounds.signals(), fleet, &has, self.child.is_some())
     }
 
@@ -100,7 +100,8 @@ impl App {
         let now = self.all_drones.found(&self.fleet, &self.parts);
         if was != now {
             if self.place == Place::Home {
-                self.focus = first::stays(self.focus, self.fleet.crafts.len(), &was.tiles, &now.tiles);
+                let own = self.with_home(|h| h.drones().len());
+                self.focus = first::stays(self.focus, own, &was.tiles, &now.tiles);
             }
             self.dirty = true;
         }

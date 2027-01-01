@@ -2,7 +2,16 @@
 //! over the picture comes the long way, as on the goggles: core.display starts another Home, and that one asks this one, so it is
 //! late. On Home's page the toolkit says it when the button is let go, and Exit when it was held for 1.5 s.
 
+use home_pages::auto_record::Backpack;
+use home_pages::link::Said;
+use home_pages::services::BACKPACK;
+
 use super::*;
+
+#[path = "back_chosen.rs"]
+pub(super) mod chosen;
+#[path = "back_known.rs"]
+mod known;
 
 const ROUND: i64 = 10;
 const PRESSES: usize = 6;
@@ -18,17 +27,19 @@ enum Held {
     Never,
 }
 
-/// How old the receiver's word is
+/// What is said, and how old it is
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Word {
     Now,
-    /// And until 3 s ago there was a picture
-    JustLost,
-    /// And until 40 s ago
-    Lost,
     Old,
     Undated,
     Silent,
+    /// The receiver's now, and the radio says "armed" through ELRS Backpack
+    Radio,
+    /// The same, and the radio's is older than its age limit
+    RadioOld,
+    /// The radio says "disarmed"
+    RadioDown,
 }
 
 struct Situation {
@@ -43,24 +54,27 @@ const fn of(is: &'static str, says: &'static str, word: Word, held: Held, air: A
     Situation { is, says, word, held, air }
 }
 
-const A_PICTURE: Situation = of("a picture", "video=1\nsignal=3\n", Word::Now, Held::Asks, Air::Nothing);
+const A_PICTURE: Situation = of("a picture", "video=1\nsignal=3\n", Word::Now, Held::Stops, Air::Nothing);
+const ARMED: Situation = of("armed", "video=1\nsignal=3\n", Word::Radio, Held::Asks, Air::Nothing);
 const NOTHING: Situation = of("nothing received", "video=0\nsignal=0\n", Word::Now, Held::Stops, Air::Nothing);
-const SITUATIONS: [Situation; 17] = [
+/// Held, it asks only of a drone that is surely armed now
+const SITUATIONS: [Situation; 18] = [
     NOTHING,
     of("nothing received, no bars", "video=0\n", Word::Now, Held::Stops, Air::Nothing),
     of("nothing received, nobody tells of DJI", "video=0\nsignal=0\n", Word::Now, Held::Stops, Air::NobodyKnows),
     of("disarmed", "video=1\nsignal=3\narmed=0\n", Word::Now, Held::Stops, Air::Nothing),
-    of("armed", "video=1\nsignal=3\narmed=1\n", Word::Now, Held::Asks, Air::Nothing),
-    of("armed, the picture has gone", "video=0\nsignal=0\narmed=1\n", Word::Now, Held::Asks, Air::Nothing),
+    ARMED,
+    of("armed, the picture has gone", "video=0\nsignal=0\n", Word::Radio, Held::Asks, Air::Nothing),
+    of("disarmed, says the radio", "video=1\nsignal=3\n", Word::RadioDown, Held::Stops, Air::Nothing),
+    of("a word is missing in its text", "video=1\nsignal=3\narmed=1\n", Word::Now, Held::Stops, Air::Nothing),
     A_PICTURE,
-    of("a signal", "video=0\nsignal=1\n", Word::Now, Held::Asks, Air::Nothing),
-    of("the picture has just gone", "video=0\nsignal=0\n", Word::JustLost, Held::Asks, Air::Nothing),
-    of("the picture has gone", "video=0\nsignal=0\n", Word::Lost, Held::Stops, Air::Nothing),
-    of("disarmed, the picture has gone", "video=0\nsignal=0\narmed=0\n", Word::Lost, Held::Stops, Air::Nothing),
-    of("an old word: disarmed", "video=1\nsignal=3\narmed=0\n", Word::Old, Held::Asks, Air::Nothing),
-    of("an old word: nothing received", "video=0\nsignal=0\n", Word::Old, Held::Asks, Air::Nothing),
-    of("nothing received, without a time", "video=0\nsignal=0\n", Word::Undated, Held::Asks, Air::Nothing),
-    of("no word", "", Word::Silent, Held::Asks, Air::Nothing),
+    of("a signal", "video=0\nsignal=1\n", Word::Now, Held::Stops, Air::Nothing),
+    of("disarmed, the picture has gone", "video=0\nsignal=0\narmed=0\n", Word::Now, Held::Stops, Air::Nothing),
+    of("an old word: disarmed", "video=1\nsignal=3\narmed=0\n", Word::Old, Held::Stops, Air::Nothing),
+    of("an old word: armed", "video=1\nsignal=3\n", Word::RadioOld, Held::Stops, Air::Nothing),
+    of("an old word: nothing received", "video=0\nsignal=0\n", Word::Old, Held::Stops, Air::Nothing),
+    of("nothing received, without a time", "video=0\nsignal=0\n", Word::Undated, Held::Stops, Air::Nothing),
+    of("no word", "", Word::Silent, Held::Stops, Air::Nothing),
     of("a DJI drone is armed", "video=1\nsignal=3\n", Word::Now, Held::Never, Air::Armed),
     of("disarmed, and a DJI drone is armed", "video=1\nsignal=3\narmed=0\n", Word::Now, Held::Never, Air::Armed),
 ];
@@ -77,12 +91,19 @@ impl<'a> Flight<'a> {
     fn new(w: &'a World, says: &'a Situation) -> Self {
         let (mut app, lock) = w.analog();
         app.next.screen = i64::MAX; // there is no window here
+        app.core.now.list = vec![Service { id: BACKPACK.into(), phase: Phase::On, ..Service::default() }];
         let f = Self { w, app, lock: Some(lock), says };
         f.speak();
         f
     }
 
     fn speak(&self) {
+        match self.says.word {
+            Word::Radio => self.radio_says(1, 0),
+            Word::RadioOld => self.radio_says(1, 11_000),
+            Word::RadioDown => self.radio_says(0, 0),
+            _ => self.w.away("run/radio/backpack.arm"),
+        }
         let age = match self.says.word {
             Word::Silent => return self.w.away("run/radio/status"),
             Word::Old => 6000,
@@ -90,6 +111,10 @@ impl<'a> Flight<'a> {
         };
         let at = if self.says.word == Word::Undated { String::new() } else { format!("at={}\n", self.app.now - age) };
         self.w.put("run/radio/status", &format!("source=analog\nchannel=R5\nmhz=5806\n{}{at}", self.says.says));
+    }
+
+    fn radio_says(&self, armed: i32, age: i64) {
+        self.w.put("run/radio/backpack.arm", &format!("boot={BOOT}\npid={}\narmed={armed}\nat={}\nend=1\n", std::process::id(), self.app.now - age));
     }
 
     /// What screen_step does when it opens one
@@ -115,6 +140,7 @@ impl<'a> Flight<'a> {
         if self.app.screen.is_some() {
             self.app.hold_tick();
         }
+        self.app.hold_rest();
         self.app.now += ROUND;
         if self.app.now % STEP_MS < ROUND {
             self.app.tick();
@@ -139,12 +165,6 @@ impl<'a> Flight<'a> {
         self.app.backs = Default::default();
         self.app.go(from, 0);
         self.rounds(2000);
-        self.app.receive.picture_of = None;
-        self.app.receive.picture_at = match self.says.word {
-            Word::JustLost => Some(self.app.now - 3000),
-            Word::Lost => Some(self.app.now - 40_000),
-            _ => None,
-        };
         self.speak();
     }
 
@@ -167,6 +187,32 @@ impl<'a> Flight<'a> {
             self.app.key(Key::Back);
         }
         self.round();
+    }
+
+    /// Down for `ms`, and Home looks only every `gap` ms, the first time `early` ms after it went down
+    fn starved(&mut self, ms: i64, gap: i64, early: i64) {
+        let (toolkit, mut said) = (self.app.screen.is_some(), false);
+        let from = self.app.now;
+        self.app.now += early;
+        while self.app.now < from + ms {
+            self.w.put("back_down", &from.to_string());
+            self.speak();
+            // the toolkit's own word comes before Home looks
+            if toolkit && !said && self.app.now >= from + TOOLKIT_MS {
+                said = true;
+                self.app.key(Key::Exit);
+            }
+            self.round();
+            self.app.now += gap - ROUND;
+        }
+        self.w.away("back_down");
+        self.w.put("back_was", &format!("{from} {}", from + ms));
+        self.speak();
+        if toolkit && !said {
+            self.app.key(Key::Back);
+        }
+        self.round();
+        self.rounds(500);
     }
 
     /// Short ones, as fast as one likes: over and back, never a stop
@@ -257,6 +303,210 @@ pub fn held_and_nobody_asks(w: &World) {
     }
 }
 
+/// A receiver that takes all cores: Home comes to look only every 700 to 1500 ms (Raven, 2026-12-30: "not looked at for 733 ms"). How long
+/// Back was down the kernel knows: held it stops as ever, also when it is let go between two looks, and a shorter one does nothing
+pub fn held_while_starved(w: &World) {
+    for says in &SITUATIONS {
+        for gap in [700, 733, 1000, 1500] {
+            for (from, ms) in [(Place::Live, 3075), (Place::Home, 3075), (Place::Live, 6000), (Place::Live, 1700), (Place::Home, 1700), (Place::Home, 1200)] {
+                for early in [0, 300, 650, 1600] {
+                    let mut f = Flight::new(w, says);
+                    f.app.fleet.hold = 2;
+                    f.begin(from);
+                    f.starved(ms, gap, early);
+                    let how = format!("{}, from {from:?}, {ms} ms, a look each {gap} ms, the first after {early}", says.is);
+                    let stops = ms >= 2000 && says.held != Held::Never;
+                    let asks = stops && from == Place::Live && says.held == Held::Asks;
+                    assert_eq!(f.goes_on(), !stops || asks, "{how}");
+                    let there = if asks {
+                        Place::Stop
+                    } else if stops {
+                        Place::Home
+                    } else {
+                        from
+                    };
+                    if says.held != Held::Never {
+                        assert_eq!(f.app.place, there, "{how}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How the kernel's word of a press comes: with its time, or only that it is down
+fn is_down(w: &World, from: i64, is_known: bool) {
+    w.put("back_down", &if is_known { from.to_string() } else { String::new() });
+}
+
+fn is_let_go(f: &Flight, from: i64, is_known: bool) {
+    f.w.away("back_down");
+    if is_known {
+        f.w.put("back_was", &format!("{from} {}", f.app.now));
+    }
+}
+
+/// And held anew it stops as ever
+fn still_stops(mut f: Flight, how: &str) {
+    f.rounds(3000);
+    f.app.go(Place::Home, 0);
+    f.rounds(500);
+    f.w.put("back_down", &f.app.now.to_string());
+    f.rounds(2500);
+    f.w.away("back_down");
+    f.rounds(500);
+    assert!(!f.goes_on(), "{how}: held anew it does not stop");
+}
+
+/// A press of long ago that nobody has read is none: not for the receiver on the screen, and not for the one that starts an hour later
+pub fn an_old_press(w: &World) {
+    for from in [Place::Live, Place::Home] {
+        for ago in [4000, 3_600_000] {
+            let mut f = Flight::new(w, &NOTHING);
+            f.app.fleet.hold = 2;
+            f.begin(from);
+            w.put("back_was", &format!("{} {}", f.app.now - ago - 4000, f.app.now - ago));
+            f.rounds(500);
+            assert_eq!((f.goes_on(), f.app.place), (true, from), "from {from:?}, {ago} ms ago");
+            still_stops(f, "an old press");
+        }
+    }
+    // read and thrown away while no receiver runs, and in a round that is DJI's panel's
+    let mut app = w.calm(Air::Nothing);
+    for is_panel in [false, true] {
+        w.put("back_was", &format!("{} {}", app.now - 4000, app.now));
+        if !is_panel {
+            app.hold_tick();
+        }
+        app.hold_rest();
+        assert!(!w.0.join("back_was").exists(), "panel: {is_panel}");
+    }
+}
+
+/// Back is down before the receiver starts: it has to be let go first
+pub fn held_across_a_start(w: &World) {
+    for is_known in [true, false] {
+        for goes_on_for in [0, 4000] {
+            let mut app = w.calm(Air::Nothing);
+            app.next.screen = i64::MAX;
+            app.fleet.hold = 2;
+            app.places.hides = true;
+            let mut f = Flight { w, app, lock: None, says: &NOTHING };
+            f.app.start(r5());
+            f.rounds(3000);
+            let from = f.app.now;
+            is_down(w, from, is_known);
+            f.rounds(3000);
+            f.lock = Some(w.hold());
+            f.speak();
+            while !f.app.receive.receives() {
+                f.round();
+                assert!(f.app.now < from + 20_000, "it does not start");
+            }
+            f.rounds(goes_on_for);
+            is_let_go(&f, from, is_known);
+            f.rounds(500);
+            let how = format!("known: {is_known}, held for {goes_on_for} ms after the start");
+            assert!(f.goes_on() && f.app.place != Place::Stop, "{how}: on {:?}, {}", f.app.place, w.want());
+            still_stops(f, &how);
+        }
+    }
+}
+
+/// Pressed while DJI's panel is up, whose rounds do not look at Back
+pub fn held_across_djis_panel(w: &World) {
+    for is_known in [true, false] {
+        for goes_on_for in [0, 4000] {
+            for place in [Place::Live, Place::Home] {
+                let mut f = Flight::new(w, &NOTHING);
+                f.app.fleet.hold = 2;
+                f.begin(place);
+                let from = f.app.now + 100;
+                for _ in 0..300 {
+                    f.app.now += ROUND;
+                    if f.app.now == from {
+                        is_down(w, from, is_known);
+                    }
+                    f.app.hold_rest();
+                }
+                f.rounds(goes_on_for);
+                is_let_go(&f, from, is_known);
+                f.rounds(500);
+                let how = format!("known: {is_known}, from {place:?}, held for {goes_on_for} ms after the panel");
+                assert_eq!((f.goes_on(), f.app.place), (true, place), "{how}");
+                still_stops(f, &how);
+            }
+        }
+    }
+}
+
+/// Home is started anew while a receiver runs and Back is down
+pub fn held_across_homes_restart(w: &World) {
+    for is_known in [true, false] {
+        for goes_on_for in [0, 4000] {
+            let mut f = Flight::new(w, &NOTHING);
+            f.begin(Place::Live);
+            let from = f.app.now;
+            is_down(w, from, is_known);
+            f.rounds(1000);
+            let old = std::mem::replace(&mut f.app.backs, Default::default());
+            f.app.back = home_ui::button::Button::new(&w.0);
+            assert!(old.hold.counts());
+            f.app.fleet.hold = 2;
+            f.rounds(goes_on_for);
+            is_let_go(&f, from, is_known);
+            f.rounds(500);
+            let how = format!("known: {is_known}, held for {goes_on_for} ms after the start");
+            assert!(f.goes_on() && f.app.place != Place::Stop, "{how}: on {:?}", f.app.place);
+            still_stops(f, &how);
+        }
+    }
+}
+
+/// More of the processor only while a hold counts and for the first seconds of the question, never beside another program's picture
+pub fn hurries_only_then(w: &World) {
+    let mut f = Flight::new(w, &ARMED);
+    f.app.fleet.hold = 2;
+    f.begin(Place::Live);
+    assert!(!f.app.backs.hurries);
+    w.put("back_down", &f.app.now.to_string());
+    f.rounds(1000);
+    assert!(f.app.backs.hurries, "a hold");
+    f.rounds(1500);
+    assert_eq!((f.app.place, f.app.backs.hurries), (Place::Stop, true), "the question");
+    f.rounds(6000);
+    assert_eq!((f.app.place, f.app.backs.hurries), (Place::Stop, false), "the question waits, and Back is still down");
+    w.away("back_down");
+    f.rounds(500);
+    f.app.key(Key::Back);
+    f.rounds(500);
+    w.put("back_down", &f.app.now.to_string());
+    f.rounds(1000);
+    assert!(f.app.backs.hurries, "a hold");
+    f.app.hold_rest();
+    f.app.hold_rest();
+    assert!(!f.app.backs.hurries, "DJI's panel, or a program");
+    w.away("back_down");
+}
+
+/// Then the question, with a look only every 1.5 s: Right and OK stop it, Back does not
+pub fn the_question_while_starved(w: &World) {
+    for yes in [true, false] {
+        let mut f = Flight::new(w, &ARMED);
+        f.app.fleet.hold = 2;
+        f.begin(Place::Live);
+        f.starved(3075, 1000, 0);
+        assert_eq!((f.app.place, f.app.sel), (Place::Stop, 0));
+        for key in if yes { [Key::Right, Key::Ok] } else { [Key::Right, Key::Back] } {
+            f.app.now += 1500;
+            f.speak();
+            f.app.key_down(key);
+            f.round();
+        }
+        assert_eq!((f.goes_on(), f.app.place), (!yes, if yes { Place::Home } else { Place::Live }), "yes: {yes}");
+    }
+}
+
 /// Back closes what is open there; the same hold does not go on to stop the receiver
 pub fn held_somewhere_else(w: &World) {
     for place in [Place::Stop, Place::System] {
@@ -314,7 +564,7 @@ pub fn armed_meanwhile(w: &World) {
 pub fn the_question(w: &World) {
     let there = [Place::Live, Place::Home, Place::Stop, Place::Home, Place::Live];
     for (i, there) in there.into_iter().enumerate() {
-        let mut f = Flight::new(w, &A_PICTURE);
+        let mut f = Flight::new(w, &ARMED);
         let was = w.want();
         f.begin(Place::Live);
         f.back_for(2100, 30);
@@ -345,82 +595,250 @@ pub fn the_question(w: &World) {
     }
 }
 
-/// Right over the picture: a scan starts by itself only where there is nothing to lose, and Back brings the receiver again
+/// The picture has gone. As long as the radio says "armed" it is asked; when that got old it is not known, and nothing is asked
+pub fn armed_until_the_picture_went(w: &World) {
+    const GONE: [Situation; 2] = [
+        of("gone", "video=0\nsignal=0\n", Word::RadioOld, Held::Stops, Air::Nothing),
+        of("weak", "video=0\nsignal=1\n", Word::RadioOld, Held::Stops, Air::Nothing),
+    ];
+    const STILL: Situation = of("gone, and armed", "video=0\nsignal=0\n", Word::Radio, Held::Asks, Air::Nothing);
+    for (says, there) in [(&GONE[0], Place::Home), (&GONE[1], Place::Home), (&ARMED, Place::Stop), (&STILL, Place::Stop)] {
+        let mut f = Flight::new(w, &ARMED);
+        f.begin(Place::Live);
+        f.rounds(2000);
+        f.says = says;
+        f.speak();
+        f.rounds(2000);
+        f.back_for(2100, 30);
+        assert_eq!((f.app.place, f.goes_on()), (there, there == Place::Stop), "{}", says.is);
+    }
+}
+
+/// Right over the picture: their panel never takes the radio from a receiver that runs, whatever it receives, and whoever looks
+/// at it for how long.
 pub fn the_channels(w: &World) {
-    let scans = |f: &Flight| f.app.place == Place::Channel && w.want().contains("channel=scan\n");
     for says in &SITUATIONS {
-        let nothing = says.says.contains("video=0") && !says.says.contains("signal=1") && !says.says.contains("armed=1");
         let mut f = Flight::new(w, says);
         f.begin(Place::Live);
         let was = w.want();
-        f.app.open_bar(Key::Right, Key::Right);
-        f.rounds(500);
-        assert_eq!((f.app.place, was == w.want()), (Place::Bar, true), "{}: the push may still be held", says.is);
-        f.rounds(2500);
-        assert_eq!(
-            scans(&f),
-            nothing && (says.word == Word::Now || (says.word == Word::Lost && says.says.contains("armed=0"))),
-            "{}: on {:?}, {}, {}",
-            says.is,
-            f.app.place,
-            w.want(),
-            f.app.bar.note
-        );
-        if scans(&f) {
-            f.app.key(Key::Back);
-            assert!(w.want().contains("channel=R5\n"), "{}: {}", says.is, w.want());
-        } else {
-            assert_eq!((f.app.place, was == w.want()), (Place::Bar, true), "{}", says.is);
-        }
-    }
-    // lost, and the receiver is started again: there only, and not for ever
-    for (channel, ago, scan) in [("R5", 40_000, false), ("R5", 601_000, true), ("R6", 40_000, true)] {
-        let mut f = Flight::new(w, &NOTHING);
-        f.begin(Place::Live);
-        f.app.receive.picture_of = Some((Source::Analog, channel.into(), f.app.now - ago));
-        f.app.open_bar(Key::Right, Key::Right);
+        f.app.open_bar(Key::Right);
         f.rounds(3000);
-        assert_eq!(scans(&f), scan, "a picture on {channel}, {ago} ms ago");
-    }
-    // Home was started again, and there is no receiver yet: what the file says
-    let now = tg::now() + 100_000;
-    let with = |ago: i64| Some(format!("boot={}\nat={}\nsource=analog\nchannel=R5\n", super::BOOT, now - ago));
-    for (file, waited, scan) in
-        [(with(40_000), 0, false), (with(601_000), 0, true), (Some(format!("boot={}\n", super::BOOT)), 0, true), (None, 0, false), (None, 600_000, true)]
-    {
-        let mut f = Flight::new(w, &NOTHING);
-        w.away("run/radio/picture");
-        if let Some(text) = &file {
-            w.put("run/radio/picture", text);
+        assert_eq!((f.app.place, w.want()), (Place::Bar, was.clone()), "{}", says.is);
+        // over all channels, nothing pressed
+        for key in [Key::Up, Key::Left, Key::Down, Key::Right] {
+            f.app.bar_key(key);
+            f.rounds(1500);
         }
-        w.put("run/home/boot", &format!("{}\n", super::BOOT));
-        f.app.receive.last_armed = None;
-        f.app.receive.picture_of = None;
-        f.app.act(|r, _, t, _| r.load_picture(t));
-        let of = f.app.receive.picture_of.clone();
-        f.begin(Place::Live);
-        f.app.receive.picture_of = of;
-        f.app.receive.unknown_at = f.app.receive.unknown_at.map(|at| at - waited);
-        f.app.open_bar(Key::Right, Key::Right);
-        f.rounds(3000);
-        assert_eq!(scans(&f), scan, "{file:?}, {waited} ms after");
-        if file.is_none() {
-            assert!(!f.app.receive.was_lost(f.app.now), "it says that something was lost");
-        }
+        assert_eq!((f.app.place, w.want()), (Place::Bar, was.clone()), "{}: somebody moves in it", says.is);
+        f.rounds(20_000);
+        assert_eq!(w.want(), was, "{}: left open", says.is);
+        assert_ne!(f.app.place, Place::Channel, "{}", says.is);
     }
-    // somebody chooses a channel
-    let mut f = Flight::new(w, &NOTHING);
-    f.begin(Place::Live);
-    f.app.open_bar(Key::Right, Key::Right);
-    f.rounds(300);
-    f.app.bar_key(Key::Up, Key::Up);
-    f.rounds(3000);
-    assert_eq!(f.app.place, Place::Bar);
 }
 
-/// Back from the web page, over the picture: only what says itself that its drone is disarmed, or has heard nothing for long, lets it
-/// through
+/// The same with fpvOS, for which Analog would have to scan: with a picture, without one, and for long. It is not asked to listen beside
+/// its picture: it transmits, and would have to know
+pub fn the_channels_of_fpvos(w: &World) {
+    let craft = Craft { source: Source::Fpvos, channel: "CH 15".into(), ..Craft::default() };
+    for says in ["video=1\nsignal=3\n", "video=0\nsignal=0\n", "video=0\nsignal=0\narmed=0\n"] {
+        let (mut app, _lock) = w.receives(w.fresh(Air::Nothing), craft.clone(), "fpvos", "run/fpvos/view.lock");
+        let was = w.want();
+        assert!(was.contains("source=fpvos\n") && !was.contains("channel=scan"), "{was}");
+        app.open_bar(Key::Right);
+        for key in [Key::Up, Key::Left, Key::Down, Key::Right] {
+            app.screen = Screen::unseen(c"home");
+            for _ in 0..30 {
+                w.put("run/radio/status", &format!("source=fpvos\nchannel=CH 15\n{says}at={}\n", app.now));
+                later(&mut app, STEP_MS);
+                app.beside_step();
+            }
+            app.bar_key(key);
+        }
+        assert_eq!((app.place, w.want()), (Place::Bar, was), "{says}");
+        assert!(!w.0.join("run/radio/beside").exists(), "asked to listen");
+    }
+}
+
+/// The receiver may listen on the other channels while their panel is open, and only then: closing it takes the word back at once,
+/// and it is not said while a DJI drone is there, lost, armed or not known
+pub fn beside_the_picture(w: &World) {
+    let word = || fs::read_to_string(w.0.join("run/radio/beside")).is_ok();
+    for (air, may) in [(Air::Nothing, true), (Air::NobodyKnows, false), (Air::StateUnknown, false), (Air::Lost, false), (Air::Armed, false)] {
+        for says in [&NOTHING, &A_PICTURE] {
+            let mut f = Flight::new(w, says);
+            f.begin(Place::Live);
+            w.air(air);
+            let round = |f: &mut Flight| {
+                f.round();
+                f.app.beside_step();
+            };
+            round(&mut f);
+            assert!(!word(), "{air:?}, {}: no panel is open", says.is);
+            f.app.open_bar(Key::Right);
+            f.app.screen = Screen::unseen(c"home");
+            f.app.beside_step();
+            assert_eq!(word(), may, "{air:?}, {}", says.is);
+            assert!(w.want().contains("channel=R5\n"), "{air:?}, {}: {}", says.is, w.want());
+            // another panel, or none
+            f.app.key(Key::Back);
+            f.app.beside_step();
+            assert!(!word(), "{air:?}, {}: closed", says.is);
+        }
+    }
+}
+
+/// Backpack says "armed" with the panel open: the word is taken back in that very round. It does not wait until it would be said again,
+/// nor for Auto-record's next look
+pub fn home_as_soon_as_it_is_armed(w: &World) {
+    let word = || fs::read_to_string(w.0.join("run/radio/beside")).is_ok();
+    let mut f = Flight::new(w, &A_PICTURE);
+    f.begin(Place::Live);
+    w.air(Air::Nothing);
+    f.radio_says(0, 0);
+    f.app.look_at_backpack();
+    f.app.open_bar(Key::Right);
+    f.app.screen = Screen::unseen(c"home");
+    for (armed, age, stays) in [(0, 0, true), (1, 11_000, true), (1, 0, false)] {
+        // written this moment, so it is not due
+        f.app.beside.say(&w.0, false, tg::now()).unwrap();
+        f.app.beside_step();
+        assert!(word(), "{armed} {age}");
+        f.app.now = tg::now();
+        f.radio_says(armed, age);
+        f.app.beside_step();
+        assert_eq!((word(), f.app.beside.armed), (stays, !stays), "{armed} {age}");
+    }
+    assert!(w.0.join("run/radio/beside.armed").exists());
+    // and it stays away until Backpack says otherwise
+    f.app.beside_step();
+    assert!(!word());
+    f.radio_says(0, 0);
+    f.app.look_at_backpack();
+    f.app.beside_step();
+    assert!(word() && !f.app.beside.armed);
+    f.w.away("run/radio/backpack.arm");
+    f.app.look_at_backpack();
+    f.app.key(Key::Back);
+    f.app.beside_step();
+    assert!(!word());
+}
+
+/// The receiver's own drone is armed: all antennas stay on the picture, the panel says why, and the scan goes on after it
+pub fn not_while_armed(w: &World) {
+    let word = || fs::read_to_string(w.0.join("run/radio/beside")).is_ok();
+    let disarmed = || fs::read_to_string(w.0.join("run/radio/beside")).is_ok_and(|text| text.contains("\ndisarmed=1\n"));
+    let flown = |says: &str, backpack| {
+        let mut f = Flight::new(w, &A_PICTURE);
+        f.begin(Place::Live);
+        w.air(Air::Nothing);
+        f.app.open_bar(Key::Right);
+        f.app.screen = Screen::unseen(c"home");
+        f.app.beside_step();
+        assert!(word() && !disarmed() && !f.app.beside.armed);
+        // it is armed with the panel open: the word is taken back when it would be said again
+        f.app.receive.said = Said::parse(says);
+        f.app.receive.armed.backpack = backpack;
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        f.app.beside_step();
+        let says = f.app.with_bar(false, |f, _| f.levels.say.clone());
+        // Analog's scan is off as delivered: nothing of it is said
+        assert_eq!((word(), &*says), (!f.app.beside.armed, ""));
+        // what is not known is not disarmed
+        assert!(!disarmed());
+        let armed = f.app.beside.armed;
+        // and on, as soon as it is disarmed: that is said only out of a word of Backpack's of this second
+        for (armed, age, says) in [(0, 3_000, false), (0, 0, true), (0, 1_100, false), (0, 0, true), (1, 0, false), (0, 100, true)] {
+            f.app.receive.armed.backpack = Backpack::On(Some(false));
+            std::thread::sleep(std::time::Duration::from_millis(450));
+            f.app.now = tg::now();
+            f.radio_says(armed, age);
+            f.app.beside_step();
+            let flies = armed == 1;
+            assert_eq!((word(), disarmed(), f.app.beside.armed), (!flies, says, flies), "{armed} {age}");
+        }
+        // and the armed one, with the panel closed too
+        for (armed, says) in [(1, true), (0, false), (1, true)] {
+            f.radio_says(armed, 0);
+            f.app.look_at_backpack();
+            assert_eq!(w.0.join("run/radio/beside.armed").exists(), says);
+        }
+        f.w.away("run/radio/backpack.arm");
+        f.app.look_at_backpack();
+        assert!(!w.0.join("run/radio/beside.armed").exists(), "not known is not armed");
+        f.app.key(Key::Back);
+        f.app.beside_step();
+        assert!(!word());
+        armed
+    };
+    assert!(flown("video=1\n", Backpack::On(Some(true))));
+    // nobody knows: the receiver guards its picture itself
+    assert!(!flown("video=1\n", Backpack::On(None)));
+    assert!(!flown("video=1\narmed=1\n", Backpack::Off));
+}
+
+/// Home stands still with the panel open. Linux keeps the first calls, "disarmed", and refuses the "armed" ones: those that waited are no
+/// news of now
+pub fn home_stood_still(w: &World) {
+    w.put("data/home/radios", &format!("radio=1|0|{}\n", "5a".repeat(32)));
+    let mut f = Flight::new(w, &A_PICTURE);
+    f.begin(Place::Live);
+    w.air(Air::Nothing);
+    let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let says = || fs::read_to_string(w.0.join("run/radio/beside")).unwrap_or_default().contains("\ndisarmed=1\n");
+    // in the order of run()
+    let round = |f: &mut Flight| {
+        f.app.now = tg::now();
+        f.app.beside_step();
+        f.app.calls_tick();
+        f.app.look_at_backpack();
+    };
+    let mut n = 100;
+    let mut call = |is_armed: bool| {
+        n += 1;
+        super::calls::send(w, &super::calls::made(n, if is_armed { 3 } else { 1 }, "whoop"))
+    };
+    round(&mut f);
+    // it is believed only after it has said "armed" once
+    assert!(call(true));
+    round(&mut f);
+    f.app.open_bar(Key::Right);
+    f.app.screen = Screen::unseen(c"home");
+    let on_the_ground = |f: &mut Flight, call: &mut dyn FnMut(bool) -> bool| {
+        for _ in 0..4 {
+            wait(200);
+            assert!(call(false));
+            round(f);
+        }
+        wait(220);
+        round(f);
+        assert!(says());
+    };
+    on_the_ground(&mut f, &mut call);
+    // more than a second passes, and it is armed
+    let waiting = (0..2000).take_while(|_| call(false)).count();
+    assert!(waiting < 2000, "the queue has an end");
+    wait(2500);
+    assert!((0..3).all(|_| !call(true)), "refused");
+    // how many wait is the computer's setting (max_dgram_qlen): all of them are read before new ones count
+    for _ in 0..waiting / crate::calls::AT_ONCE + 2 {
+        round(&mut f);
+        assert!(!says() && !f.app.is_surely_disarmed(tg::now()));
+        wait(50);
+    }
+    // and on, with what comes now
+    on_the_ground(&mut f, &mut call);
+    w.away("data/home/radios");
+    w.away("run/radio/beside.armed");
+}
+
+/// Back from the web page, over the picture: a guest's is let through unless DJI's link says no, or the drone is surely armed
 pub(super) fn from_the_page(w: &World) {
+    known::from_the_page_always(w);
+    known::only_with_the_yes(w);
+    known::not_by_a_guest(w);
+    known::not_by_the_wearers_yes(w);
+    known::not_for_long_in_flight(w);
+    known::the_wearer_as_before(w);
     let back = |app: &mut App| {
         let answer = super::web::ask(w, app, "change\nkeys\n7\n1\nback");
         super::web::ask(w, app, "change\nkeys\n7\n2\n");
@@ -428,39 +846,20 @@ pub(super) fn from_the_page(w: &World) {
     };
     for says in &SITUATIONS {
         let mut f = Flight::new(w, says);
-        f.app.receive.last_armed = None;
         f.begin(Place::Live);
         let is_free = back(&mut f.app);
         f.rounds(200);
-        // the picture has gone 40 s ago: a drone may be out there, unless it was disarmed
-        let is_lost = says.word == Word::Lost && !says.says.contains("armed=0");
-        let counts = says.held == Held::Stops && says.air == Air::Nothing && !is_lost;
+        let counts = says.air == Air::Nothing && says.word != Word::Radio;
         assert_eq!(is_free, counts, "{}", says.is);
         assert_eq!(f.app.place, if counts { Place::Home } else { Place::Live }, "{}", says.is);
         assert!(f.goes_on(), "{}: the receiver was stopped", says.is);
-    }
-    // a drone in the air has lost its video, and the receiver was started again since, there or on another channel
-    for (channel, ago, armed, is_free) in [
-        ("R5", 40_000, None, false),
-        ("R6", 40_000, None, false),
-        ("R5", 599_000, Some(true), false),
-        ("R5", 29_000, Some(false), false),
-        ("R5", 31_000, Some(false), true),
-        ("R5", 601_000, None, true),
-    ] {
-        let mut f = Flight::new(w, &NOTHING);
-        f.begin(Place::Live);
-        f.app.receive.picture_of = Some((Source::Analog, channel.into(), f.app.now - ago));
-        f.app.receive.last_armed = armed;
-        assert_eq!(back(&mut f.app), is_free, "a picture on {channel}, {ago} ms ago, {armed:?}");
-        f.rounds(200);
-        assert_eq!(f.app.place, if is_free { Place::Home } else { Place::Live });
     }
     // the mouse on a picture is one button, OK: held for long it does not stop the receiver, as Back would
     for (page, is_pressed) in [(0, true), (1, false)] {
         let mut f = Flight::new(w, &NOTHING);
         f.begin(Place::Live);
         let mut asks = 0;
+        f.app.spots_step(None);
         let word = format!("ok@960,540,{}", f.app.spots.page() + page);
         for n in 1..20 {
             super::web::ask(w, &mut f.app, &format!("change\nkeys\n7\n{n}\n{word}"));
@@ -473,12 +872,5 @@ pub(super) fn from_the_page(w: &World) {
         assert_eq!(asks, usize::from(is_pressed), "page + {page}");
         f.rounds(200);
         assert!(f.app.place == Place::Live && f.goes_on(), "page + {page}: {:?}", f.app.place);
-    }
-    // the same, and no receiver runs any more
-    for (ago, is_free) in [(40_000, false), (601_000, true)] {
-        let mut app = w.calm(Air::Nothing);
-        app.screen = Screen::unseen(c"home");
-        app.receive.picture_of = Some((Source::Analog, "R5".into(), app.now - ago));
-        assert_eq!(back(&mut app), is_free, "stopped, a picture {ago} ms ago");
     }
 }

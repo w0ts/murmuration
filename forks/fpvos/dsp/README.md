@@ -1,7 +1,7 @@
 # Sparrow2 (C5) DSP & M7 Staging (`dsp/`)
 
 Clean-room source and build artifacts for code that executes volatilely on the
-DJI Goggles 3 (`zv902`, fw `01.00.1600`) Sparrow2 (C5) modem SoC:
+DJI Goggles 3 (`zv902`, fw `01.00.1600`) and Goggles N3 (`zv300`, fw `01.00.0900`) Sparrow2 (C5) modem SoC:
 
 1. **Our own DSP image (`dsp/ceva/build_fpvos_dsp.py` -> `assets/fpvos_dsp_boot.bin`, `assets/fpvos_dsp.bin`):**
    - Replaces the stock DSP firmware at run time; built with the MIT toolchain in
@@ -42,7 +42,7 @@ DJI Goggles 3 (`zv902`, fw `01.00.1600`) Sparrow2 (C5) modem SoC:
      its passes a pair costs about 1,000 packets less than before. The build runs six cases against `ar8030_burst.c` in the simulator, bit for bit after the transform.
 2. **Cortex-M7 AP firmware, "the bridge" (`dsp/m7/ap_fpvos.c`):**
    - Built via tinkerglass's `build.images` target (`fpvos_ap.bin`, at most 160 KiB, AP ITCM `0x00000400`). Runs in place of
-     DJI's ap.img; there is no cp.img.
+     DJI's ap.img. DJI's cp.img is not loaded; our own CP program is `fpvos_cp.bin` (`dsp/m7/cp_fpvos.c`), which combines the antennas on links of 10, 20 and 40 MHz.
    - USB 3.0 of its own (`s2/s2_dwc3.h`, 1209:5332, EP 0x01 / 0x81), which serves the `FPVS` protocol:
      - `CMD_READ_SHM`, `CMD_WRITE_SHM`, `CMD_DSP_CTL`: stages our DSP image and LDPC tables in SHARERAM and starts the DSP
      - `CMD_TUNE_5G`: has the L1C tune

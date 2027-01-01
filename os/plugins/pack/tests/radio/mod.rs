@@ -34,11 +34,15 @@ pub fn up(b: &mut Bench) {
 }
 /// It could join none, and goes on trying.
 pub fn tells(b: &mut Bench, why: &str) {
+    says(b, "Not connected", why);
+}
+/// The same with another word in place of "Not connected".
+pub fn says(b: &mut Bench, word: &str, why: &str) {
     // the text alone may still be the one from before: a network that is back comes before its text
     b.until(why, |b| {
         b.status("network").detail == why && b.core.network().is_none()
     });
-    assert_eq!(b.status("network").text, "Not connected");
+    assert_eq!(b.status("network").text, word);
     assert!(b.core.network().is_none() && b.phase("network") == tg_core::Phase::On);
 }
 pub fn address(b: &Bench) -> &str {
@@ -50,4 +54,26 @@ pub fn kill(pid: &str) {
         .status()
         .unwrap()
         .success());
+}
+/// How often hostapd or wpa_supplicant was started.
+pub fn starts(b: &Bench) -> usize {
+    let is_one = |l: &&String| l.starts_with("hostapd ") || l.starts_with("wpa_supplicant ");
+    log(b).iter().filter(is_one).count()
+}
+/// Its program ends again and again: it is started three times more, and then no more.
+pub fn ends_for_good(b: &mut Bench) {
+    let before = starts(b);
+    for _ in 0..4 {
+        let daemon = faked(b, "daemon");
+        kill(&daemon);
+        b.until("another try, or none", |b| {
+            let now = faked(b, "daemon");
+            (!now.is_empty() && now != daemon) || has_failed(b)
+        });
+    }
+    b.fails("network", "Wi-Fi stopped");
+    assert_eq!(starts(b), before + 3);
+}
+fn has_failed(b: &Bench) -> bool {
+    matches!(b.phase("network"), tg_core::Phase::Failed(_))
 }

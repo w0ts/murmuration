@@ -1,6 +1,5 @@
 //! Pictures to look at: Home over the room. room <folder>. The page as it is given to the display (RGBA, straight alpha), and where its
 //! buttons are, for whoever lays both over a picture. All values are made up.
-use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -13,17 +12,14 @@ use home_pages::panel::Over;
 use home_pages::parts::{Part, Parts, HOME};
 use home_pages::services::{Service, Services};
 use home_pages::{first, kit, list};
-use home_ui::{Canvas, Screen, HEIGHT, WIDTH};
+use home_ui::{Canvas, Screen};
 
 type Error = Box<dyn std::error::Error>;
 
 fn save(c: &mut impl Canvas, file: &Path) -> Result<(), Error> {
-    let all = RefCell::new(Vec::with_capacity((WIDTH * HEIGHT * 4) as usize));
-    c.paint(0, 0, WIDTH, HEIGHT, &|_, _, p| {
-        all.borrow_mut().extend([16, 8, 0, 24].map(|shift| (p >> shift & 255) as u8));
-        p
-    });
-    Ok(fs::write(file, all.into_inner())?)
+    let px = c.pixels(0, 0, 0, 0).ok_or("no pixels")?;
+    let all: Vec<u8> = px.iter().flat_map(|p| [16, 8, 0, 24].map(|shift| (p >> shift & 255) as u8)).collect();
+    Ok(fs::write(file, all)?)
 }
 
 /// The page with these three settings
@@ -73,7 +69,7 @@ fn main() -> Result<(), Error> {
             kit::see_through(c, ROOM_GROUND);
             let mut o = over(c, all);
             if page == "home" {
-                first::draw(&mut o, &h, first::Focus::default(), "", 0);
+                first::draw(&mut o, &h, first::Focus::default(), "", None);
             } else {
                 list::draw(&mut o, &h, &mut nav, "");
             }

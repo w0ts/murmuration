@@ -11,6 +11,9 @@ const BARS: i32 = 4;
 const SOURCE: usize = 15;
 const CHANNEL: usize = 7;
 const AIRCRAFT: usize = 23;
+/// ms. DJI's user interface, and our part in it, had time for the first word: all of it is loaded 23 s after power-on. As AIR_SILENT_MS in
+/// core.display's air.h
+const SILENT_MS: i64 = 60_000;
 /// ms, how old DJI's word may be: one is written every 2 s, and a user interface that is slow for 5 s is not taken for a dead one.
 /// As forks/tinkerglass/device/sdk/tg_dji.h
 const FRESH: RangeInclusive<i64> = -1000..=10_000;
@@ -37,13 +40,28 @@ pub struct Said {
     pub mhz: i32,
     pub picture: Option<bool>,
     pub signal: Option<i32>,
-    /// Its aircraft; only from a receiver that knows, and only while it does
+    /// What it says of its aircraft. `armed.rs` knows what that is worth: nobody else asks here
     pub armed: Option<bool>,
     /// When it said so, on the goggles' clock. Every 2 s, also when nothing changes: an old word is none
     pub at: Option<i64>,
 }
 
+/// A receiver says it again every 2 s: an older word is one of a program that hangs
+const OLD_MS: i64 = 5_000;
+/// The clock is the same for all; more than this is a dead program's
+const AHEAD_MS: i64 = 1_000;
+
 impl Said {
+    /// Not without a time
+    pub fn is_fresh(&self, now: i64) -> bool {
+        self.at.is_some_and(|at| (now - OLD_MS..=now + AHEAD_MS).contains(&at))
+    }
+
+    /// It says that there is no picture, and no signal either
+    pub fn has_nothing(&self) -> bool {
+        self.picture == Some(false) && self.signal.unwrap_or(0) == 0
+    }
+
     pub fn parse(text: &str) -> Self {
         let own = |key: &str, room: usize| cut(field(text, key).unwrap_or_default(), room).to_owned();
         Self {
@@ -63,6 +81,16 @@ impl Said {
     }
 }
 
+/// The last sure word of DJI's user interface about its link, since power-on
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Last {
+    /// Never linked, or surely gone
+    #[default]
+    Nobody,
+    Linked,
+    Armed,
+}
+
 /// Each `None`: nobody says it
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DjiLink {
@@ -73,9 +101,17 @@ pub struct DjiLink {
     pub heard: bool,
     /// The number of the last aircraft that was lost and not known to be disarmed; 0: none
     pub lost: Option<i32>,
+    /// The same number, when its motors were on as the link went, and nobody has answered for it; 0: of none that is known
+    pub aloft: Option<i32>,
     /// The last number that a loss got; it only grows until the goggles are switched off
     pub losses: Option<i32>,
     pub signal: Option<i32>,
+    pub last: Last,
+    /// When this was written, ms since power-on, and whether that was a moment ago
+    pub at: Option<i64>,
+    pub is_fresh: bool,
+    /// Well after power-on, and still no word of this start that has its time: our part in DJI's user interface does not run
+    pub is_silent: bool,
     /// DJI's user interface, which writes the file
     pub pid: i32,
     pub aircraft: String,
@@ -86,22 +122,48 @@ impl DjiLink {
     /// warn, but not clear: who hangs does not say that nobody is there
     pub fn parse(text: &str, boot: &str, up: Option<i64>) -> Self {
         let link = Self::words(text, boot);
-        let at = field(text, "at").and_then(|at| at.parse::<i64>().ok()).filter(|at| *at > 0 && text.ends_with('\n'));
+        let its = of_boot(text, boot).filter(|text| text.ends_with('\n'));
+        let at = its.and_then(|text| field(text, "at")?.parse::<i64>().ok()).filter(|at| *at > 0);
         if up.zip(at).is_some_and(|(up, at)| FRESH.contains(&up.saturating_sub(at))) {
-            return link;
+            return Self { at, is_fresh: true, ..link };
         }
-        Self { linked: link.linked.filter(|is| *is), armed: link.armed.filter(|is| *is), lost: link.lost.filter(|n| *n > 0), heard: false, ..link }
+        Self {
+            linked: link.linked.filter(|is| *is),
+            armed: link.armed.filter(|is| *is),
+            lost: link.lost.filter(|n| *n > 0),
+            aloft: link.aloft.filter(|n| *n > 0),
+            heard: false,
+            at,
+            is_silent: at.is_none() && !boot.is_empty() && up.is_some_and(|up| up > SILENT_MS),
+            ..link
+        }
+    }
+
+    /// DJI's user interface goes round at this moment: what it is told, it does. A word that is old, or from nobody, is none
+    pub fn answers(text: &str, boot: &str, up: i64) -> bool {
+        let at = field(text, "at").and_then(|at| at.parse::<i64>().ok()).filter(|at| *at > 0 && text.ends_with('\n'));
+        at.is_some_and(|at| FRESH.contains(&up.saturating_sub(at))) && Self::words(text, boot).linked.is_some()
     }
 
     fn words(text: &str, boot: &str) -> Self {
         let Some(text) = of_boot(text, boot) else { return Self::default() };
         let lost = last(text, "lost", |n| n >= 0);
         let linked = yes_or_no(text, "linked");
+        let was_linked = linked == Some(true) || (linked.is_none() && yes_or_no(text, "was") == Some(true));
         Self {
+            last: match yes_or_no(text, "armed") {
+                Some(true) => Last::Armed,
+                _ if was_linked => Last::Linked,
+                _ => Last::Nobody,
+            },
+            at: None,
+            is_fresh: false,
+            is_silent: false,
             linked,
             armed: yes_or_no(text, "armed").filter(|armed| *armed || linked == Some(false)),
             heard: yes_or_no(text, "heard") == Some(true),
             lost,
+            aloft: last(text, "aloft", |n| n >= 0),
             losses: last(text, "losses", |n| n >= 0).max(lost),
             signal: bars(text),
             pid: last(text, "pid", |_| true).unwrap_or(0),
@@ -117,6 +179,45 @@ impl DjiLink {
             (None, _) | (_, None) => Ground::Unknown,
             (_, Some(lost)) if lost != 0 && lost != answered => Ground::Lost,
             _ => Ground::Free,
+        }
+    }
+
+    /// One was surely armed when it was lost, and the user has not answered for it
+    pub fn lost_armed(&self, answered: i32) -> bool {
+        self.linked != Some(true) && self.aloft.is_some_and(|n| n > answered)
+    }
+
+    /// What is left of it when nobody writes it any more. As with a word that is too old
+    pub fn of_a_dead_one(self) -> Self {
+        Self { last: self.last, at: self.at, is_silent: self.is_silent, aloft: self.aloft.filter(|n| *n > 0), ..Self::default() }
+    }
+
+    /// What stands against covering its picture, or anything else that does not touch the radio. After a loss only a sure "armed" locks.
+    /// No answer of DJI's user interface: its last sure word since power-on counts. `Unknown`: that was "linked", or
+    /// there was none at all, and the user has not answered: `answered` for the loss, `unsure` for the word of that time, 0 for none
+    pub fn screen(&self, answered: i32, unsure: Option<i64>) -> Ground {
+        let is_answered = self.lost.is_some_and(|n| n > 0 && n <= answered) || unsure == Some(self.at.unwrap_or(0));
+        match (self.linked, self.last) {
+            _ if self.lost_armed(answered) => Ground::Lost,
+            (Some(true), _) if self.is_fresh => Ground::Linked,
+            (_, Last::Nobody) if self.linked.is_none() && self.is_silent && !is_answered => Ground::Unknown,
+            (Some(false), _) | (_, Last::Nobody) => Ground::Free,
+            (_, Last::Armed) => Ground::Linked,
+            (_, Last::Linked) if is_answered => Ground::Free,
+            (_, Last::Linked) => Ground::Unknown,
+        }
+    }
+
+    /// For a plain setting of a guest of the web page, whose word no answer in front of the goggles is
+    pub fn screen_of_guest(&self) -> Ground {
+        Self { is_silent: false, ..self.clone() }.screen(0, None)
+    }
+
+    /// For the buttons of a guest of the web page, and for listening beside the picture: no answer now is `Unknown`, whatever was said before
+    pub fn screen_if_known(&self) -> Ground {
+        match self.ground(0) {
+            Ground::Unknown => Ground::Unknown,
+            _ => self.screen(0, None),
         }
     }
 }
@@ -145,6 +246,10 @@ impl Stands {
 /// The question; "all": only the last loss has a number
 pub const ASK: &str = "All DJI drones on the ground and disarmed?";
 pub const YES: &str = "All disarmed";
+/// Why something that covers DJI's picture is locked
+pub const LOST_ARMED: &str = "DJI drone lost while armed";
+/// Or waits for an answer: one was linked, and DJI's user interface tells nothing any more, or it never told anything
+pub const NO_ANSWER: &str = "DJI link unknown";
 
 #[cfg(test)]
 mod tests {
@@ -168,6 +273,69 @@ mod tests {
         assert_eq!((of("linked=0\n", 0), of("lost=0\n", 0), of("linked=-1\nlost=-1\n", 0)), (Ground::Unknown, Ground::Unknown, Ground::Unknown));
         assert_eq!(DjiLink::parse("boot=a\nlinked=0\nlost=0\nat=5000\n", "b", Some(5000)).ground(0), Ground::Unknown);
         assert_eq!(DjiLink::parse("linked=0\nlost=0\nat=5000\n", "", Some(5000)).ground(0), Ground::Unknown);
+    }
+
+    /// What does not take the radio waits only for one that was surely armed when it was lost
+    #[test]
+    fn what_stands_against_the_screen() {
+        let of = |text: &str, answered| DjiLink::parse(&format!("boot=a\n{text}at=5000\n"), "a", Some(5000)).screen(answered, None);
+        // one that is switched off with its motors off
+        let mini = "linked=0\narmed=-1\nlost=1\naloft=0\nlosses=1\nunit=0\nowes=1\ntype=126\naircraft=Mini 4 Pro\n";
+        assert_eq!((of(mini, 0), of(&mini.replace("aloft=0\n", ""), 0)), (Ground::Free, Ground::Free));
+        let armed = mini.replace("aloft=0", "aloft=1");
+        assert_eq!((of(&armed, 0), of(&armed, 1)), (Ground::Lost, Ground::Free));
+        assert_eq!((of("linked=1\nlost=0\naloft=0\n", 0), of("linked=-1\nlost=1\naloft=0\n", 0)), (Ground::Linked, Ground::Free));
+        let radio = DjiLink::parse(&format!("boot=a\n{mini}at=5000\n"), "a", Some(5000)).ground(0);
+        assert_eq!(radio, Ground::Lost, "who takes the radio asks all the same");
+    }
+
+    /// When DJI's screen program gives no answer: its last sure word since power-on
+    #[test]
+    fn the_last_sure_word_counts_for_the_screen() {
+        let at = |text: &str, up: i64, answered, unsure| DjiLink::parse(&format!("boot=a\npid=7\n{text}at=50000\n"), "a", Some(up)).screen(answered, unsure);
+        let of = |text: &str, answered| at(text, 50_000, answered, None);
+        assert_eq!(DjiLink::parse("", "a", Some(5)).screen(0, None), Ground::Free, "never linked");
+        assert_eq!(DjiLink::parse("boot=b\nlinked=1\nlost=0\nat=5\n", "a", Some(5)).screen(0, None), Ground::Free, "before power-on");
+        assert_eq!((of("linked=-1\nlost=0\n", 0), of("linked=-1\nlost=1\naloft=0\n", 0)), (Ground::Free, Ground::Free), "surely gone");
+        assert_eq!(at("linked=0\nlost=0\n", 90_000, 0, None), Ground::Free, "and an old word");
+        let was = "linked=-1\narmed=-1\nlost=1\naloft=0\nwas=1\n";
+        assert_eq!((of(was, 0), of(was, 1), at(was, 90_000, 0, None)), (Ground::Unknown, Ground::Free, Ground::Unknown), "linked: a question");
+        let old = "linked=1\narmed=-1\nlost=0\n";
+        assert_eq!((at(old, 90_000, 0, None), at(old, 90_000, 0, Some(50_000)), at(old, 90_000, 0, Some(4))), (Ground::Unknown, Ground::Free, Ground::Unknown));
+        assert_eq!(at(old, 50_000, 0, Some(50_000)), Ground::Linked, "it answers again");
+        assert_eq!((of(&was.replace("armed=-1", "armed=1"), 1), at(&old.replace("-1", "1"), 90_000, 0, None)), (Ground::Linked, Ground::Linked), "armed");
+        assert_eq!(of(&was.replace("aloft=0", "aloft=1"), 0), Ground::Lost);
+        let radio = |text: &str, up| DjiLink::parse(&format!("boot=a\n{text}at=50000\n"), "a", Some(up)).ground(0);
+        assert_eq!((radio(was, 50_000), radio("linked=-1\nlost=0\n", 50_000)), (Ground::Unknown, Ground::Unknown), "who takes the radio asks all the same");
+        let guest = |text: &str| DjiLink::parse(&format!("boot=a\n{text}at=50000\n"), "a", Some(50_000)).screen_if_known();
+        assert_eq!((DjiLink::default().screen_if_known(), guest("linked=-1\nlost=0\n")), (Ground::Unknown, Ground::Unknown), "a guest");
+        assert_eq!((guest("linked=0\nlost=0\n"), guest("linked=0\nlost=1\naloft=1\n")), (Ground::Free, Ground::Lost));
+    }
+
+    /// Our part in DJI's screen program does not run, or its file cannot be read
+    #[test]
+    fn no_word_at_all_is_asked_about_once() {
+        let late = SILENT_MS + 1;
+        let of = |text: &str, up, unsure| DjiLink::parse(text, "a", up).screen(0, unsure);
+        let (another, cut) = ("boot=b\nlinked=1\nlost=0\nat=70000\n", "boot=a\nlinked=-1\nlost=0\nat=70");
+        for none in ["", "\0\n", another, cut] {
+            assert_eq!((of(none, Some(SILENT_MS), None), of(none, None, None)), (Ground::Free, Ground::Free), "{none:?}: it has only begun");
+            assert_eq!((of(none, Some(late), None), of(none, Some(late), Some(0))), (Ground::Unknown, Ground::Free), "{none:?}");
+            assert_eq!(DjiLink::parse(none, "a", Some(late)).of_a_dead_one().screen(0, None), Ground::Unknown, "{none:?}");
+        }
+        assert_eq!(of("boot=a\nlinked=0\nlost=0\nat=5\n", Some(late), None), Ground::Free, "an old word is one");
+        assert_eq!(of("boot=a\nlinked=1\nlost=0\nat=5\n", Some(late), Some(0)), Ground::Unknown, "no answer to one that was linked");
+        assert_eq!(of("boot=a\narmed=1\n", Some(late), Some(0)), Ground::Linked, "armed");
+        let guest = |text: &str| DjiLink::parse(text, "a", Some(late)).screen_of_guest();
+        assert_eq!((guest(""), guest("boot=a\nlinked=1\nlost=0\nat=5\n")), (Ground::Free, Ground::Unknown), "a guest's plain setting: as before");
+    }
+
+    #[test]
+    fn whether_djis_part_answers() {
+        let is = |text: &str| DjiLink::answers(text, "a", 60_000);
+        let all = ["boot=a\nlinked=0\nat=50000\n", "boot=a\nlinked=1\nat=60000\n", "boot=a\nlinked=0\nat=49999\n", "boot=a\nlinked=-1\nat=60000\n"];
+        assert_eq!(all.map(is), [true, true, false, false]);
+        assert_eq!(["boot=b\nlinked=0\nat=60000\n", "boot=a\nlinked=0\nat=60000", "boot=a\nlinked=0\n", ""].map(is), [false; 4]);
     }
 
     #[test]

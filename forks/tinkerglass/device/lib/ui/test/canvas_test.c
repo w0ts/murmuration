@@ -6,13 +6,17 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
+#include "tg_popup.h"
 #include "tg_ui.h"
 
 static size_t drawn(const uint32_t *px) {
@@ -88,7 +92,36 @@ static int lock_race(void) {
     return 0;
 }
 
+/* Somebody waits for the next page: he goes on with it, and not when his time is up. */
+enum { WAITS_MS = 3000 };
+static int64_t ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+static void *waits(void *file) {
+    static int64_t took;
+    const tg_popup_hdr *h = file;
+    const int64_t began = ms_now();
+    tg_popup_wait(h, h->seq, WAITS_MS);
+    took = ms_now() - began;
+    return &took;
+}
+static int wake(void) {
+    char name[512];
+    tg_ui *ui = tg_ui_open_popup_at("wake", 0, 0, 64, 64);
+    snprintf(name, sizeof name, "%s/display/popup", getenv("TG_RUN_ROOT"));
+    const int fd = open(name, O_RDONLY);
+    void *file = fd < 0 ? MAP_FAILED : mmap(NULL, sizeof(tg_popup_hdr), PROT_READ, MAP_SHARED, fd, 0), *took;
+    pthread_t th;
+    if (!ui || file == MAP_FAILED || pthread_create(&th, NULL, waits, file)) { puts("no popup"); return 1; }
+    usleep(200000);
+    tg_ui_rect(ui, 4, 4, 20, 20, 4, 0xffff0000u);
+    const int r = tg_ui_present(ui);
+    pthread_join(th, &took);
+    printf("present=%d woken=%d\n", r, *(int64_t *)took < WAITS_MS / 2);
+    tg_ui_close(ui);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "wake")) return wake();
     if (argc == 2 && !strcmp(argv[1], "race")) return lock_race();
     tg_ui *ui = tg_ui_open_canvas("canvas-test");
     if (!ui) { puts("open failed"); return 1; }

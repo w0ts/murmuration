@@ -4,6 +4,8 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +45,45 @@ const char *tgc_current_dir(void) {
         dir = env && *env ? env : TG_PATH_CURRENT;
     }
     return dir;
+}
+
+/* The folder of module `name` (len characters) while it runs, below TGC_PATH_MODULES. */
+static int module_dir(const char *name, size_t len, char *dir, size_t n) {
+    char p[TGC_PATH_MAX], line[512];
+    FILE *f = fopen(tgc_join(p, sizeof p, TG_PATH_RUN, TGC_FILE_MODULES), "re");
+    int found = 0;
+    while (f && !found && fgets(line, sizeof line, f)) {
+        char is[64], at[80], how[8], more;
+        found = sscanf(line, "module %63s %79s %7s %c", is, at, how, &more) == 3 && !strcmp(how, "runs") && strlen(is) == len &&
+                !strncmp(is, name, len) && tgc_valid_token(at, sizeof at - 1);
+        if (found) snprintf(dir, n, "%s/%s", is, at);
+    }
+    if (f) fclose(f);
+    return found;
+}
+
+/* "core/<x>": the module's, when it has that file; else the version's own */
+static int core_file(char *out, size_t n, const char *rel) {
+    char dir[160], real[TGC_PATH_MAX];
+    if (strncmp(rel, TGC_MODULE_CORE "/", strlen(TGC_MODULE_CORE "/")) || !module_dir(TGC_MODULE_CORE, strlen(TGC_MODULE_CORE), dir, sizeof dir)) return 0;
+    snprintf(out, n, "%s/%s%s", TGC_PATH_MODULES, dir, rel + strlen(TGC_MODULE_CORE));
+    return access(tgc_path(real, sizeof real, out), F_OK) == 0;
+}
+
+char *tgc_installed(char *out, size_t n, const char *rel) {
+    char dir[160];
+    const char *name = strncmp(rel, "mods/", 5) ? NULL : rel + 5;
+    const size_t len = name ? strcspn(name, "/") : 0;
+    if (core_file(out, n, rel)) return out;
+    if (name && module_dir(name, len, dir, sizeof dir)) snprintf(out, n, "%s/%s%s", TGC_PATH_MODULES, dir, name + len);
+    else snprintf(out, n, "%s/%s", tgc_current_dir(), rel);
+    return out;
+}
+
+int tgc_modules_list(char *out, size_t n, const char *file) {
+    char name[64];
+    snprintf(name, sizeof name, "%s.%s", TGC_FILE_MODULES, file);
+    return access(tgc_join(out, n, TG_PATH_RUN, name), R_OK) == 0;
 }
 
 char *tgc_path(char *out, size_t n, const char *abs) {
@@ -639,7 +680,7 @@ int tgc_valid_relpath(const char *p) {
 static int cfg_schema(char *buf, size_t n) {
     char p[TGC_PATH_MAX], abs[TGC_PATH_MAX];
     snprintf(abs, sizeof abs, "%s/%s", tgc_current_dir(), TG_FILE_SETTINGS);
-    tgc_path(p, sizeof p, abs);
+    if (!tgc_modules_list(p, sizeof p, TG_FILE_SETTINGS)) tgc_path(p, sizeof p, abs);
     return tgc_read(p, buf, n) < 0 ? -1 : 0;
 }
 
@@ -683,7 +724,18 @@ static int cfg_each(const char *mod, int (*fn)(const tgc_cfg_field *, const char
             char want[160];
             snprintf(want, sizeof want, "live\t%s\t%s", t[1], f.key);
             size_t wl = strlen(want);
-            if (next && !strncmp(next, want, wl) && (next[wl] == '\n' || next[wl] == 0)) f.live = 1;
+            const char *more = next;
+            if (more && !strncmp(more, want, wl) && (more[wl] == '\n' || more[wl] == 0)) {
+                f.live = 1;
+                more = more[wl] ? more + wl + 1 : NULL;
+            }
+            /* and the value while nobody knows what was stored: "unsure\t<mod>\t<key>\t<value>" */
+            snprintf(want, sizeof want, "unsure\t%s\t%s\t", t[1], f.key);
+            wl = strlen(want);
+            if (more && !strncmp(more, want, wl)) {
+                f.has_unsure = 1;
+                cfg_copy(f.unsure, sizeof f.unsure, more + wl, strcspn(more + wl, "\n"));
+            }
             r = fn(&f, t[1], ctx);
         }
         line = next;
@@ -774,12 +826,75 @@ int tgc_cfg_normalize(const tgc_cfg_field *f, const char *v, char *out, size_t n
             if (!strcmp(tmp, v)) { snprintf(out, n, "%s", v); return 0; }
     } else {
         size_t k = 0;
-        for (const char *s = v; *s && k + 1 < n; s++) out[k++] = *s == '\n' || *s == '\r' ? ' ' : *s;
+        const char *s = v;
+        for (; *s && k + 1 < n; s++) out[k++] = *s == '\n' || *s == '\r' ? ' ' : *s;
+        if (*s) while (k && ((unsigned char)*s & 0xc0) == 0x80) s--, k--;     /* cut before a character, not in one */
         if (n) out[k] = 0;
         return 0;
     }
     snprintf(out, n, "%s", f->def);
     return 1;
+}
+
+/* ---- a damaged file ---- */
+
+/* 1: the open file `a` and the one called `name` hold the same; 0 not, or not to be read */
+static int same_as(int a, const char *name) {
+    char x[1024], y[1024];
+    int b = open(name, O_RDONLY | O_NONBLOCK | O_CLOEXEC), same = b >= 0;
+    for (off_t at = 0; same;) {
+        ssize_t n = pread(a, x, sizeof x, at), m = pread(b, y, sizeof y, at);
+        same = n >= 0 && n == m && !memcmp(x, y, (size_t)n);
+        if (n <= 0) break;
+        at += n;
+    }
+    if (b >= 0) close(b);
+    return same;
+}
+
+static int copy_whole(int from, const char *tmp, const char *to, mode_t mode) {
+    char b[1024];
+    ssize_t n = 0;
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600), ok = fd >= 0;
+    for (off_t at = 0; ok && (n = pread(from, b, sizeof b, at)) > 0; at += n) ok = write_all(fd, b, (size_t)n) == 0;
+    ok = ok && n == 0 && fchmod(fd, mode) == 0 && fsync(fd) == 0 && rename(tmp, to) == 0;
+    int err = errno;
+    if (fd >= 0) close(fd);
+    if (!ok) unlink(tmp);
+    errno = err;
+    return ok ? 0 : -1;
+}
+
+/* What the open file `from` holds, beside `path`: .broken, .broken2 to .broken99, as Home names them (home/src/notes.rs).
+ * None is written over, and none is made when one of them holds the same. 0, or -1 with errno. */
+static int copy_beside(const char *path, int from) {
+    char to[TGC_PATH_MAX + 16], tmp[TGC_PATH_MAX + 32], dir[TGC_PATH_MAX];
+    struct stat st, is;
+    off_t was;
+    int i = 1;
+    if (fstat(from, &st) < 0) return -1;
+    for (;; i++) {
+        if (i == 100) { errno = EEXIST; return -1; }
+        char n[12] = "";
+        if (i > 1) snprintf(n, sizeof n, "%d", i);
+        snprintf(to, sizeof to, "%s.broken%s", path, n);
+        if (lstat(to, &is) < 0) {
+            if (errno == ENOENT) break;
+            return -1;
+        }
+        if (S_ISREG(is.st_mode) && is.st_size == st.st_size && same_as(from, to)) return 0;
+    }
+    snprintf(tmp, sizeof tmp, "%s.copy.%d", path, (int)getpid());
+    if (copy_whole(from, tmp, to, st.st_mode & 0777) < 0) {
+        int fd = tgc_is_full(errno) ? tgc_spare_give(path, (size_t)st.st_size, &was) : -1;
+        if (fd < 0) return -1;
+        int rc = copy_whole(from, tmp, to, st.st_mode & 0777);
+        tgc_spare_back(fd, was);
+        if (rc < 0) return -1;
+    }
+    tgc_log('W', "config", "%s was damaged, a copy is in %s", path, to);
+    dir_of(path, dir, sizeof dir);
+    return tgc_fsync_dir(dir);
 }
 
 static void cfg_path(const char *mod, char *out, size_t n) {
@@ -802,12 +917,52 @@ static int cfg_stored(const char *text, const char *key, char *out, size_t n) {
     return 0;
 }
 
+/* What the setting has while nobody can tell what was stored. Its unsure value is of a list that somebody made: when it is none, a
+ * switch is off, and another one has the stored value (NULL: none) if it is one, else its first or lowest; never the default */
+static void cfg_unsure(const tgc_cfg_field *f, const char *stored, char *out, size_t n) {
+    if (!tgc_cfg_normalize(f, f->unsure, out, n)) return;
+    if (!strcmp(f->type, "bool")) { snprintf(out, n, "0"); return; }
+    if (stored && !tgc_cfg_normalize(f, stored, out, n)) return;
+    char least[TGC_CFG_VALUE] = "";
+    cfg_opt(f->opts, 0, least, sizeof least);
+    snprintf(out, n, "%s", least);
+}
+
+/* 1: something has this name, also a link that leads to nothing */
+static int cfg_is_there(const char *p) {
+    struct stat st;
+    return lstat(p, &st) == 0 || errno != ENOENT;
+}
+
+/* A line of a settings file: key=value, a comment, or nothing but spaces. Flash that lost its power gives zeros, or ones */
+static int cfg_is_line(const char *l, size_t n) {
+    size_t at = 0;
+    for (size_t i = 0; i < n; i++) {
+        const unsigned char c = (unsigned char)l[i];
+        if ((c < ' ' && c != '\t' && c != '\r') || c >= 0xf8) return 0;
+    }
+    while (at < n && strchr(" \t\r", l[at])) at++;
+    return at == n || l[at] == '#' || memchr(l, '=', n) != NULL;
+}
+
+/* 1: all of the n bytes are such lines, each with its end. An empty file is what a power cut leaves, too */
+static int cfg_is_whole(const char *text, size_t n) {
+    if (!n || text[n - 1] != '\n') return 0;
+    for (size_t at = 0; at < n;) {
+        const size_t len = (size_t)((const char *)memchr(text + at, '\n', n - at) - (text + at));
+        if (!cfg_is_line(text + at, len)) return 0;
+        at += len + 1;
+    }
+    return 1;
+}
+
 int tgc_cfg_get_many(const char *mod, int count, const char *const *keys, char *const *out, size_t n) {
     enum { MAXK = 32 };
     if (count < 0 || count > MAXK || (count && (!keys || !out)) || !n) { errno = EINVAL; return -1; }
     char p[TGC_PATH_MAX], text[8192], v[TGC_CFG_VALUE];
     cfg_path(mod, p, sizeof p);
-    int read = tgc_read(p, text, sizeof text) >= 0;
+    const long got = tgc_read(p, text, sizeof text);
+    const int read = got >= 0, sure = read ? (size_t)got + 1 < sizeof text && cfg_is_whole(text, (size_t)got) : errno == ENOENT && !cfg_is_there(p);
     for (int i = 0; i < count; i++) {
         if (!keys[i] || !out[i]) { errno = EINVAL; return -1; }
         int have = read && cfg_stored(text, keys[i], v, sizeof v);
@@ -818,7 +973,8 @@ int tgc_cfg_get_many(const char *mod, int count, const char *const *keys, char *
                 strcpy(v, "0");
                 have = 1;
             }
-            tgc_cfg_normalize(&f, have ? v : f.def, out[i], n);
+            const int none = tgc_cfg_normalize(&f, have ? v : f.def, out[i], n);
+            if (f.has_unsure && (!sure || (have && none))) cfg_unsure(&f, have ? v : NULL, out[i], n);
         } else {
             if (!have) { errno = ENOENT; return -1; }
             snprintf(out[i], n, "%s", v);
@@ -832,6 +988,166 @@ int tgc_cfg_get(const char *mod, const char *key, char *out, size_t n) {
     const char *keys[] = { key };
     if (tgc_cfg_get_many(mod, 1, keys, values, n) < 0) return -1;
     return (int)strlen(out);
+}
+
+/* The file's good lines, to be written again: a missing one is empty, one that cannot be read is an error. Of a damaged
+ * one (another line in it, no end to its last one, or longer than what its readers see of it) there is a copy beside it then.
+ * need: the room that new lines take. 0, 1: it was damaged, or -1 with errno. */
+static int cfg_take(const char *path, char *text, size_t n, size_t need) {
+    size_t got = 0, used = 0;
+    ssize_t r = 0;
+    char more;
+    text[0] = 0;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? cfg_is_there(path) : -1;
+    while (got + 1 < n && ((r = read(fd, text + got, n - 1 - got)) > 0 || (r < 0 && errno == EINTR))) got += r > 0 ? (size_t)r : 0;
+    while (r > 0 && (r = read(fd, &more, 1)) < 0 && errno == EINTR) r = 1;
+    if (r < 0) { int err = errno; close(fd); errno = err; return -1; }
+    const int cut = r > 0;
+    const size_t most = !cut ? n - 1 : need < n - 1 ? n - 1 - need : 0;
+    int damaged = cut || !got;
+    for (size_t at = 0; at < got;) {
+        const char *nl = memchr(text + at, '\n', got - at);
+        const size_t len = nl ? (size_t)(nl - (text + at)) : got - at, whole = len + (nl != NULL);
+        if (!nl) damaged = 1;           /* cut off: its value may be, too, but it is what counts now */
+        if (!cfg_is_line(text + at, len)) damaged = 1;
+        else if ((nl || !cut) && used + whole <= most) { memmove(text + used, text + at, whole); used += whole; }
+        at += whole;
+    }
+    text[used] = 0;
+    const int rc = !damaged ? 0 : got && copy_beside(path, fd) < 0 ? -1 : 1, err = errno; /* of an empty one there is nothing to copy */
+    close(fd);
+    errno = err;
+    return rc;
+}
+
+/* The lines of the settings with an unsure value, but for those that are set now */
+struct cfg_closed { const char *const *keys, *was; int count, full; char text[2048]; size_t len; };
+static int cfg_closed_fn(const tgc_cfg_field *f, const char *mod, void *ctx) {
+    (void)mod;
+    struct cfg_closed *c = ctx;
+    if (!f->has_unsure) return 0;
+    for (int i = 0; i < c->count; i++) if (!strcmp(c->keys[i], f->key)) return 0;
+    char v[TGC_CFG_VALUE], stored[TGC_CFG_VALUE];
+    cfg_unsure(f, cfg_stored(c->was, f->key, stored, sizeof stored) ? stored : NULL, v, sizeof v);
+    const int w = snprintf(c->text + c->len, sizeof c->text - c->len, "%s=%s\n", f->key, v);
+    if (w < 0 || (size_t)w >= sizeof c->text - c->len) return c->full = 1;
+    c->len += (size_t)w;
+    return 0;
+}
+
+/* 1: this line of a settings file is about a key in the lines `of` */
+static int cfg_is_in(const char *of, const char *line) {
+    const size_t n = strcspn(line, "=") + 1;
+    if (!line[n - 1]) return 0;
+    for (const char *l = of; *l; l += strcspn(l, "\n") + 1) if (!strncmp(l, line, n)) return 1;
+    return 0;
+}
+
+/* 1: UTF-8 without control characters. Anything else in the file would make all of it count as damaged, here or for another reader */
+static int cfg_is_text(const char *v) {
+    const unsigned char *s = (const unsigned char *)v;
+    while (*s) {
+        const unsigned c = *s++;
+        if (c < 0x80) {
+            if (c < ' ' || c == 0x7f) return 0;
+            continue;
+        }
+        const int more = c >= 0xc2 && c < 0xe0 ? 1 : c >= 0xe0 && c < 0xf0 ? 2 : c >= 0xf0 && c < 0xf5 ? 3 : 0;
+        if (!more) return 0;
+        unsigned u = c & (0x3fu >> more);
+        for (int i = 0; i < more; i++) {
+            if ((*s & 0xc0) != 0x80) return 0;
+            u = u << 6 | (*s++ & 0x3fu);
+        }
+        if (u < 0xa0 || (more == 2 && u < 0x800) || (u >= 0xd800 && u < 0xe000) || (more == 3 && u < 0x10000) || u > 0x10ffff) return 0;
+    }
+    return 1;
+}
+
+/* One writer at a time. Whoever holds it reads and writes one small file, so one that hangs is not waited for: nothing is written
+ * then. Its lock stays its own, and goes with it. The lock's file (close it), or -1 with errno, ETIMEDOUT for a lock that is held */
+#define CFG_LOCK_MS 3000
+static int cfg_lock(void) {
+    char p[TGC_PATH_MAX];
+    const int64_t end = tgc_mono_ms() + CFG_LOCK_MS;
+    const int fd = open(tgc_join(p, sizeof p, TG_PATH_CONFIG, ".lock"), O_RDONLY | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    while (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+        int err = errno;
+        if (err == EINTR) continue;
+        if (err == EWOULDBLOCK && tgc_mono_ms() < end) { tgc_sleep_ms(10); continue; }
+        if (err == EWOULDBLOCK) {
+            err = ETIMEDOUT;
+            tgc_log('W', "config", "another writer has held %s for %d s: nothing is saved", p, CFG_LOCK_MS / 1000);
+        }
+        close(fd);
+        errno = err;
+        return -1;
+    }
+    return fd;
+}
+
+/* The process in "<base>.tmp.<pid>" or "<base>.copy.<pid>", and how long base is. 0: another name */
+static pid_t left_of(const char *name, size_t *base) {
+    const char *dot = strrchr(name, '.');
+    if (!dot || dot[1] < '1' || dot[1] > '9') return 0;
+    char *end;
+    errno = 0;
+    const long pid = strtol(dot + 1, &end, 10);
+    if (*end || errno || pid > INT32_MAX) return 0;
+    static const char *const kinds[] = { ".tmp", ".copy" };
+    for (int i = 0; i < 2; i++) {
+        const size_t k = strlen(kinds[i]), n = (size_t)(dot - name);
+        if (n > k && !memcmp(dot - k, kinds[i], k)) { *base = n - k; return (pid_t)pid; }
+    }
+    return 0;
+}
+
+/* names NULL: any mod's settings */
+static int is_ours(const char *name, size_t n, const char *const *names) {
+    char is[128];
+    if (n >= sizeof is) return 0;
+    snprintf(is, sizeof is, "%.*s", (int)n, name);
+    for (; names && *names; names++) if (!strcmp(is, *names)) return 1;
+    if (names || n <= 5 || strcmp(is + n - 5, ".conf")) return 0;
+    is[n - 5] = 0;
+    return tgc_valid_token(is, 63);
+}
+
+/* 1: no part of dir below our own root is a link */
+static int is_itself(const char *dir) {
+    static const char root[] = TG_PATH_DATA_ROOT;
+    char a[TGC_PATH_MAX], top[PATH_MAX], is[PATH_MAX], want[PATH_MAX + TGC_PATH_MAX];
+    if (strncmp(dir, root, sizeof root - 1) || !realpath(tgc_path(a, sizeof a, root), top) || !realpath(tgc_path(a, sizeof a, dir), is)) return 0;
+    snprintf(want, sizeof want, "%s%s", top, dir + sizeof root - 1);
+    return !strcmp(is, want);
+}
+
+static void clear_left(const char *dir, const char *const *names) {
+    char p[TGC_PATH_MAX];
+    if (!is_itself(dir)) return;
+    const int fd = open(tgc_path(p, sizeof p, dir), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    DIR *d = fd < 0 ? NULL : fdopendir(fd);
+    if (!d) { if (fd >= 0) close(fd); return; }
+    int gone = 0;
+    for (const struct dirent *e; (e = readdir(d));) {
+        struct stat st;
+        size_t base;
+        const pid_t pid = left_of(e->d_name, &base);
+        if (!pid || !is_ours(e->d_name, base, names)) continue;
+        if (fstatat(fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) < 0 || !S_ISREG(st.st_mode)) continue;
+        if (kill(pid, 0) == 0 || errno != ESRCH) continue;      /* it may be writing it now */
+        gone += unlinkat(fd, e->d_name, 0) == 0;
+    }
+    closedir(d);
+    if (gone) tgc_log('I', "config", "%d unfinished file%s cleared in %s", gone, gone == 1 ? "" : "s", p);
+}
+
+void tgc_cfg_clear_left(void) {
+    static const char *const analog[] = { "analog.conf", "picture.conf", NULL };
+    clear_left(TG_PATH_CONFIG, NULL);
+    clear_left(TG_PATH_ANALOG_DIR, analog);
 }
 
 int tgc_cfg_set(const char *mod, int count, const char *const *keys, const char *const *values,
@@ -849,17 +1165,33 @@ int tgc_cfg_set(const char *mod, int count, const char *const *keys, const char 
             return -1;
         }
         if (!values[i]) { errno = EINVAL; return -1; }
+        if (!strcmp(f[i].type, "string") && !cfg_is_text(values[i])) { errno = EILSEQ; return -1; }
         tgc_cfg_normalize(&f[i], values[i], val[i], sizeof val[i]);
     }
-    char dir[TGC_PATH_MAX], lock[TGC_PATH_MAX], p[TGC_PATH_MAX];
+    struct cfg_closed closed = { .keys = keys, .was = "", .count = count };
+    cfg_each(mod, cfg_closed_fn, &closed); /* how long they are */
+    char dir[TGC_PATH_MAX], p[TGC_PATH_MAX];
     tgc_path(dir, sizeof dir, TG_PATH_CONFIG);
     tgc_mkdirs(dir, 0755);
-    tgc_join(lock, sizeof lock, TG_PATH_CONFIG, ".lock");
-    int lfd = open(lock, O_RDONLY | O_CREAT | O_CLOEXEC, 0644);
-    if (lfd >= 0) flock(lfd, LOCK_EX);
+    const int lfd = cfg_lock(), locked = errno;
     cfg_path(mod, p, sizeof p);
-    char old[8192] = "", out[8192], cur[TGC_CFG_VALUE];
-    tgc_read(p, old, sizeof old);
+    char old[8192], out[8192], cur[TGC_CFG_VALUE];
+    size_t need = sizeof "hotspot_5g=0\n" + closed.len;
+    for (int i = 0; i < count; i++) need += strlen(keys[i]) + strlen(val[i]) + 2;
+    /* without the lock another writer's change could be lost, and what cannot be read is not written over */
+    if (lfd < 0) errno = locked;
+    const int took = lfd < 0 ? -1 : cfg_take(p, old, sizeof old, need);
+    if (took > 0) {
+        closed.was = old;
+        closed.len = 0;
+        cfg_each(mod, cfg_closed_fn, &closed);
+    }
+    if (took < 0 || (took && closed.full)) {
+        int err = took < 0 ? errno : EFBIG;
+        if (lfd >= 0) close(lfd);
+        errno = err;
+        return -1;
+    }
     for (int i = 0; i < count && reload; i++) {
         if (f[i].live) continue;
         int had = cfg_stored(old, keys[i], cur, sizeof cur);
@@ -878,6 +1210,7 @@ int tgc_cfg_set(const char *mod, int count, const char *const *keys, const char 
             len = (size_t)snprintf(out, sizeof out, "hotspot_5g=0\n");
     }
     int done[MAXK] = { 0 }, rc;
+    if (!took) closed.text[closed.len = 0] = 0;
     char *line = old;
     while (line && *line && len < sizeof out) {
         char *nl = strchr(line, '\n');
@@ -887,15 +1220,18 @@ int tgc_cfg_set(const char *mod, int count, const char *const *keys, const char 
             size_t kl = strlen(keys[i]);
             if (!strncmp(line, keys[i], kl) && line[kl] == '=') mine = i;
         }
-        if (mine < 0) { if (*line) len += (size_t)snprintf(out + len, sizeof out - len, "%s\n", line); }
+        if (mine < 0) { if (*line && !cfg_is_in(closed.text, line)) len += (size_t)snprintf(out + len, sizeof out - len, "%s\n", line); }
         else if (!done[mine]++) len += (size_t)snprintf(out + len, sizeof out - len, "%s=%s\n", keys[mine], val[mine]);
         line = nl ? nl + 1 : NULL;
     }
     for (int i = 0; i < count && len < sizeof out; i++)
         if (!done[i]) len += (size_t)snprintf(out + len, sizeof out - len, "%s=%s\n", keys[i], val[i]);
+    if (closed.len && len < sizeof out) len += (size_t)snprintf(out + len, sizeof out - len, "%s", closed.text);
     if (len >= sizeof out) { errno = EFBIG; rc = -1; }
     else rc = tgc_write_atomic(p, out, len, 0644);
-    if (lfd >= 0) close(lfd);
+    int err = errno;
+    close(lfd);
+    errno = err;
     return rc;
 }
 

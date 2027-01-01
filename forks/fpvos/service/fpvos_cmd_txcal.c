@@ -7,6 +7,9 @@
  * and prints measured-minus-intended start for each shot plus a linear fit against the wait.
  * The intercept is the correction to add to contract.json s2dsp.l1c_lite_rfc_latency_ticks; slope ~0.
  *
+ * N3: none of this measures anything. Antennas 0/1 are on the chip that transmits and are muted during the burst,
+ * and 2/3 are not captured (the L1C receives 0 and 1 and hands out antenna 0 instead).
+ *
  *   fpvos_view tx-cal [--live-tx] [--tx-gain=0x00] [--channel=N] [--ant-rx=3] [--shots=5]
  *                     [--latency=TICKS] [--assets=DIR] [--no-lock] [--frames=48]
  *                     [--wait=TICKS] [--burst=SAMPLES] [--gap-ms=300] [--no-txdfe]
@@ -38,6 +41,7 @@
 
 #include "ar8030_tx.h"
 #include "fpvos_goggles_heat.h"
+#include "fpvos_join_defaults.h"
 #include "fpvos_link.h"
 #include "fpvos_reply.h"
 #include "fpvos_rx.h"
@@ -88,7 +92,7 @@ static int cmp_dbl(const void *a, const void *b) {
 }
 
 static double g_txcal_tone_hz = 250e3;
-static double g_txcal_amp = 1800.0;
+static double g_txcal_amp = FPVOS_TX_LIMIT_RMS < 1800 ? FPVOS_TX_LIMIT_RMS : 1800; /* a tone's rms too */
 static const char *g_txcal_wave = NULL; /* --wave=FILE: raw complex int16 samples at FPVOS_REPLY_TX_HZ to play instead */
 
 /* Test waveform: with --assets a reply to address 0, else a +g_txcal_tone_hz tone burst. */
@@ -364,8 +368,12 @@ int cmd_tx_cal(int argc, char **argv) {
     ar8030_s2_rfc_tx_fe_opts fe;
     memset(&fe, 0, sizeof fe);
     fe.fem_bank1_en = 1u;
-    fe.fem_bank1_tx = 0x57u;
-    fe.fem_bank1_rx = 0x4bu;
+    fe.fem_bank1_tx = AR8030_S2_FEM_5G_TX;
+    fe.fem_bank1_rx = AR8030_S2_FEM_5G_RX;
+    fe.tx_off_first = TG_S2DSP_BOARD_N3;
+#if TG_S2DSP_BOARD_N3
+    fe.rx_off = 2u; /* ant 0/1 are on the chip that transmits */
+#endif
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--live-tx")) live_tx = 1;
         else if (!strcmp(argv[i], "--no-lock")) try_lock = 0;
@@ -376,7 +384,7 @@ int cmd_tx_cal(int argc, char **argv) {
                 fe.fem_bank2_en = 1u; fe.fem_bank2_tx = (uint8_t)t2; fe.fem_bank2_rx = (uint8_t)r2;
             }
         }
-        else if (!strcmp(argv[i], "--rx-off")) fe.rx_off = 1u;
+        else if (!strcmp(argv[i], "--rx-off")) fe.rx_off = TG_S2DSP_BOARD_N3 ? 2u : 1u;
         else if (!strcmp(argv[i], "--env")) g_txcal_env = 1;
         else if (!strcmp(argv[i], "--dump-prog")) dump_prog = 1;
         else if (!strncmp(argv[i], "--prog=", 7)) {
@@ -444,6 +452,9 @@ int cmd_tx_cal(int argc, char **argv) {
             tx_pwr_dbm = atof(argv[i] + 11);
         } else if (!strncmp(argv[i], "--tx-cap=", 9)) {
             tx_cap_dbm = atof(argv[i] + 9);
+        } else {
+            fprintf(stderr, "tx-cal: unknown option %s\n", argv[i]);
+            return 2;
         }
     }
     if (n_shots < 1) n_shots = 1;
@@ -457,6 +468,27 @@ int cmd_tx_cal(int argc, char **argv) {
         return 2;
     }
 
+    if (TG_S2DSP_BOARD_N3 && fe.fem_bank2_en) {
+        fprintf(stderr, "tx-cal: GPIO bank 2 is for the Goggles 3\n");
+        return 2;
+    }
+    if (!fpvos_tx_gain_allowed(tx_gain, TG_S2DSP_BOARD_N3)) {
+        fprintf(stderr, "tx-cal: --tx-gain above 0x%02x is not allowed on these goggles (contract.json: tx_safe_gain_max)\n",
+                (unsigned)TG_S2DSP_TX_SAFE_GAIN_MAX);
+        return 2;
+    }
+    if (live_tx && !TG_S2DSP_TX_LIVE) {
+        fprintf(stderr, "tx-cal: transmitting is not enabled on these goggles (contract.json: tx_live)\n");
+        return 2;
+    }
+    if (live_tx && g_txcal_wave && !TG_S2DSP_BOARD_N3) {
+        fprintf(stderr, "tx-cal: --wave is not sent on these goggles: nobody knows how loud the file is\n");
+        return 2;
+    }
+    if (live_tx && FPVOS_TX_LOCKED) {
+        fprintf(stderr, "tx-cal: refusing --live-tx: locked in this build (include/fpvos_tx_lock.h)\n");
+        return 2;
+    }
     size_t ap_len = 0, l1c_len = 0;
     uint8_t *ap = fpvos_load_ap_image(&ap_len), *l1c = fpvos_load_l1c_image(&l1c_len);
     if (!ap || !l1c) {
@@ -467,6 +499,7 @@ int cmd_tx_cal(int argc, char **argv) {
     s2_load_plan plan = { .ap = ap, .ap_len = ap_len, .l1c = l1c, .l1c_len = l1c_len };
 
     int rc = 1;
+    int n_sent = 0; /* bursts that ran: all the N3 can tell */
     uint32_t freq_mhz = open8030_channel_freq_khz(ch) / 1000u;
     ar8030_ci16 *wave = calloc(FPVOS_REPLY_OUT_SAMPLES, sizeof *wave);
     txcal_cap cap = { malloc((size_t)n_frames * S2_FIQ_SLOT_BYTES), 0u };
@@ -484,7 +517,7 @@ int cmd_tx_cal(int argc, char **argv) {
     }
 
     if (live_tx) {
-        /* the second stop, as before a receiver (join_soc_refuses()) */
+        /* the second stop, as before a receiver (join_heat_refuses()) */
         if (fpvos_soc_stops(fpvos_soc_hottest(FPVOS_SOC_DIR), 0)) {
             fprintf(stderr, "tx-cal: refusing --live-tx: the goggles' main chip is too hot\n");
             goto restore;
@@ -495,7 +528,7 @@ int cmd_tx_cal(int argc, char **argv) {
         }
         int32_t cap_hdb = (int32_t)llround(tx_cap_dbm * 2.0);
         if (cap_hdb < FPVOS_TX_MIN_PWR_HDB) cap_hdb = FPVOS_TX_MIN_PWR_HDB;
-        if (cap_hdb > TG_S2DSP_TX_PWR_MAX_CAP_HDB) cap_hdb = TG_S2DSP_TX_PWR_MAX_CAP_HDB;
+        if (cap_hdb > FPVOS_TX_MAX_CAP_HDB) cap_hdb = FPVOS_TX_MAX_CAP_HDB;
         struct fpvos_l1c_tx_tlm tx_tlm;
         memset(&tx_tlm, 0, sizeof tx_tlm);
         if (s2_bridge_tx_pwr_init(reg_blk, cap_hdb, &tx_tlm, 3000) != 0) {
@@ -503,7 +536,7 @@ int cmd_tx_cal(int argc, char **argv) {
                     tx_tlm.valid_mask, tx_tlm.temp_flags);
             goto restore;
         }
-        uint8_t tx_ant = (fe.fem_bank2_en && fe.fem_bank2_tx == 0x01u) ? 2u : 0u;
+        uint8_t tx_ant = (fe.fem_bank2_en && (fe.fem_bank2_tx & 0x01u)) ? 2u : 0u;
         int32_t req_hdb = (int32_t)llround(tx_pwr_dbm * 2.0);
         if (req_hdb < -20) req_hdb = -20;
         if (req_hdb > 62) req_hdb = 62;
@@ -551,6 +584,8 @@ int cmd_tx_cal(int argc, char **argv) {
     printf("tx-cal: CH %u (%u MHz) %s gain=0x%02x rx_ant=%u latency=%d ticks, %s\n", ch, freq_mhz,
            live_tx ? "LIVE-TX (Band4 min-gain, chain 0)" : "DRYRUN (RF OFF)", tx_gain, ant_rx, latency,
            rt ? "rhythm locked: firing in DL->UL gaps" : "free-running (no air unit lock)");
+    if (TG_S2DSP_BOARD_N3)
+        printf("tx-cal: N3: the capture is antenna %u, muted during the burst: onset is no measurement\n", ant_rx == 1u ? 1u : 0u);
 
     double e_lead_us = 0.0;
     const char *what = "";
@@ -676,6 +711,10 @@ int cmd_tx_cal(int argc, char **argv) {
         int armed_async = (sres.status == 2u);
         if (tx_rc != 0 && !armed_async) {
             printf("  shot %d: splice failed rc=%d status=0x%08x\n", s, tx_rc, sres.status);
+            if (live_tx) {
+                printf("tx-cal: stopping after a fault, %d of %d shots done\n", s, n_shots);
+                break;
+            }
             continue;
         }
         if (!armed_async && !async_warned) {
@@ -698,6 +737,7 @@ int cmd_tx_cal(int argc, char **argv) {
                 printf("  shot %d: splice still armed after capture (status=0x%08x txdfe_en=%u)\n", s, mbox[4], mbox[6]);
         }
         uint32_t exec_sf = (exec_bb28 >> 20) & 0x3ffu;
+        if (!armed_async || mbox[4] == 1u) n_sent++;
 
         if (armed_async && mbox[4] == 0xe0000018u) {
             printf("  shot %d: ul=%u:%06u splice_sf=%u wait=%u missed 2-sf idle window (cur_sf=%u)\n",
@@ -747,6 +787,12 @@ int cmd_tx_cal(int argc, char **argv) {
             }
         }
 
+        /* A live burst either ran (1) or missed its window (0xe0000018, nothing sent). Anything else: send no more. */
+        if (live_tx && armed_async && mbox[4] != 1u && mbox[4] != 0xe0000018u) {
+            printf("tx-cal: stopping after a fault, shot %d status=0x%08x\n", s, mbox[4]);
+            break;
+        }
+
         /* L1C liveness: it must keep running (1 kHz), and the RFC commits */
         s2_l1c_stat cur;
         if (have_prev && s2_bridge_l1c_stat(&cur, 1000) == 0) {
@@ -784,7 +830,10 @@ int cmd_tx_cal(int argc, char **argv) {
         usleep((useconds_t)gap_ms * 1000u);
     }
 
-    if (n_meas >= 2) {
+    if (TG_S2DSP_BOARD_N3 && live_tx) {
+        printf("tx-cal: %d of %d bursts ran; no latency figure on the N3\n", n_sent, n_shots);
+        rc = n_sent == n_shots ? 0 : 1;
+    } else if (n_meas >= 2) {
         double sx = 0, sy = 0, sxx = 0, sxy = 0;
         for (int i = 0; i < n_meas; i++) {
             sx += wait_x[i]; sy += err_us[i]; sxx += wait_x[i] * wait_x[i]; sxy += wait_x[i] * err_us[i];
@@ -810,13 +859,19 @@ int cmd_tx_cal(int argc, char **argv) {
 unlock:
     if (rx) fpvos_rx_destroy(rx);
 restore:
-    if (live_tx) { /* cut off by these shots: the next receiver is told */
+    if (live_tx && !TG_S2DSP_BOARD_N3) { /* cut off by these shots: the next receiver is told */
         struct fpvos_l1c_tx_tlm last;
-        if (s2_bridge_tx_pwr_query(&last, 1000) == 0 && last.magic == FPVOS_L1C_TX_TLM_MAGIC && fpvos_goggles_cut_off(last.temp_flags)) (void)fpvos_hot_note(1);
+        const int known = s2_bridge_tx_pwr_query(&last, 1000) == 0 && last.magic == FPVOS_L1C_TX_TLM_MAGIC;
+        if (!known) fprintf(stderr, "fpvos_view: the transmitter's temperature is not known\n"); /* noted as hot: the next receiver looks at it */
+        if (!known || fpvos_goggles_cut_off(last.temp_flags)) (void)fpvos_hot_note(1);
     }
     fprintf(stderr, "fpvos_view: restoring stock O4 radio...\n");
-    (void)fpvos_radio_stock();
-    fprintf(stderr, "fpvos_view: stock O4 radio restored\n");
+    if (fpvos_radio_stock() == 0) {
+        fprintf(stderr, "fpvos_view: stock O4 radio restored\n");
+    } else {
+        fprintf(stderr, "fpvos_view: stock O4 radio NOT restored: restart the goggles\n");
+        rc = 1;
+    }
 done:
     free(wave);
     free(cap.buf);

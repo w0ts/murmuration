@@ -104,6 +104,36 @@ static int new_ones(const char *above) {
     return 1;
 }
 
+/* Whose the temp folder is: root's. Tests run as somebody else, or name an owner they cannot give. */
+static uid_t temp_owner(void) {
+#ifdef TG_HOST
+    const char *t = getenv("TG_TEST_TMP_OWNER");
+    return t ? (uid_t)strtoul(t, NULL, 10) : geteuid();
+#else
+    return 0;
+#endif
+}
+
+/* The temp folder itself, not what is in it. A host over ADB puts the program there that it then runs as root, and
+ * the folder has the owner and rights of whatever made it first (adbd: system, 0771). Programs that have a file open
+ * or make one there go on: they are root, and only the folder's own entry changes. 1: a warning; it never keeps a session from starting, and
+ * a missing one is made by whoever needs it (tgc_tmp_dir). */
+static int temp_folder(int check_only, char *why, size_t n) {
+    char p[TGC_PATH_MAX];
+    struct stat st;
+    tgc_path(p, sizeof p, TG_PATH_TMP);
+    const int there = lstat(p, &st) == 0;
+    if (!there && errno == ENOENT && check_only) return 0;
+    int foreign = 0;
+    if (there && S_ISDIR(st.st_mode) && st.st_uid != temp_owner()) {
+        foreign = check_only || lchown(p, temp_owner(), (gid_t)temp_owner()) < 0;    /* before the mode: until then its owner can change that back */
+        if (foreign && !check_only) tgc_log('W', "tgd", "chown %s: %s", p, strerror(errno));
+    }
+    if (tree_dir(p, TG_TREE_TMP_MODE, TG_TREE_TMP_LABEL, 1, check_only, why, n) != 0) return 1;
+    if (foreign) snprintf(why, n, "%s belongs to user %u, not %u", p, (unsigned)st.st_uid, (unsigned)temp_owner());
+    return foreign;
+}
+
 /* Data tree: the fixed dirs (parent first) and run/<dir>, data/<dir> per mod.
  * Missing or non-directory entries fail; mode/label problems are warnings
  * (a boot session must not fail on a relabel the domain may not be allowed).
@@ -135,6 +165,7 @@ static int data_tree(const idx_t *x, int check_only, char *err, int n) {
             if (r == 0) r = tree_files(p, TG_TREE_DATA_LABEL, check_only, why, sizeof why);
             if (r > 0 && !soft) { snprintf(err, (size_t)n, "%s", why); soft = 1; }
         }
+    if (temp_folder(check_only, why, sizeof why) && !soft) { snprintf(err, (size_t)n, "%s", why); soft = 1; }
     if (owed[0]) { snprintf(err, (size_t)n, "%s", owed); return TREE_OWED; }
     if (!soft) err[0] = 0;
     return soft;

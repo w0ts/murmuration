@@ -4,6 +4,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use home_pages::channels::Source;
 use home_pages::goggles_osd::{draw, Antenna, Layout, Osd, Warning};
@@ -31,11 +32,13 @@ impl Font54 {
     fn text(&self, c: &mut impl Canvas, (x0, w, h): (i32, i32, i32), (col, row): (i32, i32), s: &str) {
         for (i, ch) in (0..).zip(s.bytes().filter(|b| (32..96).contains(b))) {
             let at = usize::from(ch - 32) * 36 * 54 * 4;
-            c.paint(x0 + (col + i) * w, row * h, w, h, &|x, y, was| {
-                let p = at + ((y * 54 / h * 36 + x * 36 / w) * 4) as usize;
-                let v = &self.0[p..p + 4];
+            let sign = self.0[at..at + 36 * 54 * 4].to_vec();
+            let paint = move |x: i32, y: i32, was: u32| {
+                let p = ((y * 54 / h * 36 + x * 36 / w) * 4) as usize;
+                let v = &sign[p..p + 4];
                 over(was, [v[0], v[1], v[2]].map(|v1| (u32::from(v1) * u32::from(v[3]) / 255) as u8), v[3])
-            });
+            };
+            c.paint(at as u64, [x0 + (col + i) * w, row * h, w, h], Rc::new(paint));
         }
     }
 }
@@ -50,10 +53,11 @@ fn over(was: u32, bgr: [u8; 3], alpha: u8) -> u32 {
 fn aircraft(c: &mut impl Canvas, f: &Font54, photo: Option<&[u8]>, rx: Rx) {
     match photo {
         None => picture(c),
-        Some(rgb) => c.paint(0, 0, WIDTH, HEIGHT, &|x, y, _| {
-            let p = ((y * WIDTH + x) * 3) as usize;
-            u32::from_be_bytes([255, rgb[p], rgb[p + 1], rgb[p + 2]])
-        }),
+        Some(rgb) => c
+            .pixels(0, 0, WIDTH, HEIGHT)
+            .into_iter()
+            .flat_map(|px| px.iter_mut().zip(rgb.as_chunks::<3>().0))
+            .for_each(|(p, [r, g, b])| *p = u32::from_be_bytes([255, *r, *g, *b])),
     }
     if rx == Rx::Dji {
         return; // its own signs are DJI's, and not known here
@@ -81,14 +85,11 @@ fn title(c: &mut impl Canvas, s: &str) {
 }
 
 fn save(c: &mut impl Canvas, file: &Path) -> Result<(), Error> {
-    let all = std::cell::RefCell::new(Vec::with_capacity((WIDTH * HEIGHT * 3) as usize));
-    c.paint(0, 0, WIDTH, HEIGHT, &|_, _, p| {
-        all.borrow_mut().extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]);
-        p
-    });
+    let px = c.pixels(0, 0, 0, 0).ok_or("no pixels")?;
+    let all: Vec<u8> = px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
     let mut f = fs::File::create(file)?;
     write!(f, "P6\n{WIDTH} {HEIGHT}\n255\n")?;
-    f.write_all(&all.into_inner())?;
+    f.write_all(&all)?;
     Ok(())
 }
 
@@ -142,6 +143,7 @@ fn main() -> Result<(), Error> {
     let full = Set { when: [When::Always; 13], ..set };
     let low = Set { place: Edge::Bottom, side: Side::Right, size: Size::Large, ..full };
     let mut scene = |name: String, say: &str, rx: Rx, o: &Osd, set: &Set| {
+        let set = &o.seen(set);
         let c = screen.canvas();
         aircraft(c, &font, photo.as_deref(), rx);
         let at = Layout::of(set).frame;
@@ -164,6 +166,12 @@ fn main() -> Result<(), Error> {
         let none = Osd { warnings, antennas: is_none(rx), channel: (rx != Rx::Dji).then_some(channel.into()), battery: Some((76, false)), ..Osd::default() };
         scene(format!("5-searching-{name}"), &format!("{said}, no picture yet"), rx, &none, &set)?;
         scene(format!("4-low-{name}"), &format!("{said}, bottom right, large"), rx, &everything(rx, channel), &low)?;
+    }
+    // the VTX gets hot, and its sign is off
+    for c in [84, 94] {
+        let warnings = if c < 88 { Vec::new() } else { vec![Warning::amber(format!("Drone VTX hot: {c} °C"))] };
+        let hot = Osd { heat: Some(c), warm: true, warnings, ..values(Rx::FpvOs, "CH 15") };
+        scene(format!("6-hot-{c}"), "fpvOS, VTX hot", Rx::FpvOs, &hot, &OsdSet::default().of(Source::Fpvos))?;
     }
     Ok(())
 }

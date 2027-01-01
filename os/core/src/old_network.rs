@@ -3,14 +3,14 @@
 use std::path::Path;
 use std::{fs, io};
 
-use crate::Supervisor;
+use crate::{old_band, Supervisor};
 
 const ID: &str = "network";
 const BANDS: [(&str, &str); 4] = [
     ("24", "2.4 GHz"),
-    ("5low", "5 GHz, channels 36 to 48"),
-    ("5", "5 GHz"),
-    ("both", "2.4 and 5 GHz"),
+    ("5low", old_band::NEW),
+    ("5", old_band::NEW),
+    ("both", old_band::NEW),
 ];
 
 pub fn take(core: &mut Supervisor, file: &Path) {

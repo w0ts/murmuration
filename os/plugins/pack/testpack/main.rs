@@ -68,6 +68,8 @@ impl plugin_airdrop::Place for Here {
             look: Duration::from_millis(50),
             idle: Duration::from_secs(2),
             whole: Duration::from_secs(2),
+            app: test.join("app.zip"),
+            usb: test.join("sys/kernel/config/usb_gadget").exists(),
         }
     }
 }
@@ -90,12 +92,26 @@ impl plugin_smbshare::Place for Here {
 
 impl plugin_network::Place for Here {
     fn find(own: &Path) -> plugin_network::Places {
+        let test = test_folder(own);
+        // in milliseconds, for a test that needs the real one
+        let time = |file: &str, usual: u64| {
+            let time = std::fs::read_to_string(test.join(file));
+            Duration::from_millis(time.map_or(usual, |time| time.parse().unwrap()))
+        };
+        // two ports of this computer
+        let ports = std::fs::read_to_string(test.join("time")).unwrap_or("9 9".into());
+        let (one, two) = ports.split_once(' ').unwrap();
+        let here = |port: &str| {
+            std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port.parse().unwrap())
+        };
         plugin_network::Places {
-            root: test_folder(own).into(),
-            poll: Duration::from_millis(100),
-            patience: Duration::from_millis(1500),
+            root: test.into(),
+            poll: time("poll", 100),
+            patience: time("patience", 1500),
             calm: Duration::from_millis(1200),
+            again: Duration::from_millis(200),
             group: std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0),
+            time: [here(one), here(two)],
         }
     }
 }

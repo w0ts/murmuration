@@ -202,16 +202,26 @@ static void reload_on_ui(void *arg) {
 static const char *const FC_KEY[FCS] = { "bf_font", "inav_font" };
 static const char *const FC_TAG[FCS] = { "bf", "inav" };
 
+/* Home's settings are looked at again with each change of any of them, many times a minute: what is so already is not logged again */
+enum { T_WHY, T_USED = T_WHY + FCS, T_ALL_DJIS = T_USED + FCS, TOLD };
+static char g_told[TOLD][480];
+static void tell(int of, char level, const char *text) {
+    if (!strcmp(g_told[of], text)) return;
+    snprintf(g_told[of], sizeof g_told[of], "%s", text);
+    if (*text) TG_LOG(H, level, "%s", text);
+}
+#define TELL(of, level, ...) do { char say_[sizeof g_told[0]]; snprintf(say_, sizeof say_, __VA_ARGS__); tell(of, level, say_); } while (0)
+
 /* The file `fc`'s setting names, checked, or NULL (dji, missing, or not usable as it is). */
 static dpack *resolve(int fc) {
     char value[64] = "", path[384], dir[256];
     given_say(FC_KEY[fc], GIVEN_OK);
-    if (kept_get(H, FC_KEY[fc], OSD_FONTS_PART, FC_KEY[fc], value, sizeof value) <= 0 || !strcmp(value, "dji")) return NULL;
+    if (kept_get(H, FC_KEY[fc], OSD_FONTS_PART, FC_KEY[fc], value, sizeof value) <= 0 || !strcmp(value, "dji")) { tell(T_WHY + fc, TG_INFO, ""); return NULL; }
     if (!strcmp(value, "uploaded")) {
         char name[32];
         snprintf(name, sizeof name, "osd_fonts-%s.dpf", FC_TAG[fc]);
         if (!kept_file(H, OSD_FONTS_PART, name, path, sizeof path)) {
-            TG_LOG(H, TG_WARN, "%s: there is no %s; DJI's atlases stay", FC_KEY[fc], name);
+            TELL(T_WHY + fc, TG_WARN, "%s: there is no %s; DJI's atlases stay", FC_KEY[fc], name);
             given_say(FC_KEY[fc], "there is no file");
             return NULL;
         }
@@ -222,9 +232,9 @@ static dpack *resolve(int fc) {
     dpack *old = NULL, *p = pack_load(path, fc, &old);
     if (old && g_npack < MAX_PACKS / 2) { old->path[0] = 0; g_pack[g_npack++] = old; }       /* the sweep looks at it. No room: it stays, uncounted */
     given_say(FC_KEY[fc], "its file is missing, damaged or too large");
-    if (!p) TG_LOG(H, TG_WARN, "%s: missing or not a .dpf; DJI's atlases stay", path);
-    else if (atlas_check(p, fc) != 0) TG_LOG(H, TG_WARN, "%s: not two complete %s atlases; DJI's stay", path, FC_TAG[fc]);
-    else { given_say(FC_KEY[fc], GIVEN_OK); return p; }
+    if (!p) TELL(T_WHY + fc, TG_WARN, "%s: missing or not a .dpf; DJI's atlases stay", path);
+    else if (atlas_check(p, fc) != 0) TELL(T_WHY + fc, TG_WARN, "%s: not two complete %s atlases; DJI's stay", path, FC_TAG[fc]);
+    else { given_say(FC_KEY[fc], GIVEN_OK); tell(T_WHY + fc, TG_INFO, ""); return p; }
     return NULL;
 }
 
@@ -250,7 +260,8 @@ static int apply_config(void) {
     for (int fc = 0; fc < FCS; fc++) pick[fc] = resolve(fc);
     if (!pick[FC_BF] && !pick[FC_INAV]) {
         change_to(NULL, NONE);
-        TG_LOG(H, TG_INFO, "OSD fonts: DJI's");
+        tell(T_ALL_DJIS, TG_INFO, "OSD fonts: DJI's");
+        for (int fc = 0; fc < FCS; fc++) tell(T_USED + fc, TG_INFO, "");
         return 0;
     }
     atlas *fresh = calloc(ATLASES, sizeof *fresh);
@@ -264,8 +275,9 @@ static int apply_config(void) {
         if (p) atlas_fill(&fresh[i], i, p, pack_sheet(p, ATLAS[i].name));
     }
     change_to(fresh, pick);
+    tell(T_ALL_DJIS, TG_INFO, "");
     for (int fc = 0; fc < FCS; fc++)
-        TG_LOG(H, TG_INFO, "OSD font, %s: %s", FC_TAG[fc], pick[fc] ? pick[fc]->path : "DJI's");
+        TELL(T_USED + fc, TG_INFO, "OSD font, %s: %s", FC_TAG[fc], pick[fc] ? pick[fc]->path : "DJI's");
     return 1;
 }
 

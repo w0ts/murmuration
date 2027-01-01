@@ -1,0 +1,6 @@
+# Part of Murmuration itself, and no plugins: never off, and not on the page Plugins. The one list of them: rust/home/src/plugins.rs
+# and base/put_modules.mts read it. The name of its module, one a line, those first that others need
+core
+home
+screencast
+aircraft_list

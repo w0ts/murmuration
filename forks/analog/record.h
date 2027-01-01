@@ -21,6 +21,9 @@ void record_auto(int on, const char *status);
  * (recorder_move.h): then no key, no start, no stop and nothing of DJI's recorder is ours */
 int record_home(int analog, const char *status);
 int record_is_homes(void);
+/* Entry worker: the picture is about to end. A recording of ours is ended, and DJI's recorder has at most so many ms to close the file. Then
+ * nothing starts one until record_step() has a picture again */
+void record_end(int ms);
 /* Entry worker, every round: what runs when analog ends is stopped, and a recording of ours that is over gets its frame
  * times; `status`: analog.status while analog is on, else NULL */
 void record_step(int analog, const char *status);

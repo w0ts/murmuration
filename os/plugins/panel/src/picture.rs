@@ -10,9 +10,29 @@ use crate::display::{Kind, Layer, Matrix, Screen};
 /// Three rows of JPEG units.
 pub const STRIP: usize = 48;
 
+/// What the layers are read from.
+pub trait Memory {
+    fn read(&self, into: &mut [u8], at: u64) -> io::Result<()>;
+}
+
+impl Memory for File {
+    fn read(&self, into: &mut [u8], at: u64) -> io::Result<()> {
+        self.read_exact_at(into, at)
+    }
+}
+
 /// Brightness, then blue and red at half the width and height (JPEG's kind).
 #[derive(Clone, Default, PartialEq)]
 pub struct Picture {
+    pub w: usize,
+    pub h: usize,
+    pub strips: Vec<Vec<u8>>,
+}
+
+/// What lies over the video. Each strip is a picture of its own, twice as high as a strip and always whole: above its colours, as
+/// strong as they are opaque, below its opacity as brightness. Empty: all of it is clear.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Over {
     pub w: usize,
     pub h: usize,
     pub strips: Vec<Vec<u8>>,
@@ -30,6 +50,8 @@ pub struct Painter {
     colour: Vec<u8>,
     /// A strip: red, green, blue.
     rgb: [Vec<u8>; 3],
+    /// The same strip's opacity. Empty: it is not needed.
+    opacity: Vec<u8>,
 }
 
 /// Rows of the small picture: the first one and how many. All small sizes are even.
@@ -43,35 +65,90 @@ struct Part {
 
 impl Painter {
     pub fn paint(&mut self, memory: &File, screen: &Screen, scale: usize) -> io::Result<Picture> {
-        let (w, h) = ((screen.w / scale) & !1, (screen.h / scale) & !1);
+        self.opacity.clear();
+        let (w, h) = small(screen, scale);
         let mut strips = Vec::with_capacity(h.div_ceil(STRIP));
         for top in (0..h).step_by(STRIP) {
             let end = h.min(top + STRIP);
-            for c in &mut self.rgb {
-                c.clear();
-                c.resize(w * (end - top), 0);
-            }
-            for layer in &screen.layers {
-                for at in (top..end).step_by(READ / scale) {
-                    let rows = (READ / scale).min(end - at);
-                    let part = Part {
-                        top: at,
-                        rows,
-                        w,
-                        scale,
-                    };
-                    self.layer(memory, layer, &screen.matrix, part, at - top)?;
-                }
-            }
+            self.strip(memory, screen, scale, (top, end), end - top)?;
             strips.push(planar(&self.rgb, w));
         }
         Ok(Picture { w, h, strips })
     }
 
+    /// Each point as it is, in RGB565, line by line. Both sides are even.
+    pub fn whole(&mut self, memory: &impl Memory, screen: &Screen) -> io::Result<Vec<u16>> {
+        self.opacity.clear();
+        let mut all = Vec::with_capacity(screen.w * screen.h);
+        for top in (0..screen.h).step_by(STRIP) {
+            let end = screen.h.min(top + STRIP);
+            self.strip(memory, screen, 1, (top, end), end - top)?;
+            let [red, green, blue] = &self.rgb;
+            all.extend(
+                red.iter()
+                    .zip(green)
+                    .zip(blue)
+                    .map(|((r, g), b)| short(*r, *g, *b)),
+            );
+        }
+        Ok(all)
+    }
+
+    /// `screen`: without the video.
+    pub fn over(&mut self, memory: &File, screen: &Screen, scale: usize) -> io::Result<Over> {
+        let (w, h) = small(screen, scale);
+        let mut strips = Vec::with_capacity(h.div_ceil(STRIP));
+        for top in (0..h).step_by(STRIP) {
+            self.opacity.clear();
+            self.opacity.resize(w * STRIP, 0);
+            let end = h.min(top + STRIP);
+            self.strip(memory, screen, scale, (top, end), STRIP)?;
+            let is_clear = self.opacity.iter().all(|a| *a == 0);
+            strips.push(if is_clear { vec![] } else { self.stacked(w) });
+        }
+        Ok(Over { w, h, strips })
+    }
+
+    fn stacked(&self, w: usize) -> Vec<u8> {
+        let colours = planar(&self.rgb, w);
+        let (light, colour) = colours.split_at(w * STRIP);
+        let (blue, red) = colour.split_at(colour.len() / 2);
+        let none = vec![128; blue.len()];
+        [light, &self.opacity, blue, &none, red, &none].concat()
+    }
+
+    /// `rows`: how many it gets. The last ones may stay black.
+    fn strip(
+        &mut self,
+        memory: &impl Memory,
+        screen: &Screen,
+        scale: usize,
+        (top, end): (usize, usize),
+        rows: usize,
+    ) -> io::Result<()> {
+        let (w, _) = small(screen, scale);
+        for c in &mut self.rgb {
+            c.clear();
+            c.resize(w * rows, 0);
+        }
+        for layer in &screen.layers {
+            for at in (top..end).step_by(READ / scale) {
+                let part = Part {
+                    top: at,
+                    rows: (READ / scale).min(end - at),
+                    w,
+                    scale,
+                };
+                self.layer(memory, layer, &screen.matrix, part, at - top)?;
+            }
+        }
+        Ok(())
+    }
+
     /// `row`: where the part begins in the strip.
     fn layer(
         &mut self,
-        memory: &File,
+        memory: &impl Memory,
         l: &Layer,
         m: &Matrix,
         part: Part,
@@ -89,7 +166,7 @@ impl Painter {
         let last = last.min(l.crop.1 + l.size.1);
         let read = |into: &mut Vec<u8>, at: u64, rows: usize| {
             into.resize(rows * l.stride, 0);
-            memory.read_exact_at(into, l.at + at)
+            memory.read(into, l.at + at)
         };
         read(&mut self.light, (first * l.stride) as u64, last - first)?;
         if l.kind == Kind::Video {
@@ -104,6 +181,7 @@ impl Painter {
             }
             let own = above - l.place.1 + l.crop.1 - first;
             let out = ((row + y) * part.w + columns.start)..((row + y) * part.w + columns.end);
+            let opacity = self.opacity.get_mut(out.clone());
             let out = self.rgb.each_mut().map(|c| &mut c[out.clone()]);
             let light = &self.light[own * l.stride..];
             // the next row, or the same again
@@ -113,6 +191,9 @@ impl Painter {
                 video(out, [light, next], colour, start, l.alpha, m, part.scale);
             } else {
                 let rows = [&light[start * 4..], &next[start * 4..]];
+                if let Some(opacity) = opacity {
+                    covered(opacity, rows, l.alpha, part.scale);
+                }
                 match part.scale {
                     1 => points::<4>(out, rows, l.alpha),
                     _ => points::<8>(out, rows, l.alpha),
@@ -123,6 +204,11 @@ impl Painter {
     }
 }
 
+/// Of the small picture. Even, for the colour.
+fn small(screen: &Screen, scale: usize) -> (usize, usize) {
+    ((screen.w / scale) & !1, (screen.h / scale) & !1)
+}
+
 /// The small picture's columns that the layer has, and where the first one is in the layer.
 fn columns(w: usize, l: &Layer, scale: usize) -> (std::ops::Range<usize>, usize) {
     let from = l.place.0.div_ceil(scale).min(w);
@@ -131,6 +217,12 @@ fn columns(w: usize, l: &Layer, scale: usize) -> (std::ops::Range<usize>, usize)
         from..to.max(from),
         (from * scale + l.crop.0).saturating_sub(l.place.0),
     )
+}
+
+/// RGB565, to the nearest.
+fn short(r: u8, g: u8, b: u8) -> u16 {
+    let to = |v: u8, most: u16| (u16::from(v) * most + 127) / 255;
+    to(r, 31) << 11 | to(g, 63) << 5 | to(b, 31)
 }
 
 fn clamp(v: i32) -> u8 {
@@ -222,6 +314,19 @@ fn points<const LONG: usize>(out: [&mut [u8]; 3], rows: [&[u8]; 2], alpha: Optio
             (_, 255) => solid::<LONG>(out, a, b),
             _ => mixed::<LONG>(out, a, b, alpha),
         }
+    }
+}
+
+/// How opaque it is with this layer over the others. As [`points`], which mixes the colours in the same way.
+fn covered(out: &mut [u8], rows: [&[u8]; 2], alpha: Option<u8>, scale: usize) {
+    const WHOLE: u32 = 4 * 255;
+    let long = scale * 4;
+    let points = rows[0].chunks_exact(long).zip(rows[1].chunks_exact(long));
+    for (out, (a, b)) in out.iter_mut().zip(points) {
+        let four = [a[3], a[long - 1], b[3], b[long - 1]];
+        let sum: u32 = four.iter().map(|p| u32::from(alpha.unwrap_or(*p))).sum();
+        let under = u32::from(*out) * (WHOLE - sum);
+        *out = ((sum * 255 + under + WHOLE / 2) / WHOLE) as u8;
     }
 }
 

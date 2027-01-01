@@ -23,5 +23,6 @@ int scan(const char *path, int common, const volatile int *stop);
 int scan_live(const char *status_path, int common, uint64_t req_id, const volatile int *stop);
 #if TG_SCAN_DIRECT
 extern int g_scan_direct;               /* the setting scan_direct (settings.h). 0: through DJI's search, as ever */
+int scan_doubts(void);                  /* a transmitter was not known to be off while the chips were tuned directly: both scans end with -2 */
 #endif
 #endif

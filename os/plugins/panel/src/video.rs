@@ -1,11 +1,11 @@
 //! The video's layer alone, for who copies it itself and often. The list of the layers is short and is read each time; the controller's
 //! registers only when the layer has another shape.
 
-use std::fs;
 use std::io;
 use std::path::Path;
 
 use crate::display::{planes, shape, video_facts, Kind, Registers, BT709, VIDEO};
+use crate::text::whole;
 
 /// What the list says of the layer.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,8 +38,45 @@ pub struct Lines {
 
 /// `None`: no video there that can be read.
 pub fn shown(root: &Path) -> io::Result<Option<Shown>> {
-    let text = fs::read_to_string(root.join("proc/display/plane"))?;
-    Ok(shown_in(&text))
+    Ok(shown_in(&whole(&root.join("proc/display/plane"))?))
+}
+
+/// The same for who asks again and again. What does not fit to the last answer is asked once more: the list may have been half-written.
+pub fn shown_after(root: &Path, last: Option<&Shown>) -> io::Result<Option<Shown>> {
+    let file = root.join("proc/display/plane");
+    steady(last, &mut || Ok(shown_in(&whole(&file)?)))
+}
+
+/// Who looks does so four times a second or more, and the panel has at most 100 pictures in one.
+const MOST_BETWEEN: u64 = 1000;
+
+fn steady(
+    last: Option<&Shown>,
+    read: &mut dyn FnMut() -> io::Result<Option<Shown>>,
+) -> io::Result<Option<Shown>> {
+    let now = read()?;
+    let fits = match (last, &now) {
+        (None, Some(_)) => true,
+        (Some(last), Some(now)) => follows(last, now),
+        (_, None) => false,
+    };
+    if fits {
+        Ok(now)
+    } else {
+        read()
+    }
+}
+
+/// Between two looks a picture has the same shape, and the counts went on a little.
+fn follows(last: &Shown, now: &Shown) -> bool {
+    let on = |last: Option<u64>, now: Option<u64>| match (last, now) {
+        (Some(last), Some(now)) => (last..=last + MOST_BETWEEN).contains(&now),
+        (last, now) => last == now,
+    };
+    last.shape == now.shape
+        && on(last.count, now.count)
+        && on(last.dropped, now.dropped)
+        && on(last.repeats, now.repeats)
 }
 
 fn shown_in(text: &str) -> Option<Shown> {
@@ -57,7 +94,7 @@ fn shown_in(text: &str) -> Option<Shown> {
 
 /// `None`: it is not a picture as the receivers make them, so nobody may read it.
 pub fn lines(root: &Path) -> io::Result<Option<Lines>> {
-    let text = |name: &str| fs::read_to_string(root.join("proc/display").join(name));
+    let text = |name: &str| whole(&root.join("proc/display").join(name));
     let (list, registers) = (text("plane")?, text("regcfg")?);
     Ok(lines_in(
         &list,
@@ -135,6 +172,66 @@ mod tests {
             None
         );
         assert_eq!(lines_in("", "", ""), None);
+    }
+
+    #[test]
+    fn a_list_that_does_not_fit_is_asked_once_more() {
+        let good = Shown {
+            at: 0x2355_4000,
+            size: (1920, 1080),
+            shape: "as it was".into(),
+            count: Some(4000),
+            dropped: Some(3),
+            repeats: Some(70),
+        };
+        let next = Shown {
+            count: Some(4002),
+            repeats: Some(75),
+            at: 0x2400_0000,
+            ..good.clone()
+        };
+        let ask = |last: Option<&Shown>, all: [Option<Shown>; 2]| {
+            let mut n = 0;
+            let got = steady(last, &mut || {
+                n += 1;
+                Ok(all[n - 1].clone())
+            });
+            (got.unwrap(), n)
+        };
+        let fits = Some(next.clone());
+        assert_eq!(ask(Some(&good), [fits.clone(), None]), (fits.clone(), 1));
+        assert_eq!(ask(None, [fits.clone(), None]), (fits.clone(), 1));
+        assert_eq!(ask(None, [None, fits.clone()]), (fits.clone(), 2));
+        for torn in [
+            None,
+            Some(Shown {
+                count: Some(400),
+                ..next.clone()
+            }),
+            Some(Shown {
+                count: Some(40_026),
+                ..next.clone()
+            }),
+            Some(Shown {
+                count: None,
+                ..next.clone()
+            }),
+            Some(Shown {
+                repeats: Some(7),
+                ..next.clone()
+            }),
+            Some(Shown {
+                shape: "offlin".into(),
+                ..next.clone()
+            }),
+        ] {
+            assert_eq!(
+                ask(Some(&good), [torn.clone(), fits.clone()]),
+                (fits.clone(), 2)
+            );
+            // the display says it twice: so it is
+            assert_eq!(ask(Some(&good), [torn.clone(), torn.clone()]), (torn, 2));
+        }
     }
 
     #[test]

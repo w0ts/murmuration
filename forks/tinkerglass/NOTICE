@@ -21,6 +21,10 @@ Copyright (c) 2026 grom-labs
 Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
 -------------------------------------------------------------------------------
 
+Taken over before they were merged: a stop right after a detached start, by wrexik (tinkerglass PR 259);
+finding the goggles again after an update over USB, by Josh Fisk (tinkerglass PR 363).
+DJI's OTG setting that is not grey, by TfourJ (tinkerglass PR 367).
+
 Licensed under the GNU Affero General Public License v3.0 or later. See LICENSE.
 
 Not affiliated with, authorized, or endorsed by DJI. DJI, Goggles 3, and related

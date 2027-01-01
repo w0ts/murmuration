@@ -18,8 +18,15 @@
 #ifndef TG_POPUP_H
 #define TG_POPUP_H
 
+#include <limits.h>
 #include <stdint.h>
 #include <string.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#include <time.h>
+#endif
 
 #define TG_POPUP_MAGIC 0x32504754u   /* "TGP2" */
 #define TG_POPUP_MAGIC_VIDEO 0x56504754u   /* "TGPV": the pixels, and a header with their numbers, lie elsewhere (tg_popvideo.h) */
@@ -137,6 +144,28 @@ static inline int tg_popup_write(tg_popup_hdr *h, const uint32_t *canvas, int st
 static inline uint32_t tg_popup_begin(const tg_popup_hdr *h) {
     uint32_t s = __atomic_load_n(&h->seq, __ATOMIC_ACQUIRE);
     return (s & 1) ? 0 : s;
+}
+
+/* Both on the number in the file itself, also when the pixels lie elsewhere: the kernel does not wake up anybody through video memory. */
+
+/* Writer, after a frame: whoever waits for it goes on at once */
+static inline void tg_popup_wake(const tg_popup_hdr *file) {
+#ifdef __linux__
+    (void)syscall(SYS_futex, &file->seq, FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
+#else
+    (void)file;
+#endif
+}
+
+/* Reader: until that number is no longer `seen`, `ms` at most. With a writer that wakes nobody, an older one, that long */
+static inline void tg_popup_wait(const tg_popup_hdr *file, uint32_t seen, int ms) {
+#ifdef __linux__
+    const struct timespec most = { ms / 1000, ms % 1000 * 1000000L };
+    (void)syscall(SYS_futex, &file->seq, FUTEX_WAIT, seen, &most, NULL, 0);
+#else
+    (void)file; (void)seen;
+    usleep((useconds_t)ms * 1000);
+#endif
 }
 
 /* Reader: what to copy for frame `seq` when the reader has frame `have` (0: nothing usable).

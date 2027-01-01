@@ -12,6 +12,7 @@ import { FLAT_INDEX, flatIndexFiles, makeFlatPlan, type FlatPlan } from "./flat.
 import { domainTgd, domainTgdFallback } from "./flatsession.ts";
 import { makePlan, type Plan, type Selection } from "./plan.ts";
 import { validVendorMode, pushVendorFiles, removeVendorFiles, type ServiceRunner } from "./vendorpush.ts";
+import { neverInVendor } from "./txlock.ts";
 
 type Log = (s: string) => void;
 
@@ -118,6 +119,7 @@ export async function installFlat(
 ): Promise<FlatInstallResult> {
   const log = opts.log ?? (() => {}), cfg = layout(fw);
   const plan = await makePlan(bundle, sel, fw.version, fw.platform);
+  neverInVendor(plan.files);
   const flat = await makeFlatPlan(plan, fw);
   const index = flat.files.find((f) => f.dest === indexPath(cfg));
   if (!index) throw new Error("the flat plan has no flat.index");

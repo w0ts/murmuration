@@ -302,15 +302,36 @@ int main(void)
     CHECK(mkdtemp(dir) != NULL, "a directory");
     snprintf(path, sizeof path, "%s/analog.conf", dir);
     FILE *f = fopen(path, "w");
-    fputs("mode=0\ntheme=Ember\n", f); fclose(f);
-    CHECK(test_set_mode(path, "1") == 0, "mode set");
+    fputs("mode=1\ntheme=Ember\n", f); fclose(f);
+    test_conf_text(path, text, sizeof text);
+    CHECK(!strncmp(text, "mode=0\n", 7), "what an older Analog left in the conf is not on");
+    CHECK(test_set_mode(path, 1) == 0, "mode set");
+    test_conf_text(path, text, sizeof text);
+    CHECK(!strncmp(text, "mode=1\n", 7) && strstr(text, "theme=Ember"), "on");
     f = fopen(path, "r"); text[fread(text, 1, sizeof text - 1, f)] = 0; fclose(f);
-    CHECK(!strcmp(text, "mode=1\ntheme=Ember\n"), "and the rest kept");
-    f = fopen(path, "w"); fputs("mode=0\n", f); for (int i = 0; i < 9000; i++) fputc('x', f); fclose(f);
-    CHECK(test_set_mode(path, "1") != 0, "more than fits: refused");
+    CHECK(!strcmp(text, "mode=0\ntheme=Ember\n"), "and the conf never says so");
+    f = fopen(path, "w"); fputs("mode=1\n", f); for (int i = 0; i < 9000; i++) fputc('x', f); fclose(f);
+    CHECK(test_set_mode(path, 1) == 0, "more than fits: only the digit");
     f = fopen(path, "r"); const size_t kept = fread(text, 1, sizeof text - 1, f); fclose(f);
-    CHECK(kept == sizeof text - 1 && !memcmp(text, "mode=0\nxxx", 10), "and the file left alone");
+    CHECK(kept == sizeof text - 1 && !memcmp(text, "mode=0\nxxx", 10), "and nothing else of the file");
+    char copy[80];
+    snprintf(copy, sizeof copy, "%s.broken", path);
+    CHECK(access(copy, F_OK) != 0, "and no copy of one that stays");
+    static const char bad[] = "mode=1\nx=\0\0\nband=R\n\xff\xff\ntheme=Ember";
+    f = fopen(path, "w"); fwrite(bad, 1, sizeof bad - 1, f); fclose(f);
+    CHECK(test_set_mode(path, 1) == 0, "a damaged one: only the digit, too");
+    f = fopen(path, "r"); text[fread(text, 1, sizeof text - 1, f)] = 0; fclose(f);
+    CHECK(!memcmp(text, "mode=0\nx=\0\0\nband=R\n", 19) && strstr(text + 12, "band=R\n"), "and it stays as it was until it is written anew");
+    CHECK(access(copy, F_OK) != 0, "with no copy until then");
+    if (geteuid() != 0) {
+        f = fopen(path, "w"); fputs("mode=0\ntheme=Ember\n", f); fclose(f); chmod(path, 0);
+        CHECK(test_set_mode(path, 1) != 0, "one that cannot be read: refused");
+        chmod(path, 0644);
+        f = fopen(path, "r"); text[fread(text, 1, sizeof text - 1, f)] = 0; fclose(f);
+        CHECK(!strcmp(text, "mode=0\ntheme=Ember\n"), "and it stays");
+    }
     unlink(path);
+    snprintf(path, sizeof path, "%s/analog.on", dir); unlink(path);
     snprintf(path, sizeof path, "%s/files.lock", dir); unlink(path); rmdir(dir);
 
     /* ---- a video from the Album ---- */
@@ -413,6 +434,32 @@ int main(void)
     g_gate = (gate_t){ 0 };
     g_type = -1;
     CHECK(see_through_clear() == SEE_THROUGH_WAIT && toggled[1] == 3 && toggled_self == &vlv_mgr, "a type nobody has told yet: the usual view's toggle");
+    /* core.display closes the view for the start (cameras.h), and nothing else is on its way: no more than the moment for the planes */
+    g_gate = (gate_t){ 0 };
+    PUSH_TYPE(&vst_mgr, 1);
+    push_state(&vst_mgr, 1, 0);
+    vst_state = 1;
+    g_tap_at = 0;
+    TAP_VLV(&vlv_mgr);
+    CHECK(toggled[1] == 4 && see_through_clear() == SEE_THROUGH_WAIT && toggled[1] == 4, "it closes for core.display: no toggle of ours");
+    vst_state = 0;
+    push_state(&vst_mgr, 0, 0);
+    CHECK(see_through_clear() == SEE_THROUGH_WAIT && toggled[1] == 4, "closed: a moment for the planes");
+    g_off_at -= SETTLE_MS;
+    CHECK(see_through_clear() == SEE_THROUGH_GO && toggled[1] == 4, "then analog goes, not 4 s later");
+    g_gate = (gate_t){ 0 };
+    push_state(&vst_mgr, 1, 0);
+    vst_state = 1;
+    g_tap_at = 0;
+    TAP_VLV(&vlv_mgr);
+    TAP_VLV(&vlv_mgr);
+    vst_state = 0;
+    push_state(&vst_mgr, 0, 0);
+    g_off_at -= SETTLE_MS;
+    CHECK(see_through_clear() == SEE_THROUGH_WAIT, "two taps: the second may open it again");
+    toggled[1] = 3;
+    g_tap_at = 0;
+    push_state(&vst_mgr, 1, 0);
     PUSH_TYPE(&vst_mgr, 0);
     g_gate = (gate_t){ 0 };
     g_toggle[0] = NULL;

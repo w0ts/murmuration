@@ -54,6 +54,10 @@ pub trait Buffer {
     fn what(&self) -> What;
     /// `false`: its memory cannot be reached, `read` was not called.
     fn open(&self, read: &mut dyn FnMut(&dyn Memory)) -> bool;
+    /// Login data may be in it, or in one that it needs. DJI's service does not say it: `plugins/share` does.
+    fn is_secret(&self) -> bool {
+        false
+    }
 }
 
 /// Called on threads of the library, also at the same time.

@@ -1,0 +1,24 @@
+[package]
+name = "tg-usbnet"
+description = "The goggles as a network adapter on the USB cable: a computer finds http://goggles.local without any program of ours"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# the messages by which a computer finds a name
+tg-nearby.workspace = true
+# whether an aircraft may be in the air
+tg-air.workspace = true
+# what the kernel lets in on the cable
+plugin-firewall.workspace = true
+# a socket that only hears the cable
+tg-sys.workspace = true
+# waits on several sockets at once, without unsafe code
+rustix = { workspace = true, features = ["event", "net"] }
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["process"] }
+
+[lints]
+workspace = true

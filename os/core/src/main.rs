@@ -20,7 +20,7 @@ use tg_core::{
 };
 use tg_sys::spare;
 
-use power_on::PowerOn;
+use power_on::{Files, PowerOn};
 
 const HOME: &str = "data/tinkerglass";
 const TURN: Duration = Duration::from_millis(50);
@@ -83,7 +83,13 @@ fn run(root: &Path, home: &Path, log: PathBuf) -> Result<(), Box<dyn std::error:
     let mut channel = Channel::open(&own_run.join("core.sock"))?.introduced(&product);
     let run = home.join("run");
     let late = power_on::fast(&home.join("config/home.conf")).then_some(run.as_path());
-    let mut power_on = PowerOn::begin(&data.join("power_on"), &mut core, late);
+    let files = Files {
+        note: &data.join("power_on"),
+        now: &data.join("now.json"),
+        crash: &home.join("state/last_crash"),
+    };
+    // what starts by itself is in the choices, so it waits until they can be read
+    let mut power_on = (!core.is_unreadable()).then(|| PowerOn::begin(&files, &mut core, late));
     let mut keeper = Keeper::new(root, home);
     let mut goggles_name = GogglesName::new(&data);
     let mut memory = MemoryWatch::new(root);
@@ -103,14 +109,23 @@ fn run(root: &Path, home: &Path, log: PathBuf) -> Result<(), Box<dyn std::error:
             spared = Instant::now();
         }
         channel.step(&mut core, changed);
-        power_on.step(&mut core);
-        goggles_name.step(&core);
+        if !core.is_unreadable() {
+            power_on
+                .get_or_insert_with(|| PowerOn::begin(&files, &mut core, late))
+                .step(&mut core);
+            goggles_name.step(&core);
+        }
         keeper.step();
         thread::sleep(TURN);
         changed = core.step();
     }
+    if let Some(power_on) = &mut power_on {
+        power_on.ending(&core);
+    }
     core.shut_down(SHUT_DOWN);
-    power_on.fine();
+    if let Some(mut power_on) = power_on {
+        power_on.fine();
+    }
     eprintln!("stopped");
     log::finish();
     Ok(())

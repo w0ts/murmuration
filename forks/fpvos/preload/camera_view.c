@@ -1,29 +1,32 @@
 /*
- * camera_view.c: DJI's camera view (a double tap on the goggles) and a receiver, DJI's UI's side; after OpenOFDM's see_through.c,
- * which has the DJI side of it in detail.
+ * camera_view.c: DJI's camera view (a double tap on the goggles) and a session, DJI's UI's side; include/camera_view.h says why.
  *
- * The view needs the video plane the picture is on, and closing it without that plane aborts dji_media_server (camera_first.h). So
- * while the receiver runs a tap is held until the receiver has given the plane (camera_view.h; service/fpvos_join.c), and dropped,
- * with a word to the User, when it cannot. Also dropped for a moment after the end. A receiver that starts while the view is
- * open, or on its way, asks for it to be closed and waits.
+ * While a session runs a tap is held until the receiver has given the plane (include/fpvos_screen.h), and dropped, with a word to the pilot, when it
+ * cannot. Also dropped for a moment after the end. The lock is held for as long as the view is open, with a session or without: a receiver that
+ * starts meanwhile waits, and the view is closed for it once. Back, which the receiver keeps from DJI's UI then, closes it, too.
  *
- * Every receiver, and Analog, has hooks of its own on the same functions, one behind the other; each passes on what it does not drop.
+ * Other mods have hooks of their own on the same functions, one behind the other; each passes on what it does not drop.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
+#include "camera_back.h"
 #include "camera_guard.h"
 #include "camera_view.h"
-#include "tg_sym.h"
+#include "fpvos_sym.h"
 
 #define VLV_TOGGLE   "_ZN16VirtualLvManager32triggerVirtualToggleRequestByIMUEv"
 #define VST_TOGGLE   "_ZN10VstManager29triggerNormalVstToggleRequestEv"
@@ -37,16 +40,17 @@
 #define SET_NOT_NOW  (-1001)            /* DJI's own answer while the view is on its way */
 #define TYPE_VIRTUAL_LV 1               /* LIVEVIEW_VST_TYPE_t: the cameras with the aircraft's video in a corner, the usual one */
 #define SAY_MS 4000
-#define ASK_MS 4500                     /* for the picture to make room: the panel alone may take 3 s to have DJI's timing again (video_out.c) */
 #define RESTART_MS 8000                 /* a media server that aborts is back after 5 s; without the plane it would abort again */
 #define SHUT_MS 4000                    /* a closing toggle on its way: DJI says "off" after 0.3 to 1 s. A second one would open it again */
 
 static const tg_host *H;                /* atomic: set last */
 static int (*g_runs)(void);
-static char g_want[256], g_ack[256], g_close[256];
+static char g_root[200], g_away[256], g_answer[256];
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static cv_t g_cv;                       /* these under g_mu */
-static int g_written = -1;
+static int g_lock = -1;                 /* g_away, held while a view wants the plane */
+static int g_number;                    /* what is in it */
+static int64_t g_close;                 /* the view is to be closed: asked for then, 0: it is not */
 static int64_t g_quiet, g_refused;      /* no tap before; the last one that was dropped for us */
 static int g_held;                      /* the held tap's kind, and its manager */
 static void *g_held_self;
@@ -67,9 +71,42 @@ static int64_t mono_ms(void) {
 
 static const tg_host *host_now(void) { return __atomic_load_n(&H, __ATOMIC_ACQUIRE); }
 
+/* The view has the plane, or wants it: g_away is locked, with the view's number in it. A look at it (LOCK_SH, every 50 ms) can make ours miss */
 static void tell(void) {
-    const int want = g_hollow == 1 ? 0 : g_hollow || mono_ms() < g_restart ? g_cv.id : cv_want(&g_cv);
-    if (want != g_written && cv_write(g_want, want) == 0) g_written = want;
+    const int want = g_hollow != 1 && (g_hollow || mono_ms() < g_restart || cv_want(&g_cv));
+    if (!want && g_lock >= 0) {
+        close(g_lock);
+        g_lock = -1;
+    }
+    if (!want) return;
+    if (g_lock < 0) {
+        const int fd = open(g_away, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        if (fd < 0) return;             /* again with the next round */
+        int r = -1;
+        for (int i = 0; i < 20 && (r = flock(fd, LOCK_EX | LOCK_NB)) != 0; i++) usleep(500);
+        if (r != 0) {
+            close(fd);
+            return;
+        }
+        g_lock = fd;
+        g_number = 0;
+    }
+    char text[16];
+    const int n = snprintf(text, sizeof text, "%9d\n", g_cv.id);
+    if (g_number != g_cv.id && pwrite(g_lock, text, (size_t)n, 0) == n) g_number = g_cv.id;
+}
+
+/* The receiver's answer: the number of the view that has the plane, negative: it does not get it, 0: none yet */
+static int answer(void) {
+    char text[24], word[8];
+    int number = 0;
+    const int fd = open(g_answer, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    const ssize_t n = read(fd, text, sizeof text - 1u);
+    close(fd);
+    text[n > 0 ? n : 0] = 0;
+    if (sscanf(text, "%7s %d", word, &number) != 2) return 0;
+    return !strcmp(word, "away") ? number : !strcmp(word, "kept") ? -number : 0;
 }
 
 static void (*next_toggle(int vlv))(void *) {
@@ -79,7 +116,7 @@ static void (*next_toggle(int vlv))(void *) {
 /* Under g_mu, after each step */
 static void hollow(int was) {
     /* (an answer that is still there: the picture is away, our UI's side began anew behind an open view) */
-    if (was == CV_IDLE && g_cv.st == CV_OPEN) g_hollow = g_runs() && cv_read(g_ack) <= 0;
+    if (was == CV_IDLE && g_cv.st == CV_OPEN) g_hollow = g_runs() && answer() <= 0;
     else if (g_hollow && g_cv.st != CV_OPEN) {
         g_hollow = 0;
         g_restart = mono_ms() + RESTART_MS;
@@ -95,7 +132,7 @@ static void tap(int vlv, void *self) {
         const int64_t now = mono_ms();
         const int was = g_cv.st;
         drop = cv_tap(&g_cv, 0, now) != CV_PASS || (was == CV_OPEN && now < g_shut);
-        tell();                         /* before the look at the lock: camera_first.h */
+        tell();                         /* before the look at the session's lock: a receiver that starts looks the other way round */
         const int lock = g_runs(), runs = lock || now < g_quiet || now < g_restart;
         int held = 0, bare = 0, runs_on = 0;
         if (runs && was == CV_IDLE) {
@@ -103,7 +140,6 @@ static void tap(int vlv, void *self) {
             held = lock && now >= g_restart;
             if (held) {
                 (void)cv_tap(&g_cv, 1, now);
-                g_cv.until = now + ASK_MS;
                 g_held = vlv;
                 g_held_self = self;
             } else g_refused = now;
@@ -202,20 +238,16 @@ static int is_open(void) {
     return v ? g_state(v) & 1 : -1;
 }
 
-/* A receiver that starts waits for it: closed as by a tap of the view's type */
+/* Closed as by a tap of the view's type */
 static void close_step(const tg_host *h, int open) {
-    struct stat st;
-    if (stat(g_close, &st) != 0) return;
-    const int64_t age = ((int64_t)time(NULL) - (int64_t)st.st_mtime) * 1000;
     pthread_mutex_lock(&g_mu);
     const int64_t now = mono_ms();
-    const int what = g_cv.st == CV_OPEN && now < g_shut ? CV_CLOSE_LATER : cv_close(&g_cv, open, age < 0 ? 0 : age);
+    const int what = !g_close ? CV_CLOSE_DONE : g_cv.st == CV_OPEN && now < g_shut ? CV_CLOSE_LATER : cv_close(&g_cv, open, now - g_close);
     const int bare = g_hollow;
+    if (what != CV_CLOSE_LATER) g_close = 0;
     if (what == CV_CLOSE_NOW && !bare) g_shut = now + SHUT_MS;
     pthread_mutex_unlock(&g_mu);
-    if (what == CV_CLOSE_LATER) return;
-    (void)unlink(g_close);
-    if (what == CV_CLOSE_DONE) return;
+    if (what != CV_CLOSE_NOW) return;
     if (bare) { TG_LOG(h, TG_WARN, "DJI's camera view opened without its plane: only a double tap closes it"); return; }
     const int type = __atomic_load_n(&g_type, __ATOMIC_RELAXED), vlv = type < 0 || type == TYPE_VIRTUAL_LV;
     void *(*instance)(void) = (void *(*)(void))tg_sym(vlv ? VLV_INSTANCE : VST_INSTANCE);
@@ -226,17 +258,22 @@ static void close_step(const tg_host *h, int open) {
     next(self);
 }
 
-void camera_view_step(int on) {
+void camera_view_step(void) {
+    static int back = -1, was_on;
     const tg_host *h = host_now();
     if (!h) return;
     const int open = is_open();
     pthread_mutex_lock(&g_mu);
     const int64_t now = mono_ms();
-    on = g_runs();                      /* as of now: a tap may have come since the guard looked */
+    const int on = g_runs();            /* as of now: a tap may have come since the guard looked */
+    const int ack = answer(), away = on && g_cv.st == CV_OPEN && ack == g_cv.id;
+    if (on && !was_on && (g_cv.st == CV_OPENING || g_cv.st == CV_OPEN)) g_close = now; /* it is in the way */
+    was_on = on;
+    if (camera_back(&back, away, g_root)) g_close = now;
     if (on) g_quiet = now + CV_SETTLE_MS;
     const int gone = !on && g_cv.st == CV_ASKED;
     if (gone) g_cv.st = CV_IDLE;        /* it ended with a tap in hand: as a tap after its end, the plane goes back first */
-    const int was = g_cv.st, act = cv_step(&g_cv, cv_read(g_ack), on, open, now), vlv = g_held;
+    const int was = g_cv.st, act = cv_step(&g_cv, ack, on, open, now), vlv = g_held;
     void *self = g_held_self;
     hollow(was);
     if (act == CV_GIVE_UP) g_refused = now;
@@ -262,16 +299,15 @@ int camera_view_refused(void) {
 void camera_view_start(const tg_host *host, const char *run, int (*runs)(void)) {
     if (host_now()) return;
     (void)mkdir(run, 0771);
-    snprintf(g_want, sizeof g_want, "%.200s/%s", run, CAMVIEW_FILE);
-    snprintf(g_ack, sizeof g_ack, "%.200s/%s", run, CAMVIEW_ACK);
-    snprintf(g_close, sizeof g_close, "%.200s/%s", run, CAMVIEW_CLOSE);
-    (void)unlink(g_close);              /* of before this start */
+    const char *root = getenv("TG_RUN_ROOT");
+    snprintf(g_root, sizeof g_root, "%s", root && *root ? root : TG_PATH_RUN);
+    snprintf(g_away, sizeof g_away, "%.200s/" TG_FPVOS_AWAY_FILE, run);
+    snprintf(g_answer, sizeof g_answer, "%.200s/" TG_FPVOS_SCREEN_FILE, run);
     *(void **)&g_instance = tg_sym(VST_INSTANCE);
     *(void **)&g_state = tg_sym(VST_STATE);
     g_runs = runs;
     pthread_mutex_lock(&g_mu);
-    g_cv.id = (int)(mono_ms() / 1000 % 900000) + 1;      /* not a number of before this start: the answer to that may still be there */
-    tell();
+    g_cv.id = (int)(mono_ms() / 1000 % 900000) + 1; /* not a number of before this start: the answer to that may still be there */
     pthread_mutex_unlock(&g_mu);
     __atomic_store_n(&H, host, __ATOMIC_RELEASE);
 }

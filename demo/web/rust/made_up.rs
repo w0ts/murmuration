@@ -32,6 +32,17 @@ impl Write for End {
     }
 }
 
+/// As a pipe of Rust's library, which is written to without being changed
+impl Write for &End {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        (&*self.0).write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// As the one of Rust's library, as far as Home uses it
 #[derive(Debug)]
 pub struct Child {
@@ -105,4 +116,8 @@ pub fn end(child: &Child) {
 
 pub fn end_later(child: &Child) {
     child.tell("end later\n");
+}
+
+pub fn end_after_receiver(child: &Child) {
+    end_later(child);
 }

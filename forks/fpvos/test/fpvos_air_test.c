@@ -66,7 +66,7 @@ static void test_warm(void) {
     quiet(on, 3);
     r.temp_c = 88;
     step(on, 1);
-    assert(say == FPVOS_AIR_SAY_WARM && value == 88 && fpvos_air_text(say, value, text, sizeof text) && !strcmp(text, "Air unit hot (88 C): video may stop"));
+    assert(say == FPVOS_AIR_SAY_WARM && value == 88 && fpvos_air_text(say, value, text, sizeof text) && !strcmp(text, "Drone VTX hot: 88 C"));
     r.temp_c = 95;
     quiet(on, 5);
     r.temp_c = 81;
@@ -136,14 +136,17 @@ static void test_say(void) {
 
 /* A level the air unit does not have would be taken for "up to 500 mW" */
 static void test_fit(void) {
+    char text[64];
+    assert(fpvos_air_text(FPVOS_AIR_SAY_OVER, 500, text, sizeof text) && !strcmp(text, "VTX over limit: 500 mW"));
     fresh(0, 1, 201, 50);
-    assert(fpvos_air_fit(201, &a, &r) == 201 && fpvos_air_fit(25, &a, &r) == 25 && fpvos_air_fit(0, &a, &r) == 0);
+    assert(!fpvos_air_fit(201, &a, &r) && fpvos_air_fit(200, &a, &r) == 200 && fpvos_air_fit(101, &a, &r) == 101 && fpvos_air_fit(25, &a, &r) == 25 && fpvos_air_fit(0, &a, &r) == 0);
     assert(!fpvos_air_fit(151, &a, &r) && !fpvos_air_fit(400, &a, &r));   /* it has not said yet */
     r.versions = 1u;
     assert(fpvos_air_fit(150, &a, &r) == 100 && fpvos_air_fit(151, &a, &r) == 101 && fpvos_air_fit(316, &a, &r) == 200 && fpvos_air_fit(317, &a, &r) == 101);
+    assert(fpvos_air_fit(201, &a, &r) == 101 && fpvos_air_fit(200, &a, &r) == 200); /* without the finer levels it takes 201 for "up to 500" */
     assert(!fpvos_air_fit(401, &a, &r));                                  /* the other message */
     r.fine_power = 1;
-    assert(fpvos_air_fit(150, &a, &r) == 150 && fpvos_air_fit(317, &a, &r) == 317 && !fpvos_air_fit(401, &a, &r));
+    assert(fpvos_air_fit(201, &a, &r) == 201 && fpvos_air_fit(150, &a, &r) == 150 && fpvos_air_fit(317, &a, &r) == 317 && !fpvos_air_fit(401, &a, &r));
     r.infos = 1u;
     assert(fpvos_air_fit(400, &a, &r) == 316 && fpvos_air_fit(401, &a, &r) == 317);
     r.has = AR8030_AIR_PWR400;
@@ -243,7 +246,7 @@ static void test_text(void) {
     char t[64];
     assert(!fpvos_air_text(FPVOS_AIR_SAY_NONE, 0, t, sizeof t) && !t[0] && !fpvos_air_text(99, 0, t, sizeof t));
     assert(fpvos_air_text(FPVOS_AIR_SAY_LOW, 0, t, sizeof t) && !strcmp(t, "Air unit: low power until armed"));
-    assert(fpvos_air_text(FPVOS_AIR_SAY_HOT, 96, t, sizeof t) && !strcmp(t, "Air unit hot (96 C): low power"));
+    assert(fpvos_air_text(FPVOS_AIR_SAY_HOT, 96, t, sizeof t) && !strcmp(t, "Drone VTX hot: 96 C, low power"));
     assert(fpvos_air_text(FPVOS_AIR_SAY_FULL, 200, t, sizeof t) && !strcmp(t, "Air unit: full power, 200 mW"));
     assert(fpvos_air_text(FPVOS_AIR_SAY_FULL, 201, t, sizeof t) && !strcmp(t, "Air unit: full power, up to 200 mW"));
     assert(fpvos_air_text(FPVOS_AIR_SAY_FULL, 317, t, sizeof t) && !strcmp(t, "Air unit: full power, up to 316 mW"));

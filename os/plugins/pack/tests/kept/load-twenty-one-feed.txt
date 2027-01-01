@@ -1,0 +1,7 @@
+airplaytv	picture	Choice	Whole goggles view
+airplaytv	picture	Choice	Video feed
+share	view	Choice	Off
+share	view	Choice	With password
+share	feed	Choice	Off
+share	feed	Choice	With password
+share	feed	Choice	Open

@@ -7,6 +7,7 @@
  *               fpvOS 0x80-framed record file (--width=W --height=H --fps=N --raw-hevc)
  *   stock       Restore DJI's stock O4 radio firmware (resets Sparrow2 + restarts dji_sdrs_agent)
  *   join        Link to a paired air unit: uplink replies, live video, OSD (fpvos_join.c)
+ *   look        Listen whether the paired air unit is on (fpvos_look.c)
  *   tx-cal      Measure the transmit timing (fpvos_cmd_txcal.c)
  *   tx-safe     Zero-emission TX calibration audit, power solver, and PA-OFF IQMC/LO cal (fpvos_tx_cal.c)
  *   osd-test    Made-up OSD in DJI's overlay, without the radio
@@ -31,24 +32,26 @@
 #include "ar8030_phy.h"
 #include "ar8030_stream.h"
 #include "ar8030_tx.h"
-#include "fpvos_home.h"
 #include "fpvos_osd_link.h"
 #include "fpvos_probe.h"
 #include "fpvos_session.h"
 #include "fpvos_tx_cal.h"
 #include "fpvos_view_internal.h"
 #include "open8030_mac.h"
+#include "../preload/fpvos_paths.h"
 #include "s2_loader.h"
 #include "tg_contract.h"
 #include "tg_fpvos_contract.h"
+#include "fpvos_left_behind.h"
+#include "video_dec.h"
 #include "video_out.h"
 #include "panel_out.h"
-#include "radio_between.h"
 
 volatile sig_atomic_t g_stop = 0;
 
+static unsigned g_end_by; /* a session's receiver */
 static void on_signal(int sig) {
-    (void)sig;
+    if (sig == SIGTERM) fpvos_end_by(g_end_by);
     g_stop = 1;
 }
 
@@ -219,46 +222,48 @@ static int cmd_self_test(void) {
     return 0;
 }
 
-uint8_t *load_asset_file(const char *rel_name, size_t max_len, size_t *out_len) {
-    char paths[2][384];
-    int npaths = 0;
-
+/* In this package's own folder: assets beside bin. Never those of another version, the installed one's say: its radio programs are not ours, and what was
+ * measured of them does not hold here. One that is missing: no start */
+static int asset_path(const char *rel_name, char *out, size_t cap) {
     char exe[320];
-    ssize_t elen = readlink("/proc/self/exe", exe, sizeof exe - 1u);
-    if (elen > 0) {
-        exe[elen] = 0;
+    const ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1u);
+    if (n <= 0) return -1;
+    exe[n] = 0;
+    for (int up = 0; up < 2; up++) { /* the program's name, and bin */
         char *slash = strrchr(exe, '/');
-        if (slash) {
-            *slash = 0; /* .../bin */
-            char *parent = strrchr(exe, '/');
-            if (parent) {
-                *parent = 0; /* mod root */
-                snprintf(paths[npaths++], sizeof paths[0], "%s/assets/%s", exe, rel_name);
-            }
-        }
+        if (!slash) return -1;
+        *slash = 0;
     }
-    snprintf(paths[npaths++], sizeof paths[0], TG_PATH_CURRENT "/mods/fpvos/assets/%s", rel_name);
+    const int k = snprintf(out, cap, "%s/assets/%s", exe, rel_name);
+    return k > 0 && (size_t)k < cap ? 0 : -1;
+}
 
-    for (int i = 0; i < npaths; i++) {
-        FILE *f = fopen(paths[i], "rb");
-        if (!f) continue;
+int fpvos_asset_dir(const char *probe, char *out, size_t cap) {
+    char path[384];
+    if (asset_path(probe, path, sizeof path) != 0 || access(path, R_OK) != 0) return -1;
+    *strrchr(path, '/') = 0;
+    return snprintf(out, cap, "%s", path) < (int)cap ? 0 : -1;
+}
+
+uint8_t *load_asset_file(const char *rel_name, size_t max_len, size_t *out_len) {
+    char path[384];
+    FILE *f = asset_path(rel_name, path, sizeof path) == 0 ? fopen(path, "rb") : NULL;
+    uint8_t *buf = NULL;
+    if (f) {
         fseek(f, 0, SEEK_END);
-        long sz = ftell(f);
+        const long sz = ftell(f);
         fseek(f, 0, SEEK_SET);
-        if (sz <= 0 || (size_t)sz > max_len) { fclose(f); continue; }
-        uint8_t *buf = malloc((size_t)sz);
-        if (!buf || fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
+        if (sz > 0 && (size_t)sz <= max_len) buf = malloc((size_t)sz);
+        if (buf && fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
             free(buf);
-            fclose(f);
-            continue;
+            buf = NULL;
         }
         fclose(f);
-        *out_len = (size_t)sz;
-        fprintf(stderr, "fpvos_view: loaded %s (%zu B)\n", paths[i], *out_len);
-        return buf;
+        if (buf) *out_len = (size_t)sz;
     }
-    fprintf(stderr, "fpvos_view: missing asset %s\n", rel_name);
-    return NULL;
+    if (buf) fprintf(stderr, "fpvos_view: loaded %s (%zu B)\n", path, *out_len);
+    else fprintf(stderr, "fpvos_view: missing asset %s\n", rel_name);
+    return buf;
 }
 
 uint8_t *fpvos_load_ap_image(size_t *out_len) {
@@ -331,19 +336,21 @@ int main(int argc, char **argv) {
     signal(SIGTERM, on_signal);
 
     const char *cmd = (argc > 1) ? argv[1] : "";
+    if (argc > 2 && !strcmp(cmd, "join") && !strcmp(argv[2], "--session")) g_end_by = FPVOS_END_BY_S;
 
     if (!strcmp(cmd, "self-test")) return cmd_self_test();
     if (!strcmp(cmd, "session")) return cmd_session(argc, argv);
     if (!strcmp(cmd, "replay")) return cmd_replay(argc, argv);
     if (!strcmp(cmd, "panel-guard")) return panel_out_guard_main(fpvos_video_panel_reset);
     if (!strcmp(cmd, "osd-test")) return cmd_osd_test(argc, argv);
+    if (!strcmp(cmd, "decoder")) return argc > 4 ? video_dec_main(atoi(argv[2]), atoi(argv[3]), atoi(argv[4])) : 1; /* started by video_dec.c */
 
-    const int join = !strcmp(cmd, "join"), probe = !strcmp(cmd, "probe"), cal = !strcmp(cmd, "tx-cal"),
-              safe = !strcmp(cmd, "tx-safe"), stock = !strcmp(cmd, "stock");
-    if (join || probe || cal || safe || stock) {
+    const int join = !strcmp(cmd, "join"), cal = !strcmp(cmd, "tx-cal"),
+              safe = !strcmp(cmd, "tx-safe"), stock = !strcmp(cmd, "stock"), look = !strcmp(cmd, "look"), probe = !strcmp(cmd, "probe");
+    if (join || cal || safe || stock || look || probe) {
         const char *why = NULL;
-        const int child = (join || probe) && argc > 2 && !strcmp(argv[2], "--session"); /* has the session's lock */
-        if ((probe && !child) || (child && !fpvos_radio_claimed())) {
+        const int child = probe || (join && argc > 2 && !strcmp(argv[2], "--session")); /* has the lock of who started it */
+        if (child && !fpvos_radio_claimed()) {
             fprintf(stderr, "fpvos_view: --session is for the session to start, which has the radio\n");
             return 1;
         }
@@ -351,18 +358,15 @@ int main(int argc, char **argv) {
             fprintf(stderr, "fpvos_view: %s\n", why);
             return 1;
         }
-        if (stock && radio_peer_running(FPVOS_HOME_ME)) {
-            fprintf(stderr, "fpvos_view: another receiver runs, the radio is not touched\n");
-            return 1;
-        }
-        if (probe) return cmd_probe(argc, argv);
-        if (child) fpvos_session_status_on();
+        if (join && child) fpvos_session_status_on();
         return join ? cmd_join(argc, argv)
+             : look ? cmd_look(argc, argv)
+             : probe ? cmd_probe(argc, argv)
              : cal  ? cmd_tx_cal(argc, argv)
              : safe ? cmd_tx_safe(argc, argv)
                     : fpvos_radio_stock() == 0 ? 0 : 1;
     }
 
-    fprintf(stderr, "usage: fpvos_view session|replay <file>|tx-cal|tx-safe|join|osd-test|stock|self-test\n");
+    fprintf(stderr, "usage: fpvos_view session|replay <file>|tx-cal|tx-safe|join|osd-test|look|stock|self-test\n");
     return 2;
 }

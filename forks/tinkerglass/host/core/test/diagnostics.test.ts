@@ -246,6 +246,7 @@ const SECRET_FILES = [
   "data/tinkerglass/data/core/choices.json",
   "data/tinkerglass/data/core/choices.new",
   "data/tinkerglass/data/core/choices.broken",
+  "data/tinkerglass/data/core/choices.broken2",
 ];
 
 test("no password and no key gets into the archive, and the summary says what was left out", async () => {
@@ -669,20 +670,28 @@ test("names of networks, drones and phones are taken from where they are kept, a
     };
     const home = "data/tinkerglass/data/home";
     put(`${home}/aircraft`, "last=analog|R5|Blue Whoop\ncraft=analog|R5|Blue Whoop\ncraft=fpvos|CH 15|Merlin|3\ncraft=none||m7\npaired=1|0|madeupid9\ncraft=none||DJI\nreceiver=analog|R5|1\n");
+    // copies of a damaged list (mods/home, notes.rs): drones that are in no list any more, and one is cut off
+    put(`${home}/aircraft.broken`, "craft=analog|R5|Lost Heron\ncraft=analog|R5|Half Kes");
+    put(`${home}/aircraft.broken12`, "\0\0\0\ncraft=fpvos|CH 15|Old Osprey\npaired=1|0|madeupid7\n");
+    put(`${home}/aircraft.own.broken`, "own=1\n");
     put("data/tinkerglass/data/core/choices.json", JSON.stringify({ network: { "ssid": 'The "Attic" net', "ssid-2": "Ab", "ssid-3": "7", name: "Goggles of Ann", mode: "hotspotless" } }));
+    // copies of damaged ones: networks that are in no list any more, one is cut off, and one goes on with zeros
+    put("data/tinkerglass/data/core/choices.broken", '{"settings":{"network":{"ssid_1":"Lost \\"Cellar\\" net","psk_1":"x","ssid_2":"Half Gard');
+    put("data/tinkerglass/data/core/choices.broken2", '{"settings":{"network":{"ssid_3":"Older Shed","ssid_4":"Zeroed\0\0\0\0');
+    put("data/tinkerglass/data/core/choices.new", '{"settings":{"network":{"ssid_5":"Unfinished Barn"}}}');
     put("data/tinkerglass/data/network/wpa_supplicant.conf", 'network={\n ssid="quo"ted"\n}\nnetwork={\n ssid=5ac3bc726963686e6574\n}\n');
     put("data/tinkerglass/data/network/last", "Only Here\n");
     put("data/tinkerglass/run/network/dnsmasq.leases", "1798500000 02:0a:0b:0c:0d:0e 192.168.77.5 Anns-Pocket 01:02\n1798500000 02:0a:0b:0c:0d:0f 192.168.77.6 * *\n");
     const page = "title=Blue Whoop\n";
     put("data/tinkerglass/run/home/here", page);
-    const names = ["Blue Whoop", "Merlin|3", "m7", "madeupid9", 'The "Attic" net', 'The \\"Attic\\" net', "Ab", "Goggles of Ann", 'quo"ted', "Z\u00fcrichnet", "Z\\xc3\\xbcrichnet", "Only Here", "Anns-Pocket"];
+    const names = ["Blue Whoop", "Lost Heron", "Half Kes", "Old Osprey", "madeupid7", "Merlin|3", "m7", "madeupid9", 'The "Attic" net', 'The \\"Attic\\" net', "Ab", "Goggles of Ann", 'quo"ted', "Z\u00fcrichnet", "Z\\xc3\\xbcrichnet", "Only Here", "Anns-Pocket", 'Lost "Cellar" net', "Half Gard", "Older Shed", "Zeroed", "Unfinished Barn"];
     put("data/tinkerglass/log/tinkerglass.log", names.map((n) => `on <${n}> now\n`).join("") + "DJI and analog, slot 7, abc, Abs\n");
     const res = await collectDiagnostics(new DiagnosticsFake(root), { client: "test" });
     const entries = unzipSync(res.zip!);
     assert.equal(strFromU8(entries["tinkerglass/log/tinkerglass.log"]), "on <(left out)> now\n".repeat(names.length) + "DJI and analog, slot 7, abc, Abs\n");
     assert.ok(!Object.keys(entries).some((k) => k.endsWith("home/here")));
     assert.ok(res.summary.skipped.some((s) => s.path.endsWith("/run/home/here") && s.reason === "holds a password, a key or a name"));
-    for (const [file, bytes] of Object.entries(entries)) for (const n of ["Whoop", "Attic", "Only Here", "Pocket", "madeupid9"]) assert.ok(!strFromU8(bytes, true).includes(n), `${file}: ${n}`);
+    for (const [file, bytes] of Object.entries(entries)) for (const n of ["Whoop", "Heron", "Half Kes", "Osprey", "madeupid7", "Attic", "Cellar", "Half Gard", "Older Shed", "Zeroed", "Barn", "Only Here", "Pocket", "madeupid9"]) assert.ok(!strFromU8(bytes, true).includes(n), `${file}: ${n}`);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
@@ -714,7 +723,7 @@ test("no diagnostics without the names: each of them is read before the logs, an
     }
     await make(new Breaks(root));
     const logsAt = seen.findIndex((c) => c.includes("dmesg"));
-    assert.ok(logsAt > 5 && seen.slice(0, logsAt).every((c) => c.startsWith("getprop") || c.includes("dd if=")));
+    assert.ok(logsAt > 5 && seen.slice(0, logsAt).every((c) => c.startsWith("getprop") || c.startsWith("if [ -d /data/tinkerglass/data/home ]") || c.includes("dd if=")));
     chunks.length = 0;
     for (breaksAt = 0; breaksAt < logsAt; breaksAt++) {
       seen.length = 0;

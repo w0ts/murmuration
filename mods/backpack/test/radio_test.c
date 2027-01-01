@@ -32,7 +32,7 @@ static char run_dir[200], net_dir[200];
 
 /* The goggles' Wi-Fi, shared with the children so that it outlives one that is killed */
 enum { NO_DRIVER, STOCK, COPY };
-enum { STATION, ACCESS_POINT, GROUP };
+enum { STATION, ACCESS_POINT, GROUP, CLIENT };
 static struct {
     int driver, up, ap, station, daemons;
     uint8_t mac[6];
@@ -41,16 +41,22 @@ static struct {
     int cut_off;                        /* the driver was unloaded under a running Wi-Fi */
     int unlocked;                       /* the driver changed while Network could start */
     int guard_blind, station_fails;     /* the guard gets no socket; so many calls that make a station fail */
+    int stays, no_stock;                /* so many times the driver cannot be unloaded; DJI's cannot be loaded */
     int second, second_up, second_type; /* the interface beside: there, up, STATION, ACCESS_POINT or GROUP */
     uint8_t second_mac[6];
     int no_second, deaf_mac;            /* the driver refuses one; it takes no address and says yes */
     int own_lost;                       /* wlan* was seen with another address, or taken from under another Wi-Fi */
     int mhz;
+    int sent, group_sent, refuses;      /* frames sent; by a group owner, which hangs the chip; none is taken */
+    int own_type;                       /* wlan* was another thing than a station */
+    uint64_t id;                        /* the loaded driver's */
+    int second_fails;                   /* so many second interfaces are refused */
     int meets;                          /* DJI's software starts its Wi-Fi in the middle of a call of radio_receive's */
     long long now;
 } *w;
 
-static void step(void) { if (++w->calls == w->die_at) raise(SIGKILL); }
+static int looked;                          /* for aircraft, and nothing done since */
+static void step(void) { looked = 0; if (++w->calls == w->die_at) raise(SIGKILL); }
 
 long long now_ms(void) { return __atomic_load_n(&w->now, __ATOMIC_RELAXED); }
 void nap_ms(int ms) { __atomic_add_fetch(&w->now, ms, __ATOMIC_RELAXED); }
@@ -62,6 +68,7 @@ static void driver(int d) {
     if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0) w->unlocked = 1;
     if (fd >= 0) close(fd);
     w->driver = d;
+    w->id++;
     w->up = w->ap = w->second = w->second_up = 0;
     w->station = 1;
     memcpy(w->mac, OWN, 6);
@@ -79,12 +86,19 @@ int wifi_daemons(void) {
     return seen || __atomic_load_n(&w->daemons, __ATOMIC_RELAXED);
 }
 int wifi_driver_loaded(void) { return w->driver != NO_DRIVER; }
+uint64_t wifi_driver_id(void) { return w->driver == NO_DRIVER ? 0 : w->id; }
 int wifi_driver_fits(void) { return !w->other_firmware; }
 int wifi_driver_prepare(void) { step(); return 0; }
-int wifi_driver_remove(void) { step(); if (w->daemons) w->cut_off = 1; driver(NO_DRIVER); step(); return 0; }
-int wifi_driver_stock(void) { step(); if (w->driver == NO_DRIVER) driver(STOCK); return 0; }
+/* While aircraft matter each change of the driver has a look of its own right before it */
+static int looks_matter;
+static void after_a_look(void) {
+    CHECK(!looks_matter || looked, "a driver changed without a look for aircraft");
+}
+int wifi_driver_remove(void) { after_a_look(); step(); if (w->stays > 0) { w->stays--; return -1; } if (w->daemons) w->cut_off = 1; driver(NO_DRIVER); step(); return 0; }
+int wifi_driver_stock(void) { after_a_look(); step(); if (w->no_stock > 0) { w->no_stock--; return -1; } if (w->driver == NO_DRIVER) driver(STOCK); return 0; }
 int wifi_driver_copy(const char *run, char *err, size_t n) {
     (void)run;
+    after_a_look();
     step();
     if (w->copy_refused) { snprintf(err, n, "refused"); return -1; }
     driver(COPY);
@@ -102,13 +116,14 @@ int wifi_up(int up) {
     __atomic_store_n(&w->up, up, __ATOMIC_RELEASE);
     return 0;
 }
-int wifi_second_add(int fd) {
+int wifi_second_add(int fd, int client) {
     (void)fd;
     step();
-    if (w->no_second || w->second || w->station) return -1;     /* one station at a time */
+    if (w->second_fails > 0) { w->second_fails--; return -1; }
+    if (w->no_second || w->second || (w->station && !client)) return -1;     /* one station at a time */
     w->second = 1;
     w->second_up = 0;
-    w->second_type = STATION;
+    w->second_type = client ? CLIENT : STATION;
     memset(w->second_mac, 0x77, 6);
     on_second = 1;
     return 0;
@@ -125,7 +140,7 @@ int wifi_address(uint8_t mac[6]) { memcpy(mac, on_second ? w->second_mac : w->ma
 int wifi_set_address(const uint8_t mac[6]) {
     step();
     if (on_second ? w->second_up : w->up) return -1;
-    if (on_second && !w->deaf_mac && w->second_type == STATION) memcpy(w->second_mac, mac, 6);
+    if (on_second && !w->deaf_mac && (w->second_type == STATION || w->second_type == CLIENT)) memcpy(w->second_mac, mac, 6);
     if (!on_second) memcpy(w->mac, mac, 6);
     return 0;
 }
@@ -139,16 +154,28 @@ int wifi_station(int fd) {
     w->station = 1;
     return 0;
 }
-int wifi_ap(int fd) { (void)fd; step(); if (on_second || w->up) return -1; w->station = 0; return 0; }
+int wifi_ap(int fd) {
+    (void)fd;
+    step();
+    if (on_second) {                    /* one access point at a time */
+        if (w->second_up || !w->station) return -1;
+        w->second_type = ACCESS_POINT;
+        return 0;
+    }
+    if (w->up || (w->second && w->second_type == ACCESS_POINT)) return -1;
+    w->station = 0;
+    w->own_type = 1;
+    return 0;
+}
 int wifi_ap_start(int fd, const uint8_t uid[6]) {
     (void)fd; (void)uid;
     step();
-    w->ap = on_second ? w->second_up && w->second_type == GROUP : w->up && !w->station;
+    w->ap = on_second ? w->second_up && (w->second_type == GROUP || w->second_type == ACCESS_POINT) : w->up && !w->station;
     return w->ap ? 0 : -1;
 }
 void wifi_ap_stop(int fd) { (void)fd; step(); w->ap = 0; }
 int wifi_register(void) { return wifi_socket(); }
-int wifi_send(int fd, const uint8_t *f, size_t n, int ms) { (void)fd; (void)f; (void)n; (void)ms; return 0; }
+int wifi_send(int fd, const uint8_t *f, size_t n, int ms) { (void)fd; (void)f; (void)n; (void)ms; w->sent++; if (on_second && w->second_type == GROUP) w->group_sent = 1; return w->refuses ? -1 : 0; }
 int wifi_chip_read(void *fd, uint32_t addr, uint8_t *out, int words) {
     (void)fd; (void)addr;
     met(IN_READ);
@@ -179,8 +206,9 @@ static int listens(void) { return w->driver == COPY && w->up && w->ap && !memcmp
 /* wlan* as the driver made it, and free for Network */
 static int own_free(void) { return !w->up && w->station && !memcmp(w->mac, OWN, 6) && !w->own_lost; }
 
+static int beside_as = GROUP;               /* what the second interface has to be */
 static int listens_beside(void) {
-    return w->driver == COPY && w->second_up && w->second_type == GROUP && w->ap && !memcmp(w->second_mac, THE_UID, 6) && marked();
+    return w->driver == COPY && w->second_up && w->second_type == beside_as && w->ap && !memcmp(w->second_mac, THE_UID, 6) && marked();
 }
 
 /* A new pretended Wi-Fi and a process that has not seen another one */
@@ -188,6 +216,9 @@ static void anew(int driver_now) {
     memset(w, 0, sizeof *w);
     w->now = 1000000;
     w->driver = driver_now;
+    w->id = 100;
+    memset(&g_live, 0, sizeof g_live);
+    g_again = 1;
     w->station = 1;
     memcpy(w->mac, OWN, 6);
     g_busy_at = 0;
@@ -271,6 +302,33 @@ static void refusals(void) {
     CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == RADIO_BUSY && w->calls == 0, "Network is starting: not touched");
     network(NULL);
     CHECK(radio_recover("/nowhere/backpack", 1) == -1, "no lock to take: a failure, not a radio in use for ever");
+}
+
+/* A driver that does not go, or DJI's that does not come back: said, and made good by the next to look */
+static void stuck(void) {
+    char err[160] = "";
+    for (int stock = 0; stock <= 1; stock++) {
+        anew(STOCK);
+        CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == 0, "listening");
+        *(stock ? &w->no_stock : &w->stays) = 2;
+        CHECK(radio_close() == -1, stock ? "DJI's driver is not back: said" : "the copy stays: said");
+        CHECK(radio_recover(run_dir, 0) == -1 && recorded(), "said again, and not forgotten");
+        CHECK(radio_recover(run_dir, 0) == 0 && as_before(STOCK), "and given back once it can be");
+    }
+    anew(STOCK);
+    w->copy_refused = w->no_stock = 1;
+    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == RADIO_STUCK && !strcmp(err, "refused"), "a start that changed it for nothing: said");
+    CHECK(radio_recover(run_dir, 0) == 0 && as_before(STOCK), "and given back");
+    anew(STOCK);
+    w->no_interface = w->no_stock = 1;
+    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == RADIO_STUCK, "a start that found no interface: said");
+    CHECK(radio_recover(run_dir, 0) == 0 && as_before(STOCK), "and given back");
+    anew(STOCK);
+    w->no_interface = w->no_stock = 1;
+    radio_open(THE_UID, run_dir, err, sizeof err);
+    w->no_interface = 0;
+    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == 0 && listens(), "a new start listens all the same");
+    CHECK(radio_close() == 0 && as_before(STOCK), "and gives DJI's driver back");
 }
 
 /* Killed at any step of a run's start or stop, what is left is given back; also when that is killed in its turn */
@@ -568,13 +626,43 @@ static void beside_killed(void) {
     CHECK(radio_close() == 0 && as_before(STOCK), "and given back");
 }
 
+/* A group owner's frame hangs the chip, whoever sends it; an access point's goes out */
+static void sending(void) {
+    char err[160];
+    const uint8_t word[] = "x";
+    anew(STOCK);
+    radio_sends(0);
+    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == 0 && listens_beside(), "listening as a group owner");
+    CHECK(radio_send(word, 1) == -1 && radio_send_to(word, 1, 1) == -1 && !w->sent && radio_taken() == 0, "it sends nothing, and that is no refusal");
+    radio_sends(1);
+    CHECK(radio_send(word, 1) == -1 && !w->sent, "also when the next one may: it is still a group owner");
+    CHECK(radio_close() == 0 && as_before(STOCK), "given back");
+    anew(STOCK);
+    beside_as = ACCESS_POINT;
+    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == 0 && listens_beside() && own_free(), "listening as an access point");
+    CHECK(!w->own_type, "wlan* was a station all the time: nothing closes the access point's context");
+    CHECK(radio_send(word, 1) == 0 && w->sent == 1 && !w->group_sent && radio_taken() == 1, "it sends");
+    w->refuses = 1;
+    CHECK(radio_send(word, 1) == -1 && radio_taken() == -1, "a frame that is not taken is known");
+    w->refuses = 0;
+    CHECK(radio_send(word, 1) == 0 && radio_taken() == -1, "and stays known");
+    CHECK(radio_close() == 0 && radio_open(THE_UID, run_dir, err, sizeof err) == 0 && radio_taken() == 0, "until the next opening");
+    CHECK(radio_close() == 0 && as_before(STOCK), "given back");
+    beside_whole();
+    beside_network();
+    beside_killed();
+    beside_as = GROUP;
+    radio_sends(0);
+}
+
 /* An aircraft that comes at the nth look for one: nothing is loaded or unloaded from then on, and all of it is given
  * back once it is gone */
 static int looks, comes_at;
-static int no_aircraft(void) { return !comes_at || ++looks < comes_at; }
+static int no_aircraft(void) { looked = 1; return !comes_at || ++looks < comes_at; }
 static void aircraft(void) {
     char err[160];
     radio_may_change(no_aircraft);
+    looks_matter = 1;
     for (int before = NO_DRIVER; before <= STOCK; before++)
         for (int at = 1; at <= 6; at++) {
             anew(before);
@@ -593,6 +681,7 @@ static void aircraft(void) {
             comes_at = 0;
             CHECK(radio_recover(run_dir, 0) == 0 && as_before(before), "given back when it is gone");
         }
+    looks_matter = 0;
     radio_may_change(NULL);
 }
 
@@ -641,6 +730,164 @@ static void service(void) {
     CHECK(radio_recover(run_dir, 1) == 0 && as_before(STOCK), "and goes with it");
 }
 
+/* ---- back beside a Network that runs: it never has to start again for that, and nothing of wlan* is touched ---- */
+
+static int wifi_lock_fd = -1;
+static void service_on(int mhz) {
+    char p[260];
+    snprintf(p, sizeof p, "%s/../wifi.lock", run_dir);
+    if (wifi_lock_fd < 0) wifi_lock_fd = open(p, O_RDWR | O_CREAT, 0644);
+    CHECK(flock(wifi_lock_fd, LOCK_EX | LOCK_NB) == 0, "Network runs");
+    w->daemons = w->up = 1;
+    w->mhz = mhz;
+}
+static void service_off(void) { w->daemons = w->up = w->mhz = 0; close(wifi_lock_fd); wifi_lock_fd = -1; }
+
+/* listening, and Network came after it */
+static void both_on(int mhz) {
+    char err[160];
+    anew(STOCK);
+    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == 0 && listens_beside(), "listening beside");
+    w->own_type = 0;                            /* from this opening, before Network */
+    service_on(mhz);
+}
+static int untouched(void) { return w->up && w->station && !w->own_lost && !w->cut_off && !w->own_type && !memcmp(w->mac, OWN, 6); }
+static int reopened(void) {
+    char err[160] = "";
+    const int rc = radio_open(THE_UID, run_dir, err, sizeof err);
+    return rc ? rc : listens_beside() && untouched() ? 0 : 1;
+}
+static void switched_off(void) {
+    CHECK(radio_close() == 0 && !w->second && untouched(), "closed: only the second interface goes");
+    service_off();
+    w->now += TG_BACKPACK_RADIO_QUIET_MS + 1;
+    CHECK(radio_recover(run_dir, 1) == 0 && as_before(STOCK), "and given back after Network");
+}
+
+static void back_beside(void) {
+    uint8_t frame[RING_FRAME];
+    /* another bind phrase, or a lost listening: closed, and at once open again; several in a row, also when Network changed its channel */
+    both_on(2412);
+    for (int k = 0; k < 5; k++) {
+        CHECK(radio_close() == 0 && !w->second && untouched(), "closed under Network");
+        w->mhz = k % 2 ? 2412 : 5180;
+        CHECK(reopened() == 0, "and open again beside it, wlan* as it was");
+        CHECK(!w->group_sent && radio_receive(frame, 1) == 0, "it listens, and only that");
+    }
+    switched_off();
+
+    /* Network's own changes while it listens: no reason to close */
+    both_on(2412);
+    w->mhz = 0;                                 /* it looks for its access point */
+    w->now += 2 * CHECK_MS;
+    CHECK(radio_receive(frame, 1) == 0 && listens_beside(), "Wi-Fi reconnects: still listening");
+    w->mhz = 2462;
+    w->now += 2 * CHECK_MS;
+    CHECK(radio_receive(frame, 1) == 0 && listens_beside() && radio_wifi_mhz() == 2462, "on another channel: too");
+    switched_off();
+
+    /* closed while Network looks for its access point: that comes first, but not for ever */
+    both_on(2412);
+    radio_close();
+    w->mhz = 0;
+    CHECK(reopened() == RADIO_BUSY && radio_waits() && !w->second && untouched(), "Wi-Fi connects: waited for, and said so");
+    w->now += 3000;
+    w->mhz = 2437;
+    CHECK(reopened() == 0 && !radio_waits(), "joined: listening");
+    radio_close();
+    w->mhz = 0;
+    int tries = 0;
+    for (; tries < 20 && reopened() == RADIO_BUSY; tries++) w->now += 3000;
+    CHECK(tries >= 5 && tries <= 8 && listens_beside(), "none in reach, as in a field: after 20 s all the same");
+    switched_off();
+
+    /* Network off and on */
+    both_on(2412);
+    radio_close();
+    service_off();
+    char err[160];
+    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == 0 && listens_beside(), "off meanwhile: the usual way");
+    w->own_type = 0;
+    service_on(2412);
+    radio_close();
+    CHECK(reopened() == 0, "and on again");
+    switched_off();
+
+    /* a crash of the chip: DJI's software has loaded its own driver again, and the copy cannot be put under a Network that runs */
+    both_on(2412);
+    w->second = w->second_up = 0;
+    w->id++;
+    w->driver = STOCK;
+    w->now += 2 * CHECK_MS;
+    CHECK(radio_receive(frame, 1) == -1, "lost");
+    radio_close();
+    w->calls = 0;
+    CHECK(reopened() == RADIO_BUSY && !radio_waits() && !w->calls && !strcmp(radio_holder(), "Restart Network once"), "then only Network's restart helps, and that is said");
+    service_off();
+    CHECK(radio_open(THE_UID, run_dir, err, sizeof err) == 0 && listens_beside(), "Network off: not taken for the copy");
+    CHECK(radio_close() == 0 && as_before(STOCK), "and DJI's is back");
+
+    /* a try that fails harms nothing, and three of them leave it alone for five minutes */
+    both_on(2412);
+    radio_close();
+    w->second_fails = 1;
+    CHECK(reopened() == -1 && !w->second && untouched(), "refused once: nothing left of it");
+    CHECK(reopened() == 0, "and then it works");
+    radio_close();
+    w->second_fails = 100;
+    for (tries = 0; reopened() == -1; tries++) CHECK(untouched(), "Network goes on");
+    CHECK(tries == 2 && !strcmp(radio_holder(), "Restart Network once") && !radio_waits(), "three times in all: a restart is said to help");
+    w->now += 299000;
+    CHECK(reopened() == RADIO_BUSY && w->second_fails == 98, "not tried any more");
+    w->now += 2000;
+    CHECK(reopened() == -1 && reopened() == RADIO_BUSY, "after five minutes once more");
+    w->second_fails = 0;
+    w->now += 301000;
+    CHECK(reopened() == 0, "and it comes back by itself");
+    radio_close();
+    w->second_fails = 3;
+    while (reopened() == -1) { }
+    w->second_fails = 0;
+    CHECK(reopened() == RADIO_BUSY, "left alone again");
+    radio_again_anew();
+    CHECK(reopened() == 0, "another phrase: at once");
+    switched_off();
+
+    /* not allowed: nothing is asked of the chip */
+    both_on(2412);
+    radio_close();
+    radio_again(0);
+    w->calls = 0;
+    CHECK(reopened() == RADIO_BUSY && !w->calls && !radio_waits() && !strcmp(radio_holder(), "Restart Network once"), "not allowed: Network's restart");
+    radio_again(1);
+    CHECK(reopened() == 0, "allowed");
+    switched_off();
+
+    /* DJI's Wi-Fi beside Network's, and a run that may send */
+    both_on(2412);
+    radio_close();
+    radio_sends(1);
+    CHECK(reopened() == RADIO_BUSY && !radio_waits(), "an access point only before Network");
+    radio_sends(0);
+    CHECK(reopened() == 0, "a group owner at any time");
+    switched_off();
+}
+
+/* Killed at any step of it: Network's Wi-Fi goes on, and what is left is given back */
+static void reopening(void) { (void)reopened(); }
+static void back_killed(void) {
+    int steps = 1000;
+    for (int k = 1; k <= steps + 1; k++) {
+        both_on(2412);
+        radio_close();
+        steps = killed_at(k, reopening);
+        CHECK(untouched() && w->driver == COPY && marked(), "killed in the middle: Network goes on");
+        CHECK(reopened() == 0, "and the next one listens");
+        switched_off();
+    }
+    CHECK(steps >= 5, "steps were counted");
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     snprintf(run_dir, sizeof run_dir, "%s/backpack", argv[1]);
@@ -658,6 +905,7 @@ int main(int argc, char **argv) {
     if (w == MAP_FAILED) return 2;
     whole();
     refusals();
+    stuck();
     killed();
     handing_over(NETWORK);
     handing_over(DJI);
@@ -673,8 +921,11 @@ int main(int argc, char **argv) {
     in_the_middle();
     beside_dji();
     beside_killed();
+    sending();
     aircraft();
     silent();
     service();
+    back_beside();
+    back_killed();
     return failed;
 }

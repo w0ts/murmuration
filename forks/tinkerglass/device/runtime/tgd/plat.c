@@ -3,6 +3,7 @@
 #define _GNU_SOURCE      /* O_PATH */
 #endif
 #include "plat.h"
+#include "pressed.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -211,6 +212,8 @@ long long plat_free_bytes(const char *mountpoint) {
 int plat_key_bypass(int code, long window_ms, long still_ms) {
     return bypass_watch(TG_PATH_INPUT_DIR, code, window_ms, still_ms);
 }
+
+long plat_back_count(void) { return pressed_count("/proc/interrupts", "back_key"); }
 
 static bypass_dev g_watch[BYPASS_DEVS];
 static int g_watched, g_watch_code;
@@ -494,6 +497,11 @@ int plat_key_bypass(int code, long window_ms, long still_ms) {
     const char *k = getenv("TG_TEST_KEY_HELD");
     if (!k || atoi(k) != code) return 0;
     return still_ms > 0 && getenv("TG_TEST_KEY_STILL") ? 2 : 1;
+}
+
+long plat_back_count(void) {
+    char p[TGC_PATH_MAX];
+    return pressed_count(tgc_path(p, sizeof p, "/proc/interrupts"), "back_key");
 }
 
 int plat_key_watch(int code) {

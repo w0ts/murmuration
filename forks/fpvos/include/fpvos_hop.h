@@ -9,7 +9,11 @@
  *
  * Integers only, no I/O: for the modem's two M7s and the host test.
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later
+ * Parts of this file are derived from Open8030 (https://github.com/gehee/Open8030): the check of the control
+ * message, from src/mac.c.
+ * Copyright (c) 2026 mh1412 and contributors. MIT License; see LICENSES/MIT-Open8030.txt.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND MIT
  */
 #ifndef FPVOS_HOP_H
 #define FPVOS_HOP_H

@@ -604,7 +604,10 @@ static int chunk(const req_t *q, const req_t *next) {
     pthread_mutex_unlock(&R.mu);
     R.good_us = now_us();
 #if TG_SCAN_BESIDE
-    if (R.small && g_side) side_told(g_side, &st.side);
+    if (R.small && g_side) {
+        if (st.cycles_per_tick) __atomic_store_n(&g_side->us, (int)(1000ull * st.side.most / st.cycles_per_tick), __ATOMIC_RELAXED);
+        side_told(g_side, &st.side);
+    }
 #endif
     return 0;
 }
@@ -742,7 +745,7 @@ static req_t with_fields(req_t q) {
     const uint32_t at = g_fields.at, known = g_fields.run == R.run ? g_fields.len16 : HB_NONE;
     pthread_mutex_unlock(&R.mu);
 #if TG_SCAN_BESIDE
-    const uint32_t len16 = R.small && g_side && side_ask(g_side, &g_side_next) ? HB_HOME : known;      /* no looks at the headband's meanwhile */
+    const uint32_t len16 = R.small && g_side && side_ask(g_side, &g_side_next, (int64_t)(now_us() / 1000u)) ? HB_HOME : known;      /* no looks at the headband's meanwhile */
 #else
     const uint32_t len16 = known;
 #endif

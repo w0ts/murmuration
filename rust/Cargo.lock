@@ -78,9 +78,11 @@ dependencies = [
  "home-disk",
  "home-ear",
  "home-pages",
+ "home-player-edge",
  "home-radio",
  "home-ui",
  "sha2",
+ "tg-panel",
 ]
 
 [[package]]
@@ -163,6 +165,10 @@ dependencies = [
  "cpufeatures",
  "digest",
 ]
+
+[[package]]
+name = "tg-panel"
+version = "0.1.0"
 
 [[package]]
 name = "tg-sys"

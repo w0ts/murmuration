@@ -82,11 +82,19 @@ pub fn shown_name(id: &str, told: String) -> String {
     }
 }
 
+/// What one that is on already says of itself while it still starts: Network, and Screen mirroring to Mac or TV
+const STARTS: [&str; 4] = ["Joining", "Starting the hotspot", "Restarting", "Connecting"];
+
 /// Who may see the goggles' picture. Its link opens the video without a password
 pub const SHARE: &str = "share";
+/// A Mac or TV that shows it
+pub const TV: &str = "airplaytv";
+/// A computer's program that shows it
+pub const PC: &str = "screencast";
 
 /// It gives the goggles their name
 pub const NETWORK: &str = "network";
+pub const FIREWALL: &str = "firewall";
 const NAME: &str = "name";
 /// The longest one, as Network keeps it
 const NAME_MOST: usize = 20;
@@ -129,6 +137,8 @@ impl Service {
             // what is set counts, whether or not it runs now
             phase if self.follows && phase != Phase::Failed => self.fields.first().map_or("", |f| &f.value),
             Phase::On if !self.text.is_empty() => &self.text,
+            // why it did not start at power-on
+            Phase::Off if !self.text.is_empty() => &self.text,
             Phase::Off => "Off",
             // for the card, USB, the screen
             Phase::Waiting if !self.text.is_empty() => &self.text,
@@ -144,6 +154,8 @@ impl Service {
         match (self.phase, self.tone) {
             (Phase::Failed, _) | (Phase::On, Tone::Bad) => BAD,
             _ if self.follows => DIM,
+            // on, but for the Wi-Fi that the user switched off
+            (Phase::Off, _) if self.trouble().is_some() => WARN,
             (Phase::Off, _) => DIM,
             (Phase::On, Tone::Quiet | Tone::Good) => ON,
             _ => WARN,
@@ -158,15 +170,48 @@ impl Service {
         }
     }
 
+    /// The user has it on, and it does not run: why, never "Off"
+    pub fn trouble(&self) -> Option<&str> {
+        match self.phase {
+            Phase::Failed if !self.why.is_empty() => Some(&self.why),
+            Phase::Failed | Phase::Waiting => Some(self.word()),
+            Phase::Off if !self.text.is_empty() && !self.follows => Some(self.word()),
+            _ => None,
+        }
+    }
+
+    /// Off, and the user wants it so
+    pub fn is_off(&self) -> bool {
+        self.phase == Phase::Off && self.trouble().is_none()
+    }
+
     /// It sends the goggles' picture to somebody, or begins to: with a row that ends it, or, Screen mirroring to PC, while a PC watches.
-    /// DJI's video service makes that picture, and it makes none while the front cameras are open (measured 2026-12-28)
+    /// Of all others, browsers and players such as VLC and OBS, Sharing knows (os/plugins/share).
+    /// DJI's video service makes none while the front cameras are open (measured 2026-12-28); then the feed's program does (not in this source), unless it is off
+    /// (`tg_panel::camera_share`)
     pub fn sends_picture(&self) -> bool {
         self.is_on()
             && match &*self.id {
-                "airplaytv" => self.rows.iter().any(|r| r.id == "stop"),
-                "screencast" => self.tone == Tone::Good,
+                TV => self.rows.iter().any(|r| r.id == "stop"),
+                "screencast" | SHARE => self.tone == Tone::Good,
                 _ => false,
             }
+    }
+
+    /// Sharing's own setting of who may see the goggles' screen. Off, or not known: those who get it as they did before there was that
+    /// setting, a TV or a PC over USB, get no picture of the front cameras (`Rules::has_room` of os/plugins/share)
+    pub fn lets_see_goggles(&self) -> bool {
+        self.id == SHARE && self.fields.iter().any(|f| f.key == "view" && !["", "Off"].contains(&&*f.value))
+    }
+
+    /// Sharing says that the front cameras' video cannot be made now, memory is low for example: then they close, as without that video
+    pub fn lacks_room(&self) -> bool {
+        self.id == SHARE && self.rows.iter().any(|r| r.id == "no-room")
+    }
+
+    /// It is on its way, and does not wait for anything
+    pub fn starts(&self) -> bool {
+        self.phase == Phase::Starting || (self.phase == Phase::On && STARTS.contains(&&*self.text))
     }
 
     /// As its switch is shown
@@ -179,7 +224,7 @@ impl Service {
 pub const BACKPACK: &str = "backpack";
 
 /// They send the goggles' whole screen to others
-const SCREEN: [&str; 3] = [BROWSER, "screencast", "airplaytv"];
+const SCREEN: [&str; 3] = [BROWSER, "screencast", TV];
 
 impl Services {
     /// Which of them others may see the screen with, now or in the next moment. When the services do not answer nobody knows
@@ -187,6 +232,12 @@ impl Services {
         let ends = |s: &&Service| matches!(s.phase, Phase::Off | Phase::Failed);
         let shares = self.list.iter().filter(|s| SCREEN.contains(&&*s.id)).find(|s| !ends(s)).map(|s| &*s.name);
         shares.or(self.is_gone().then_some("Network"))
+    }
+
+    /// The network runs, and the filter that the user has on does not
+    pub fn is_unfiltered(&self) -> bool {
+        let filter = self.list.iter().find(|s| s.id == FIREWALL);
+        self.runs(NETWORK) && filter.is_some_and(|f| f.trouble().is_some())
     }
 
     pub fn goggles_name(&self) -> Option<&Field> {
@@ -219,10 +270,36 @@ mod tests {
         let failed = s(Phase::Failed, Tone::Good, "x");
         assert_eq!((failed.word(), failed.color(), failed.about(), failed.is_on()), ("Failed", BAD, "why", false));
         assert_eq!(s(Phase::On, Tone::Quiet, "").word(), "On");
+        assert_eq!(s(Phase::Off, Tone::Quiet, "").word(), "Off");
+        assert_eq!((s(Phase::Off, Tone::Quiet, "").color(), s(Phase::Off, Tone::Quiet, "").trouble()), (DIM, None));
+        assert_eq!((s(Phase::Off, Tone::Quiet, "Wi-Fi off").color(), s(Phase::Off, Tone::Quiet, "Wi-Fi off").trouble()), (WARN, Some("Wi-Fi off")));
+        assert_eq!((failed.trouble(), s(Phase::Waiting, Tone::Quiet, "").trouble(), on.trouble()), (Some("why"), Some("No network"), None));
+        let waits = s(Phase::Off, Tone::Quiet, "Wi-Fi off");
+        assert_eq!((waits.word(), waits.color(), waits.about(), waits.is_on()), ("Wi-Fi off", WARN, "", false));
         let view = crate::field::tests::choice("view", "Open", &["Off", "Open"]);
         let follows = |phase| Service { follows: true, fields: vec![view.clone()], ..s(phase, Tone::Quiet, "x") };
         assert_eq!((follows(Phase::Off).word(), follows(Phase::On).word(), follows(Phase::On).color()), ("Open", "Open", DIM));
         assert_eq!((follows(Phase::Failed).word(), follows(Phase::Failed).color()), ("Failed", BAD));
+    }
+
+    /// Each word of a start is one that a service says
+    #[test]
+    fn what_starts() {
+        let s = |phase, text: &str| Service { phase, text: text.into(), ..Service::default() };
+        assert!(s(Phase::Starting, "").starts() && s(Phase::On, "Joining").starts() && s(Phase::On, "Connecting").starts());
+        for (phase, text) in
+            [(Phase::Off, "Starting"), (Phase::Waiting, ""), (Phase::On, "Waiting"), (Phase::On, ""), (Phase::On, "Not connected"), (Phase::Failed, "Joining")]
+        {
+            assert!(!s(phase, text).starts(), "{phase:?} {text}");
+        }
+        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../os/plugins");
+        let all: String = ["network/src/lib.rs", "network/src/settings.rs", "airplay/src/tv/mod.rs"]
+            .iter()
+            .map(|f| std::fs::read_to_string(plugins.join(f)).unwrap())
+            .collect();
+        for word in STARTS {
+            assert!(all.contains(&format!("\"{word}\"")), "{word}");
+        }
     }
 
     #[test]
@@ -235,5 +312,25 @@ mod tests {
         assert!(!s("screencast", Phase::On, Tone::Quiet, vec![]).sends_picture());
         assert!(!s("screencast", Phase::Off, Tone::Good, vec![]).sends_picture());
         assert!(!s("airplay", Phase::On, Tone::Good, vec![row("stop")]).sends_picture());
+        // a browser, VLC, OBS
+        assert!(s("share", Phase::On, Tone::Good, vec![]).sends_picture());
+        assert!(!s("share", Phase::On, Tone::Quiet, vec![]).sends_picture());
+    }
+
+    #[test]
+    fn who_may_see_the_front_cameras() {
+        let s = |id: &str, key: &str, value: &str| Service {
+            id: id.into(),
+            fields: vec![Field { key: key.into(), value: value.into(), ..Field::default() }],
+            ..Service::default()
+        };
+        assert!(["Password", "Open"].iter().all(|v| s("share", "view", v).lets_see_goggles()));
+        for (id, key, value) in [("share", "view", "Off"), ("share", "view", ""), ("share", "feed", "Open"), ("airplaytv", "view", "Open")] {
+            assert!(!s(id, key, value).lets_see_goggles(), "{id} {key}={value}");
+        }
+        assert!(!Service { id: "share".into(), ..Service::default() }.lets_see_goggles(), "not known");
+        // the words are Sharing's
+        let rules = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../os/plugins/share/src/rules.rs");
+        assert!(std::fs::read_to_string(rules).unwrap().contains("(Mode::Off, \"Off\")"));
     }
 }

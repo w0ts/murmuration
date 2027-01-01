@@ -7,7 +7,7 @@ import { SessionMode } from "../src/gen/tinkerglass-control.ts";
 import { bootTurnedOff, bootUnconfirmed, enterUsbMode, uninstall, usbSwitchWanted } from "../src/install.ts";
 import type { LinkGoggles } from "../src/goggles.ts";
 import type { TgdStatus } from "../src/tgd.ts";
-import { isRunning, sessionPhase, sessionView, settleLeft, waitHealthy } from "../src/session.ts";
+import { isRunning, sessionPhase, sessionView, settleLeft, waitHealthy, type WatchOpts } from "../src/session.ts";
 import { UsbHeld } from "../src/usb.ts";
 
 /** "a=1 b=2" → { a: 1, b: 2 } */
@@ -219,4 +219,100 @@ test("a lost link without a way to reconnect ends the health wait at once", asyn
   const t0 = Date.now();
   assert.equal(await waitHealthy(g, { log: () => {}, timeoutMs: 10_000 }), null);
   assert.ok(Date.now() - t0 < 1000);
+});
+
+/** The wait against goggles whose looks answer in turn (the last one again and again), on a clock that only the wait moves: what it says, after how long,
+ *  and how many looks. `null`: that look gets no answer. */
+async function watch(looks: (TgdStatus | null)[], timeoutMs?: number, more: Partial<WatchOpts> = {}) {
+  const real = { now: Date.now, setTimeout: globalThis.setTimeout }, t0 = real.now();
+  let now = t0, asked = 0;
+  const g = { link: { lost: null, status: async () => {
+    const s = looks[Math.min(asked++, looks.length - 1)];
+    if (!s) throw new Error("no answer");
+    return { nowMs: BigInt(now), tgdStatus: { installed: false, otherVersions: [], session: s.session } };
+  } }, log: async () => "" } as unknown as LinkGoggles;
+  Date.now = () => now;
+  globalThis.setTimeout = ((f: () => void, ms = 0) => { now += ms; return real.setTimeout(f, 0); }) as typeof setTimeout;
+  try { const s = await waitHealthy(g, { log: () => {}, timeoutMs, ...more }); return { healthy: s?.session.info?.healthy === true, running: !!s?.session.running, ms: now - t0, looks: asked }; }
+  finally { Date.now = real.now; globalThis.setTimeout = real.setTimeout; }
+}
+const UP = st({ info: "mode=start tgd=1 ui=50 started=1000 healthy=0" }), WELL = st({ info: "mode=start tgd=1 ui=50 started=1000 healthy=1" }), GONE = st({ running: false });
+
+test("tgd hands over to its new self: for a moment no session, and that is no end", async () => {
+  assert.deepEqual(await watch([UP, GONE, UP, WELL]), { healthy: true, running: true, ms: 3000, looks: 4 });
+  assert.equal((await watch([UP, GONE, GONE, GONE, UP, WELL])).healthy, true, "two seconds of it");
+  assert.equal((await watch([UP, GONE, GONE, UP, GONE, GONE, UP, WELL])).healthy, true, "not added up: each begins anew");
+});
+
+test("a session that has really ended is told after about three seconds", async () => {
+  assert.deepEqual(await watch([UP, UP, GONE]), { healthy: false, running: false, ms: 5000, looks: 6 });
+  // one that never appeared has its five seconds, as before
+  assert.deepEqual(await watch([GONE]), { healthy: false, running: false, ms: 5000, looks: 6 });
+});
+
+test("a look without an answer says nothing about the session", async () => {
+  assert.equal((await watch([UP, GONE, null, null, null, null, UP, WELL])).healthy, true);
+  assert.equal((await watch([UP, GONE, null, GONE])).healthy, false, "it ends all the same");
+  assert.equal((await watch([UP, GONE, null, null, null, null, GONE, GONE, UP, WELL])).healthy, true, "what was seen before it is not in a row with what comes");
+});
+
+test("the wait ends with its time, also in the middle of a gap", async () => {
+  const r = await watch([UP, GONE], 2000);
+  assert.ok(!r.healthy && r.ms <= 2000, JSON.stringify(r));
+});
+
+/** As `watch`, with what is logged and whether the end is "nobody answers" */
+async function silence(looks: (TgdStatus | null)[], timeoutMs?: number) {
+  const said: string[] = [];
+  let lost = false;
+  const r = await watch(looks, timeoutMs, { log: (s) => said.push(s), lost: () => { lost = true; } });
+  return { ...r, said, lost };
+}
+const none = (n: number) => Array<null>(n).fill(null);
+
+test("USB that stays away is told after ten seconds, and waited for: the version may be healthy", async () => {
+  const r = await silence([UP, ...none(150), UP, WELL]);
+  assert.ok(r.healthy && !r.lost && r.ms > 90_000, JSON.stringify(r));
+  assert.deepEqual(r.said.filter((s) => /USB/.test(s)), ["USB lost: replug the cable within 4 minutes. Only the cable: do not switch the goggles off", "USB is back"]);
+  assert.ok(r.said.length < 15, "and not every second");
+});
+
+test("a link that is away for some seconds, as at every start, is no lost USB", async () => {
+  const r = await silence([UP, ...none(8), UP, WELL]);
+  assert.ok(r.healthy && !r.said.some((s) => /USB/.test(s)), r.said.join("\n"));
+});
+
+test("USB that is back late, and the goggles began anew: they have the time of a start", async () => {
+  const late = [UP, ...none(234), ...Array<TgdStatus>(60).fill(UP)];
+  const r = await silence([...late, WELL]);
+  assert.ok(r.healthy && !r.lost && r.ms > 290_000, JSON.stringify(r));
+  const never = await silence(late);
+  assert.ok(!never.healthy && !never.lost && never.ms >= 320_000 && never.ms <= 330_000, "and not for ever");
+  assert.ok((await silence([UP, ...none(14), UP], 20_000)).ms <= 20_000, "a time that was given stays");
+});
+
+test("USB is back before the goggles, which began anew, have a session: that is no end", async () => {
+  // measured: tgd starts about 14 s after power-on; ADB may be there before
+  const r = await silence([UP, ...none(60), ...Array<TgdStatus>(15).fill(GONE), UP, WELL]);
+  assert.ok(r.healthy && !r.lost, JSON.stringify(r));
+  const ended = await silence([UP, ...none(60), GONE]);
+  assert.ok(!ended.healthy && !ended.lost && ended.ms >= 80_000 && ended.ms <= 83_000, `none comes: told after 20 s, ${JSON.stringify(ended)}`);
+  const seen = await silence([UP, ...none(60), UP, GONE]);
+  assert.ok(!seen.healthy && seen.ms <= 67_000, `one that is seen and ends: at once, as ever, ${JSON.stringify(seen)}`);
+  assert.equal((await silence([UP, ...none(6), GONE])).ms, 10_000, "a short silence is no new start");
+});
+
+test("each time without an answer is counted by itself", async () => {
+  const r = await silence([UP, ...none(6), UP, ...none(6), UP, WELL]);
+  assert.ok(r.healthy && !r.said.some((s) => /USB/.test(s)), r.said.join("\n"));
+});
+
+test("USB that never comes back: nobody knows, after four minutes; a time that was given stays", async () => {
+  const r = await silence([UP, null]);
+  assert.ok(r.lost && !r.healthy && r.ms >= 240_000 && r.ms <= 245_000, JSON.stringify(r));
+  const short = await silence([UP, null], 20_000);
+  assert.ok(short.lost && short.ms <= 20_000);
+  const late = await silence([UP, UP, UP, null, UP], 3000);
+  assert.ok(!late.lost && late.running, "one look missed at the very end is no lost USB");
+  assert.equal((await silence([UP, GONE])).lost, false, "a session that ended is another thing");
 });

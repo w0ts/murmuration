@@ -1,34 +1,34 @@
 //! The goggles join one of the networks they know: wpa_supplicant connects, and the network lends an address.
 
+mod move_band;
+mod search;
+
+use std::net::Ipv4Addr;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use tg_plugin::Row;
 
 use crate::air::is_near;
-use crate::band::{number, seen_outside, value, Band, Span, FROM_5};
-use crate::control::{wrong_password, Control, Events};
+use crate::band::{number, value, Band, Span, VIDEO_FROM};
+use crate::control::{leaves_out, refused, wrong_password, Control, Events};
 use crate::ear::Ear;
 use crate::known::{none_joined, Known, Note, Trouble};
 use crate::lease::{Client, Kept, Lease};
 use crate::link::Event;
 use crate::neighbours::Neighbours;
-use crate::run::{Daemon, Done, Fault};
+use crate::run::{Daemon, Done, Fault, Stop};
 use crate::settings;
 use crate::system::System;
-use crate::video::{self, Video};
+use crate::video::Video;
+use move_band::Seek;
+use search::{Hearing, Search};
 
 const LOOK: Duration = Duration::from_millis(250);
 /// Between two rounds, as a part of the time that one has.
 const PAUSE: u32 = 4;
-const SCAN_EVERY: Duration = Duration::from_secs(6);
-const LISTEN: Duration = Duration::from_secs(5);
-const LISTEN_STARTS: Duration = Duration::from_secs(3);
-const LISTEN_WHERE: &str = "SCAN freq=2412-2484,4900-5900 passive=1";
-const LISTEN_2_4: &str = "SCAN freq=2412-2484 passive=1";
-
-/// Those that may be on 5 GHz are not searched for, but for the one it was connected to when wpa_supplicant was told so.
-type Held = Option<Option<usize>>;
+const NOT_FOUND: &str = "Not connected. Check password and range";
 
 pub struct Join {
     interface: String,
@@ -43,8 +43,8 @@ pub struct Join {
     low: bool,
     /// wpa_supplicant does not know yet that this changed.
     moves: bool,
-    /// The connection left 5 GHz for the video.
-    left_5: bool,
+    /// It is on 2.4 GHz and may go to 5 GHz.
+    seeks_5: Option<Seek>,
     /// Of each: why it was not joined.
     troubles: Vec<Option<Trouble>>,
     /// Those that are not tried any more in this round. The next one begins when a connection is lost, or all were tried.
@@ -56,6 +56,8 @@ pub struct Join {
     /// The access point it is connected to now, and the last one that was in the band. Never told to anybody.
     point: String,
     good_point: String,
+    /// Those that count as in the band although the driver names another channel: see [`Join::counts_as_inside`].
+    heard_inside: Vec<String>,
     /// When it was last seen in the band.
     good: Instant,
     /// The chip was told, for this connection, to stay with its access point.
@@ -80,10 +82,24 @@ pub struct Join {
     searches: bool,
     /// Why the last round ended: round after round with the same reason is one line in the log.
     logged: String,
-    /// What wpa_supplicant was told last.
-    held: Held,
-    /// The user was told that it waits.
-    waits: bool,
+    /// The same for what wpa_supplicant last said of a failed try.
+    refused: String,
+    /// The log has it that one is heard and not joined. Again after the next connection.
+    is_heard: bool,
+    /// Of each, on its band.
+    hearing: Vec<Hearing>,
+    /// When wpa_supplicant was last seen trying to connect.
+    tried: Option<Instant>,
+    /// It said since then that it waits before the next try.
+    is_left_out: bool,
+    /// How often in a row it was connected outside of the band and asked for again.
+    steered: usize,
+    /// The same over all rounds.
+    outside: usize,
+    /// The last time that an access point was asked for by its address.
+    asked: Option<Instant>,
+    /// wpa_supplicant was told not to search by itself when this connection is lost: an aircraft is near.
+    is_quiet: AtomicBool,
     tell: Sender<Event>,
     wpa: Daemon,
 }
@@ -98,11 +114,14 @@ impl Join {
         video: Video,
         tell: Sender<Event>,
     ) -> Done<Self> {
-        let near = is_near(s.home(), &s.proc());
+        // see [`Join::mind_video`]
+        if is_near(s.home(), &s.proc()) && known.iter().any(|one| one.band.reaches_5()) {
+            video.leave_5();
+        }
         let low = video.look(s);
         let now = now.and_then(|name| known.iter().position(|one| one.name == name));
         let sockets = s.sockets();
-        let text = settings::wpa_supplicant(&sockets.to_string_lossy(), known, now, near, low);
+        let text = settings::wpa_supplicant(&sockets.to_string_lossy(), known, now, low);
         let file = s.write_for_wifi("wpa_supplicant.conf", &text)?;
         s.clear_address(interface)?;
         s.switch_on(interface)?;
@@ -120,11 +139,12 @@ impl Join {
             video,
             low,
             moves: false,
-            left_5: false,
+            seeks_5: None,
             now,
             on: None,
             point: String::new(),
             good_point: String::new(),
+            heard_inside: vec![],
             good: Instant::now(),
             is_told: false,
             told: None,
@@ -146,8 +166,15 @@ impl Join {
             lost: None,
             searches: false,
             logged: String::new(),
-            held: (near && !low).then_some(None),
-            waits: false,
+            refused: String::new(),
+            is_heard: false,
+            hearing: vec![Hearing::default(); known.len()],
+            tried: None,
+            is_left_out: false,
+            steered: 0,
+            outside: 0,
+            asked: None,
+            is_quiet: AtomicBool::new(false),
             tell,
             wpa,
         };
@@ -158,6 +185,11 @@ impl Join {
 
     pub fn address(&self) -> &str {
         self.lease.as_ref().map_or("", |lease| &lease.address)
+    }
+
+    /// Whoever leads out of the network, when it names one.
+    pub fn router(&self) -> Option<Ipv4Addr> {
+        self.lease.as_ref()?.router
     }
 
     pub fn network(&self) -> &Known {
@@ -188,6 +220,7 @@ impl Join {
             match self.connect(s).and_then(|()| self.take_address(s)) {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
+                Err(Fault::Network(..)) if self.asks_in_the_band(s)? => {}
                 Err(fault) => {
                     if let Err(fault) = self.set_aside(fault) {
                         self.rest(s, fault)?;
@@ -207,16 +240,27 @@ impl Join {
             let _ = self.tell.send(Event::Log(log.clone()));
             self.logged = log;
         }
-        let _ = self.tell.send(Event::Nothing(why, self.notes()));
+        self.tell_none(why);
         self.lease = None;
         s.clear_address(&self.interface)?;
-        let end = Instant::now() + self.patience / PAUSE;
+        // one that does not work is not tried again at once; when none was found, nothing is waited for
+        let pause = if self.on.is_some() || self.aside.contains(&true) {
+            self.patience / PAUSE
+        } else {
+            Duration::ZERO
+        };
+        let end = Instant::now() + pause;
         while Instant::now() < end {
             s.stop.nap(LOOK)?;
             self.mind_video(s);
             // wpa_supplicant may still search for one that is not left out
             self.mind_aircraft(s);
+            // that one goes on
+            if self.connected().is_some() {
+                break;
+            }
         }
+        self.steered = 0;
         self.lets_go();
         self.new_round(s, None);
         Ok(())
@@ -240,21 +284,14 @@ impl Join {
     /// From the first one again, now that a connection is lost. `but`: it was the reason. What was wrong with the others may be
     /// over.
     fn new_round(&mut self, s: &System, but: Option<usize>) {
-        // an aircraft may have come: switching a network on makes wpa_supplicant search for it
-        self.mind_aircraft(s);
+        // a video or an aircraft may have come: switching a network on makes wpa_supplicant search for it
+        self.mind_video(s);
         for on in (0..self.known.len()).filter(|on| Some(*on) != but) {
             self.troubles[on] = None;
             if !self.aside[on] {
                 continue;
             }
-            // one that has to wait for an aircraft is enabled later, with all of those
-            let on_5 = self.known[on].band.reaches_5();
-            let waits = self.held.is_some() && on_5;
-            if on_5 && !waits && is_near(s.home(), &s.proc()) {
-                // wpa_supplicant did not listen: left out for this round, too
-                continue;
-            }
-            if waits || self.control.ask(&format!("ENABLE_NETWORK {on}")).is_some() {
+            if self.control.ask(&format!("ENABLE_NETWORK {on}")).is_some() {
                 self.aside[on] = false;
             }
         }
@@ -293,140 +330,20 @@ impl Join {
         }
     }
 
-    /// Those that the user wants on 5 GHz, whatever counts now.
-    fn chosen_5(&self) -> Vec<usize> {
-        let all = self.chosen.iter().enumerate();
-        all.filter(|(_, band)| band.reaches_5())
-            .map(|(on, _)| on)
-            .collect()
-    }
-
     /// It is on 2.4 GHz for a video, and the user chose 5 GHz.
     pub fn is_moved(&self) -> bool {
         self.low && self.chosen[self.joined].reaches_5()
     }
 
-    /// A video begins, or is over for some time: a connection on the wrong band is made again on the other one. Address and
-    /// lease outlive that. True: just now.
-    fn mind_video(&mut self, s: &System) -> bool {
-        let low = self.video.look(s);
-        let changes = low != self.low;
-        if changes {
-            self.low = low;
-            if !self.chosen_5().is_empty() {
-                self.set_bands();
-                self.log(video::log(low).into());
-                // it may be on the band that counts no more
-                self.good_point.clear();
-                self.moves = true;
-            }
-        }
-        // it may not listen yet: then all of it again the next time
-        if self.moves && self.move_band().is_some() {
-            self.moves = false;
-        }
-        changes
-    }
-
-    fn move_band(&mut self) -> Option<()> {
-        self.lets_go();
-        for on in self.chosen_5() {
-            let list = settings::list(&self.known[on].band.listed());
-            for key in ["scan_freq", "freq_list"] {
-                self.control
-                    .ask(&format!("SET_NETWORK {on} {key} {list}"))?;
-            }
-            // one that had to wait for an aircraft
-            if self.low && self.held.is_some() && !self.aside[on] {
-                self.control.ask(&format!("ENABLE_NETWORK {on}"))?;
-            }
-            self.troubles[on] = None;
-        }
-        if self.low && self.held.is_some() {
-            self.control.ask("STA_AUTOCONNECT 1")?;
-            self.held = None;
-        }
-        if let Some((on, _)) = self.connected() {
-            let span = self.span()?;
-            let returns = !self.low && self.left_5 && self.chosen[on].reaches_5();
-            if self.known[on].band.allows(span) && !returns {
-                return Some(());
-            }
-            // off the air at once
-            self.control.ask("DISCONNECT")?;
-            self.left_5 = self.low && span.main >= FROM_5;
-            (self.on, self.is_told) = (None, false);
-            (self.lost, self.searches) = (Some(Instant::now()), true);
-        }
-        self.control.ask("REASSOCIATE").map(drop)
-    }
-
-    /// Not found on 2.4 GHz during video: it may be on 5 GHz.
-    fn pause(&mut self) {
-        if self.low {
-            for on in self.chosen_5() {
-                self.troubles[on].get_or_insert(Trouble::Paused);
-            }
-        }
-    }
-
-    /// While an aircraft is near nothing is searched for on 5 GHz. A connection that is there stays, but
-    /// wpa_supplicant must not look for it by itself when it is lost.
-    fn mind_aircraft(&mut self, s: &System) {
-        let near = is_near(s.home(), &s.proc());
-        let wanted: Held = near.then(|| self.on.filter(|on| self.known[*on].band.reaches_5()));
-        if self.held == wanted {
-            return;
-        }
-        let kept = wanted.flatten();
-        let word = if near { "DISABLE" } else { "ENABLE" };
-        let mut all = vec![format!("STA_AUTOCONNECT {}", u8::from(kept.is_none()))];
-        let others = self.on_5().filter(|on| Some(*on) != kept);
-        all.extend(others.map(|on| format!("{word}_NETWORK {on}")));
-        if self.on.is_none() && self.scan(near).is_some() {
-            all.push("REASSOCIATE".into());
-        }
-        // it may not listen yet: then all of it again the next time
-        if all.iter().all(|what| self.control.ask(what).is_some()) {
-            self.held = wanted;
-        }
-    }
-
-    /// Those still tried that may be on 5 GHz.
-    fn on_5(&self) -> impl Iterator<Item = usize> + '_ {
-        let all = self.known.iter().zip(&self.aside).enumerate();
-        all.filter(|(_, (one, aside))| one.band.reaches_5() && !**aside)
-            .map(|(on, _)| on)
-    }
-
-    /// How to search. `None`: there is nothing that may be searched for.
-    fn scan(&self, near: bool) -> Option<String> {
-        if !near {
-            return Some("SCAN".into());
-        }
-        let left = self.aside.iter().filter(|aside| !**aside).count();
-        (left > self.on_5().count()).then(|| {
-            let all = Band::Two4.frequencies();
-            let all: Vec<String> = all.iter().map(i32::to_string).collect();
-            format!("SCAN freq={}", all.join(","))
-        })
-    }
-
-    /// Whether one it knows can only be searched for later. The user is told when that changes.
-    fn has_to_wait(&mut self) -> bool {
-        let waits = self.held.is_some() && self.on_5().next().is_some();
-        if self.waits != waits {
-            self.waits = waits;
-            // nobody listens any more: the plugin ends
-            let _ = self.tell.send(Event::Waits(waits));
-        }
-        waits
-    }
-
     /// False: it is on another network meanwhile, which has to lend one.
     fn take_address(&mut self, s: &System) -> Done<bool> {
         let on = self.on.unwrap_or(0);
-        let lease = match Lease::get(&self.client, &self.interface, &s.folder, &s.stop)? {
+        let get = |stop: &Stop| Lease::get(&self.client, &self.interface, &s.folder, stop);
+        // that may take half a minute
+        let Some(lease) = self.unless_video(s, get)? else {
+            return Ok(false);
+        };
+        let lease = match lease {
             Ok(lease) => lease,
             Err(said) => return Err(self.trouble(on, Trouble::Address, said)),
         };
@@ -449,7 +366,9 @@ impl Join {
             return Err(self.trouble(on, Trouble::Gone, log));
         }
         self.troubles[on] = None;
-        self.waits = false;
+        self.is_heard = false;
+        self.hearing[on] = Hearing::now();
+        (self.steered, self.outside) = (0, 0);
         self.ear.rest();
         self.neighbours.forget();
         Ok(true)
@@ -477,11 +396,28 @@ impl Join {
             return false;
         }
         let moved = !self.good_point.is_empty() && self.point != self.good_point;
-        if !moved || self.stays == Some(on) {
+        if !moved || self.steered > 0 {
             return false;
         }
-        let stay = format!("SET_NETWORK {on} bssid {}", self.good_point);
-        // off the air at once
+        let point = self.good_point.clone();
+        if !self.goes_to(on, &point) {
+            return false;
+        }
+        self.steered += 1;
+        self.log(format!(
+            "the Wi-Fi chip left the band by itself: back to the access point before, {} ms after the last look",
+            self.good.elapsed().as_millis()
+        ));
+        true
+    }
+
+    /// Off the air at once, and then to this access point and no other. Address and lease outlive that. False: it stays as it was.
+    fn goes_to(&mut self, on: usize, point: &str) -> bool {
+        if self.stays != Some(on) {
+            // else that one would be tied for good
+            self.lets_go();
+        }
+        let stay = format!("SET_NETWORK {on} bssid {point}");
         let all = [stay.as_str(), "DISCONNECT", "REASSOCIATE"];
         if !all.iter().all(|what| self.control.ask(what).is_some()) {
             // else it may stay disconnected, or tied to that one
@@ -490,12 +426,11 @@ impl Join {
             return false;
         }
         self.troubles[on] = None;
-        (self.on, self.stays) = (None, Some(on));
-        (self.lost, self.searches) = (Some(Instant::now()), true);
-        self.log(format!(
-            "the Wi-Fi chip left the band by itself: back to the access point before, {} ms after the last look",
-            self.good.elapsed().as_millis()
-        ));
+        self.asked = Some(Instant::now());
+        (self.on, self.stays, self.is_told) = (None, Some(on), false);
+        if self.lease.is_some() {
+            (self.lost, self.searches) = (Some(Instant::now()), true);
+        }
         true
     }
 
@@ -559,6 +494,17 @@ impl Join {
     }
 
     fn is_in_band(&mut self) -> Done<bool> {
+        match self.is_shown_in_band() {
+            // one wrong word of the driver ends no connection: the scan says otherwise, so it is asked once more
+            Err(Fault::Network(..)) if self.is_heard_inside() => {
+                self.control.stop.nap(LOOK)?;
+                self.is_shown_in_band()
+            }
+            shown => shown,
+        }
+    }
+
+    fn is_shown_in_band(&mut self) -> Done<bool> {
         self.on = None;
         let Some((on, point)) = self.connected() else {
             return Ok(false);
@@ -568,10 +514,15 @@ impl Join {
         (self.on, self.point) = (Some(on), point);
         let band = self.known[on].band;
         match self.span() {
-            _ if band == Band::Both => Ok(true),
             None => Ok(false),
             Some(span) if band.allows(span) => Ok(true),
+            // never beside the video, whoever is right
+            Some(span) if span.to <= VIDEO_FROM && self.is_known_inside() => Ok(true),
             Some(span) => {
+                // it moved between the two questions: the channel is another access point's than `point`
+                if self.connected().is_some_and(|now| now.1 != self.point) {
+                    return self.is_shown_in_band();
+                }
                 let log = format!("{} to {} MHz", span.from, span.to);
                 Err(self.trouble(on, Trouble::Band(span.to_string()), log))
             }
@@ -584,6 +535,13 @@ impl Join {
             self.events = Events::open(&self.control);
         }
         let heard = self.events.as_ref().map(Events::heard).unwrap_or_default();
+        self.is_left_out |= heard.iter().any(|event| leaves_out(event));
+        for line in heard.iter().filter_map(|event| refused(event)) {
+            if self.refused != line {
+                self.log(line.clone());
+                self.refused = line;
+            }
+        }
         let mut news = false;
         for on in heard.iter().filter_map(|event| wrong_password(event)) {
             if let Some(trouble) = self.troubles.get_mut(on).filter(|t| t.is_none()) {
@@ -596,16 +554,16 @@ impl Join {
 
     fn connect(&mut self, s: &System) -> Done<()> {
         let mut end = Instant::now() + self.patience;
-        let mut next_scan = Instant::now();
+        let mut search = Search::new();
         loop {
             // that took its time: the others get theirs
             if self.hear() && self.known.len() > 1 {
                 end = Instant::now() + self.patience;
-                next_scan = Instant::now();
+                search = Search::new();
             }
             if self.mind_video(s) {
                 end = Instant::now() + self.patience;
-                next_scan = Instant::now();
+                search = Search::new();
             }
             let there = self.is_there(s)?;
             self.mind_aircraft(s);
@@ -613,81 +571,57 @@ impl Join {
                 return Ok(());
             }
             self.wpa.check()?;
-            if self.has_to_wait() {
-                end = Instant::now() + self.patience;
+            // a try that is under way goes on, but not for ever
+            let is_late = |end: Instant| Instant::now() >= end;
+            if is_late(end + self.patience) || is_late(end) && !self.is_trying() {
+                return Err(self.why_not_found());
             }
-            if Instant::now() >= end {
-                return Err(self.why_not_found(s)?);
-            }
-            // it never scans by itself; it may not listen yet
-            if Instant::now() >= next_scan {
-                let scan = self.scan(self.held.is_some() || self.low);
-                if scan.is_some_and(|scan| self.control.ask(&scan).is_some()) {
-                    next_scan = Instant::now() + SCAN_EVERY;
-                }
-            }
+            self.search(s, &mut search);
             s.stop.nap(LOOK)?;
         }
     }
 
-    fn why_not_found(&mut self, s: &System) -> Done<Fault> {
+    fn why_not_found(&mut self) -> Fault {
         let log = format!(
             "{:?}",
             self.control.ask("STATUS").map(|s| without_names(&s))
         );
         if self.on.is_none() {
-            self.look_outside(s)?;
+            self.look_outside();
             self.pause();
         }
-        let fault = match self.troubles.iter().flatten().next() {
-            Some(trouble) => Fault::network(&trouble.alone(), log),
-            None => Fault::network("Not connected. Check password and range", log),
-        };
-        Ok(self.none(fault))
+        Fault::network(&self.why_none(NOT_FOUND), log)
     }
 
-    /// It listens on every channel, without sending, whether a network is on one that its band leaves out.
-    fn look_outside(&mut self, s: &System) -> Done<()> {
-        if self.known.iter().all(|one| one.band == Band::Both) {
-            return Ok(());
+    /// `or`: when nothing is known of any.
+    fn why_none(&self, or: &str) -> String {
+        if self.known.len() > 1 {
+            return none_joined(&self.known, &self.troubles);
         }
-        let end = Instant::now() + LISTEN_STARTS;
-        let place = if self.held.is_some() || self.low {
-            LISTEN_2_4
-        } else {
-            LISTEN_WHERE
+        let trouble = self.troubles.iter().flatten().next();
+        trouble.map_or(or.into(), Trouble::alone)
+    }
+
+    /// To the user: none is joined, and `why`.
+    fn tell_none(&self, why: String) {
+        // the one that a press helps goes first
+        let only = |wanted: bool| {
+            let mut all = self.troubles.iter().flatten();
+            all.find(|t| matches!(t, Trouble::Only { helps, .. } if *helps == wanted))
         };
-        // the last scan in the band may still run
-        while self
-            .control
-            .ask(place)
-            .is_some_and(|a| a.starts_with("FAIL-BUSY"))
-            && Instant::now() < end
-        {
-            s.stop.nap(LOOK)?;
-        }
-        s.stop.nap(LISTEN.min(self.patience))?;
-        let results = self.control.ask("SCAN_RESULTS").unwrap_or_default();
-        for (one, trouble) in self.known.iter().zip(&mut self.troubles) {
-            let outside = || seen_outside(&results, &one.name, one.band);
-            if let Some(channels) = trouble.is_none().then(outside).flatten() {
-                let channels: Vec<String> = channels.iter().map(i32::to_string).collect();
-                *trouble = Some(Trouble::Band(format!("channel {}", channels.join(", "))));
-            }
-        }
-        Ok(())
+        let (helped, other) = (only(true), only(false));
+        // nobody listens any more: the plugin ends
+        let _ = self.tell.send(match helped.or(other) {
+            Some(only) => Event::Only(only.short(), helped.is_some(), why, self.notes()),
+            None => Event::Nothing(why, self.notes()),
+        });
     }
 
     /// True: its address or the network changed.
     pub fn check(&mut self, s: &System) -> Done<bool> {
         match self.look(s) {
             Err(fault @ Fault::Network(..)) => {
-                if self.has_to_wait() {
-                    self.lease = None;
-                    s.clear_address(&self.interface)?;
-                } else {
-                    self.rest(s, fault)?;
-                }
+                self.rest(s, fault)?;
                 self.join_one(s)?;
                 (self.lost, self.searches) = (None, false);
                 Ok(true)
@@ -708,7 +642,7 @@ impl Join {
         self.mind_video(s);
         let mut bad = None;
         let there = match self.is_there(s) {
-            Err(Fault::Network(..)) if self.goes_back(s) => false,
+            Err(Fault::Network(..)) if self.goes_back(s) || self.asks_in_the_band(s)? => false,
             Err(fault) => {
                 bad = self.on;
                 if matches!(fault, Fault::Network(..)) {
@@ -720,6 +654,10 @@ impl Join {
         };
         if there && self.on == Some(self.joined) {
             self.searches = false;
+            // it was well for some time: that counts from the beginning again
+            if self.asked.is_some_and(|at| at.elapsed() >= self.patience) {
+                (self.asked, self.steered, self.outside) = (None, 0, 0);
+            }
         } else if !there && self.on.is_none() && !self.searches {
             self.searches = true;
             self.lets_go();
@@ -727,6 +665,10 @@ impl Join {
             self.lost = Some(Instant::now());
             // nobody listens any more: the plugin ends
             let _ = self.tell.send(Event::Lost);
+        }
+        // the one that was asked for does not come: any other will do
+        if !there && self.lost.is_some_and(|at| at.elapsed() >= self.part(8)) {
+            self.lets_go();
         }
         self.mind_aircraft(s);
         if there && self.on != Some(self.joined) {
@@ -739,15 +681,20 @@ impl Join {
             };
             if taken {
                 (self.lost, self.searches) = (None, false);
+            } else {
+                // a video may have ended that
+                self.mind_video(s);
             }
             return Ok(taken);
         }
         let changed = self.keep_lease(s)?;
-        if there {
+        // else it left 5 GHz just now
+        if there && self.on.is_some() {
             self.lost = None;
+            self.seek_5(s);
             self.learn(s)?;
             self.listen(s)?;
-        } else if self.lost.get_or_insert_with(Instant::now).elapsed() >= self.patience {
+        } else if self.is_gone() {
             self.pause();
             let why = self.troubles[self.joined].as_ref();
             let why = why.filter(|why| **why == Trouble::Paused);
@@ -757,6 +704,12 @@ impl Join {
             ));
         }
         Ok(changed)
+    }
+
+    /// Lost for too long. A try that is under way goes on, but not for ever.
+    fn is_gone(&mut self) -> bool {
+        let time = self.lost.get_or_insert_with(Instant::now).elapsed();
+        time >= self.patience * 2 || time >= self.patience && !self.is_trying()
     }
 
     fn learn(&mut self, s: &System) -> Done<()> {
@@ -790,10 +743,19 @@ impl Join {
     }
 
     fn keep_lease(&mut self, s: &System) -> Done<bool> {
-        let Some(lease) = &mut self.lease else {
+        let Some(mut lease) = self.lease.clone().filter(Lease::is_due) else {
             return Ok(false);
         };
-        if let Kept::Same = lease.keep(&self.client, &self.interface, &s.folder, &s.stop)? {
+        let keep = |stop: &Stop| {
+            let kept = lease.keep(&self.client, &self.interface, &s.folder, stop)?;
+            Ok((kept, lease))
+        };
+        let Some((kept, lease)) = self.unless_video(s, keep)? else {
+            self.mind_video(s);
+            return Ok(false);
+        };
+        let lease = self.lease.insert(lease);
+        if let Kept::Same = kept {
             return Ok(false);
         }
         s.set_address(&self.interface, &lease.with_prefix())?;

@@ -17,6 +17,16 @@ describe("start", () => {
     assert.equal(read(r, "ui.log"), "");
   });
 
+  test("kill switch: a detached start says in one line that it did not start", () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r));
+    tgd(r, "safe", "on");
+    const res = tgd(r, "start", "--detach");
+    assert.equal(res.out.trim(), "not started: kill switch is on (tgd safe off)");
+    assert.equal(res.detached, false);
+    assert.equal(read(r, "ui.log"), "");
+  });
+
   test("a UI is never stopped in its first seconds", async () => {
     const r = makeRoot();
     tgd(r, "commit", stage(r));
@@ -159,12 +169,54 @@ describe("start", () => {
     await exited(c);
   });
 
+  test("Stop immediately after a detached start leaves the settling stock UI alone", () => {
+    const r = makeRoot();
+    installArmed(r);
+    r.env.TG_TEST_SETTLE_MS = "20000";
+    r.env.TG_TEST_STOCK_AGE_MS = "300";
+    const stale = join(r.dir, "data/tinkerglass/run/stop.req");
+    writeFileSync(stale, "stop\n");
+    assert.equal(tgd(r, "start", "--detach").detached, true);
+    assert.ok(!existsSync(stale));
+    assert.equal(tgd(r, "stop").ok, true);
+    assert.match(read(r, "data/tinkerglass/log/tinkerglass.log"), /stop requested before the stock UI was stopped/);
+    assert.equal(read(r, "ui.log"), "");
+    assert.doesNotMatch(ctl(r), /ctl\.stop dji_glasses/);
+  });
+
+  test("a detached start held up by an install: \"started\" only once a Stop finds it", async () => {
+    const r = makeRoot();
+    installArmed(r);
+    Object.assign(r.env, { TG_TEST_SETTLE_MS: "20000", TG_TEST_STOCK_AGE_MS: "300" });
+    const locked = join(r.dir, "locked"), release = join(r.dir, "release");
+    const holder = spawn("flock", [join(r.dir, "vendor"), "sh", "-c", ': > "$1"; while [ ! -e "$2" ]; do sleep 0.05; done', "sh", locked, release], { stdio: "ignore" });
+    await until(() => existsSync(locked));
+    let said = "";
+    const start = spawn(TGD, ["start", "--detach"], { env: r.env, stdio: ["ignore", "pipe", "ignore"] });
+    start.stdout.on("data", (b) => { said += String(b); });
+    await sleep(400);
+    const early = said;
+    if (early) tgd(r, "stop");      // what a host does that was told so
+    writeFileSync(release, "");
+    await Promise.all([exited(holder), exited(start)]);
+    if (!early) tgd(r, "stop");
+    await until(() => /stop requested before the stock UI was stopped|waiting \d+ ms before/.test(read(r, "data/tinkerglass/log/tinkerglass.log")));
+    assert.match(read(r, "data/tinkerglass/log/tinkerglass.log"), /stop requested before the stock UI was stopped/, "the Stop counts");
+    assert.equal(early, "", "nothing is said while the session cannot be stopped yet");
+    assert.match(said, /^started \(pid \d+\)\n$/);
+  });
+
   test("--detach returns at once and the session keeps running", async () => {
     const r = makeRoot();
     tgd(r, "commit", stage(r));
     const res = tgd(r, "start", "--detach");
     assert.equal(res.detached, true);
     await until(() => healthyNow(r));
+    const again = tgd(r, "start", "--detach");
+    assert.equal(again.ok, true);
+    assert.equal(again.out.trim().split("\n").length, 1, "one stdout line");
+    assert.match(again.out.trim(), /^already running \(pid \d+\)$/);
+    assert.equal(again.detached, false);
     assert.equal(tgd(r, "stop").ok, true);
   });
 
@@ -301,6 +353,22 @@ describe("start", () => {
       other?.kill();
       if (worker.exitCode === null) { tgd(r, "stop"); await exited(worker); }
     }
+  });
+
+  test("a healthy session clears what killed writers left beside the settings", async () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r));
+    const folder = join(r.dir, "data/tinkerglass/config");
+    mkdirSync(folder, { recursive: true });
+    const gone = spawnSync("true").pid;
+    const stay = ["demo.conf.broken", `demo.conf.tmp.${process.pid}`];
+    for (const name of [...stay, `demo.conf.tmp.${gone}`, `demo.conf.copy.${gone}`]) writeFileSync(join(folder, name), "a=1\n");
+    const c = session(r, "start");
+    await until(() => healthyNow(r));
+    await until(() => !readdirSync(folder).some((name) => name.endsWith(`.${gone}`)));
+    assert.deepEqual(readdirSync(folder).filter((name) => /^demo\.conf\./.test(name)).sort(), stay);
+    tgd(r, "stop");
+    assert.equal(await exited(c), 0);
   });
 
   test("a healthy session forgets an earlier crash", async () => {

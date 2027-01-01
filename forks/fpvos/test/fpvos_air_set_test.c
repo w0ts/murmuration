@@ -38,7 +38,7 @@ static void link_up(const uint8_t air[4]) {
 
 static void test_options(void) {
     static char text[65536];
-    FILE *f = fopen("docs/bench-settings.json", "r");
+    FILE *f = fopen("mod.json", "r");
     assert(f);
     text[fread(text, 1, sizeof text - 1u, f)] = 0;
     fclose(f);

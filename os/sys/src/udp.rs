@@ -30,6 +30,33 @@ pub fn interface(name: &str) -> Option<u32> {
     Some(unsafe { libc::if_nametoindex(name.as_ptr()) }).filter(|n| *n != 0)
 }
 
+/// From here on the socket only hears and speaks on this network interface, whatever address a packet has.
+pub fn only_on(socket: &impl AsRawFd, interface: &str) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // SAFETY: the pointer and the size are those of the name, which the kernel only reads.
+        let done = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_BINDTODEVICE,
+                interface.as_ptr().cast(),
+                interface.len() as libc::socklen_t,
+            )
+        };
+        if done < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    // a Mac has no such thing, and only the tests run there: refused, so that nobody takes it for done
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (socket.as_raw_fd(), interface);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// Needed once before [`receive`].
 pub fn tell_the_way(socket: &UdpSocket) -> io::Result<()> {
     let on: c_int = 1;

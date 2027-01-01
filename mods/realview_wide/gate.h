@@ -2,7 +2,7 @@
 /* gate.h: whether DJI's camera may be restarted and code loaded into DJI's media server now.
  *
  * The media server draws the picture of an aircraft on DJI's link, and DJI's remote goes through the goggles. So nothing
- * is touched while an aircraft is linked, armed or lost, nor while that is not known; nor while a receiver of ours has the
+ * is touched while an aircraft is linked or armed, or was armed when it was lost, nor while nothing is said of the link; nor while a receiver of ours has the
  * radio (its aircraft may be flying); nor while the camera view is open, or was a moment ago.
  *
  * What is known comes from Home: run/radio/dji (its preload/dji_say.h), run/radio/want and the receivers' locks. No Home,
@@ -34,7 +34,7 @@ static inline const char *gate_says(int why) {
         [GATE_FREE] = "Cameras restarting, about 10 seconds",
         [GATE_VIEW] = "Applies when the camera view is closed",
         [GATE_AIRCRAFT] = "Applies when the DJI drone is disconnected",
-        [GATE_LOST] = "Applies later: DJI drone connection lost",
+        [GATE_LOST] = "Applies later: DJI drone lost while armed",
         [GATE_UNKNOWN] = "Applies when no DJI drone is connected. Status unknown",
         [GATE_RECEIVER] = "Applies when the receiver is off",
     };
@@ -55,10 +55,10 @@ static inline int gate_link(const char *text, const char *boot, int ui) {
     if (!boot[0] || ui <= 0 || !radio_field(text, "boot", of, sizeof of) || strcmp(of, boot) || gate_number(text, "pid") != ui)
         return GATE_UNKNOWN;
     const int linked = gate_number(text, "linked"), armed = gate_number(text, "armed");
-    const int lost = gate_number(text, "lost"), owes = gate_number(text, "owes");
+    const int lost = gate_number(text, "lost");
     if (linked == 1 || armed == 1) return GATE_AIRCRAFT;
-    if (lost > 0 || owes > 0) return GATE_LOST;
-    return linked == 0 && armed == 0 && lost == 0 && owes == 0 ? GATE_FREE : GATE_UNKNOWN;
+    if (linked == 0 && lost > 0) return gate_number(text, "aloft") > 0 ? GATE_LOST : GATE_FREE;
+    return linked == 0 && armed == 0 && lost == 0 ? GATE_FREE : GATE_UNKNOWN;
 }
 
 /* Held by a process, or in a state nobody can tell: both are "yes" (Home's radio.c) */

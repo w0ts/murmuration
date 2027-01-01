@@ -80,6 +80,18 @@ fn homes_own_four_need_no_file() {
 
 /// It takes the radio, flies, crashes, and the goggles start anew.
 #[test]
+fn one_that_is_a_module_counts_too() {
+    let g = Goggles::new("module");
+    g.data(&format!("modules/walk/v1-ab/{FILE}"), NEW);
+    g.data("run/walk/radio", "this-start\n");
+    assert!(matches!(g.radio(), Radio::Unclear(_)));
+    g.data("run/modules", "module walk v1-ab runs\n");
+    g.is_named("Walksnail");
+    g.data(&format!("modules/walk/v1-ab/{FILE}"), "receiver=9\n");
+    assert!(matches!(g.radio(), Radio::Unclear(why) if why.contains("walk")));
+}
+
+#[test]
 fn a_fifth_one_counts_as_the_four_do() {
     let g = Goggles::new("fifth");
     g.says("walksnail", NEW);
@@ -174,6 +186,27 @@ fn a_lock_is_read_from_the_kernels_list() {
     g.is_named("fpvOS");
 }
 
+/// Home, and the camera view's part, share it for a moment to see whether it is held: nobody receives then.
+#[test]
+fn one_that_only_looks_is_no_receiver() {
+    let g = Goggles::new("looks");
+    let lock = g.data("run/fpvos/view.lock", "");
+    let ino = fs::metadata(&lock).unwrap().ino();
+    let look = format!("1: FLOCK  ADVISORY  READ 7 b3:0b:{ino} 0 EOF\n");
+    let list = g.put(LOCKS, &look);
+    assert_eq!(g.radio(), Radio::Free);
+    // a receiver beside it, and forms that nobody knows
+    for line in [
+        "FLOCK  ADVISORY  WRITE",
+        "-> FLOCK  ADVISORY  WRITE",
+        "POSIX  ADVISORY  READ",
+        "NEW",
+    ] {
+        fs::write(&list, format!("{look}2: {line} 9 b3:0b:{ino} 0 EOF\n")).unwrap();
+        g.is_named("fpvOS");
+    }
+}
+
 /// The list of this computer, with a lock that is really held.
 #[cfg(target_os = "linux")]
 #[test]
@@ -184,6 +217,9 @@ fn linux_writes_the_list_as_it_is_read_here() {
     let now = || fs::write(&list, fs::read_to_string("/proc/locks").unwrap()).unwrap();
     now();
     assert_eq!(g.radio(), Radio::Free);
+    flock(&lock, FlockOperation::LockShared).unwrap();
+    now();
+    assert_eq!(g.radio(), Radio::Free, "a look");
     flock(&lock, FlockOperation::LockExclusive).unwrap();
     now();
     g.is_named("fpvOS");
@@ -285,8 +321,12 @@ fn every_list_has_the_same_receivers() {
     let mut ours: Vec<_> = ours.map(|r| [r.id, r.folder, r.lock]).collect();
     ours.sort();
 
-    let home = list("rust/disk/src/look.rs", "PLACES: [Place; 4] = [", "\n];");
-    assert_eq!(rows(home, "Place {", ["source:", "dir:", "lock:"]), ours);
+    let home = list("rust/disk/src/look.rs", "PLACES: [Place; 5] = [", "\n];");
+    let mut home = rows(home, "Place {", ["source:", "dir:", "lock:"]);
+    // DJI's own radio while Home has switched it off: no receiver
+    let off = home.iter().position(|row| row[0] == "dji_off").unwrap();
+    assert_eq!(home.remove(off)[1..], ["run/radio", "rest.lock"]);
+    assert_eq!(home, ours);
     let core = list(
         "os/core/src/guard/look.rs",
         "RECEIVERS: [Known; 4] = [",

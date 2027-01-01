@@ -5,22 +5,19 @@ use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::ExitCode;
-use std::thread::sleep;
-use std::time::Duration;
 
 use home_disk::{Radio, PLACES};
 use home_pages::channels::{self, Source};
 use home_pages::home::Place;
 use home_pages::life::{self, Life};
 use home_pages::search::Search;
-use home_pages::up_down::Where;
-use home_pages::{lease, notes, receivers};
+use home_pages::{fpvos, keeper, lease, notes, receivers};
 use home_radio::{Link, Phase, Sure};
-use home_ui::{child, tg, Key};
+use home_ui::{child, pad, tg, Key};
 
 use crate::receiver::NO_SWITCH;
 use crate::screen::SHOW_SETTINGS;
-use crate::{all_drones, strip, web, App, Over, Places, SHOW_MS};
+use crate::{all_drones, rest, strip, web, App, Over, Places, SHOW_MS};
 
 const TICK_MS: i32 = 100;
 /// While Back is held: its bar should not jump, and only what was seen counts
@@ -113,10 +110,14 @@ impl App {
         self.web = web::Web::open(&self.places);
         self.forget_asked();
         self.adopt();
+        // a list that cannot be read is empty, too: then nobody knows whose they are
+        if !self.fleet.crafts.is_empty() {
+            self.tidy_photos();
+        }
         // until now each has its value as delivered, not the User's
         self.parts.list.iter_mut().for_each(|p| p.look_at_settings());
         self.adopt_auto_record();
-        let (brought, log) = receivers::look(&tg::installed("mods"));
+        let (brought, log) = receivers::look(&tg::installed("mods"), &tg::modules());
         channels::take(&brought);
         self.brought = brought;
         log.iter().for_each(|line| tg::log('W', line));
@@ -133,10 +134,10 @@ impl App {
         self.bar.recorder.root = self.places.root.clone();
         self.bar.recorder.boot = self.radio.as_ref().map_or("", |r| r.boot()).to_owned();
         self.auto_record.recorder = self.bar.recorder.clone();
+        self.begin_display();
         self.djis_own_begin();
         self.act(|r, _, t, _| {
             r.load_answer(t);
-            r.load_picture(t);
             r.load_guard(t);
             r.take_over(t);
         });
@@ -163,7 +164,7 @@ impl App {
     /// Whether Home could open
     pub(crate) fn first_look(&mut self, start: Start) -> bool {
         if start == Start::Settings {
-            self.settings_from(if self.is_running() { Place::Live } else { Place::Out });
+            self.settings_over(if self.is_running() { Place::Live } else { Place::Out }, None);
         }
         if start != Start::ByItself {
             // the user, who opens it over a DJI aircraft's picture, knows of that one
@@ -194,6 +195,7 @@ impl App {
             // it was the whole round
         } else if self.screen_step() {
             self.background_step();
+            self.ring_step();
             if self.dirty {
                 self.draw();
             }
@@ -205,12 +207,15 @@ impl App {
                 self.now,
                 if self.backs.hold.counts() || self.pressed.is_some() || self.recordings.shown.pressed_at.is_some() { FILLS_MS } else { TICK_MS },
             );
-            let wait = self.remote.wait(self.now, wait);
+            let wait = self.remote.wait(self.now, self.ring_wait(wait));
             let key = self.wait_for_key(wait);
+            self.times_key(key);
             self.now = tg::now();
             let held = self.screen.as_mut().and_then(|s| s.held());
+            let is_button = key.is_some();
             let (key, held) = self.with_remote(key, held);
             match key {
+                Some(key) if is_button => self.button_down(key),
                 Some(key) => self.key_down(key),
                 None => self.key_held(held),
             }
@@ -219,28 +224,30 @@ impl App {
             self.hold_tick();
         } else if self.place == Place::Live && self.program.is_none() && self.receive.running.source != Source::Dji {
             let wait = self.remote.wait(self.now, HIDDEN_MS);
-            let key = self.arrows.wait(wait, self.now, &lease::claims);
+            let (wait, bell) = self.web.bell(self.now, wait);
+            let key = self.arrows.wait(wait, self.now, &lease::claims, bell);
             self.now = tg::now();
             if key.is_some() {
-                self.remote.yields();
+                self.wearer_presses();
             }
-            if let Some(pressed) = key.or_else(|| self.remote_asks.take()) {
+            if let Some(key) = key.or_else(|| self.remote_asks.take()) {
                 self.here_key();
-                let key = self.meant(Where::OverPicture, pressed);
-                self.open_bar(key, pressed);
+                self.open_bar(key);
                 self.next.screen = 0;
             }
         } else {
-            sleep(Duration::from_millis(HIDDEN_MS as u64));
+            self.web.wait(self.now, HIDDEN_MS);
             self.now = tg::now();
         }
         if self.screen.is_none() {
             self.background_step();
         }
-        self.blur_step();
+        self.hold_rest();
+        self.blur_step(false);
         self.beside_step();
         self.tick();
         self.room_step();
+        self.shoot_step();
         self.here_step();
         self.open_page_step();
         self.secret_step();
@@ -250,10 +257,15 @@ impl App {
 }
 
 pub fn run() -> ExitCode {
-    if let Some(code) = all_drones::is_ear() {
+    if let Some(code) = all_drones::is_ear().or_else(rest::is_rest) {
         return code;
     }
-    let args: Vec<_> = std::env::args_os().take(2).collect();
+    let args: Vec<_> = std::env::args_os().take(4).collect();
+    if let [_, what, folder, mark] = &args[..] {
+        if what == pad::TAP_ARG {
+            return pad::serve(Path::new(folder), Path::new(mark));
+        }
+    }
     let start = match args.get(1).and_then(|a| a.to_str()) {
         Some(SETTINGS_ARG) => Start::Settings,
         Some(HIDDEN_ARG) => Start::Hidden,
@@ -276,6 +288,7 @@ pub fn run() -> ExitCode {
     }
     // as long as we run
     let Some(_lock) = only_one(&places, Path::new(SPARE_LOCK), start) else { return ExitCode::SUCCESS };
+    keeper::begin();
     let mut app = App::new(places, Life::begin(), tg::now());
     app.takes(SHOW_MS);
     app.begin();
@@ -285,16 +298,32 @@ pub fn run() -> ExitCode {
     }
     app.takes(0);
     app.begin_by_itself(start);
-    strip::begin(&app.places, app.djis_own.told.clone());
+    strip::begin(&app.places, app.djis_own.told.clone(), app.drone.for_strip.clone());
+    fpvos::begin(&app.places.root, &app.places.boot);
+    app.bring_plugins_back();
     while !app.quit {
         app.round();
     }
-    app.screen = None;
-    app.all_drones.end();
-    app.calls.close(&app.places, app.now);
-    app.djis_own_end();
-    app.life.done();
+    app.ends();
     ExitCode::SUCCESS
+}
+
+impl App {
+    /// Whoever is still there 3 s after it was told to end is killed (tgd, session.c), and a storage may take longer: the wait for it
+    /// comes last. Cut off, a file is the old one or the new one
+    pub(crate) fn ends(&mut self) {
+        self.web_rests();
+        self.screen = None;
+        self.all_drones.end();
+        self.dji_off_ends();
+        self.calls.close(&self.places, self.now);
+        self.djis_own_end();
+        self.life.done();
+        // a save that is not done yet still has Analog's file
+        keeper::settle();
+        self.last_tones();
+        keeper::settle();
+    }
 }
 
 #[cfg(test)]
@@ -320,6 +349,7 @@ pub(crate) mod tests {
             core: root.join("no-core"),
             player: root.join("no-player"),
             hides: false,
+            camera: None,
         };
         let (spare, nowhere) = (root.join("spare"), root.join("none/spare"));
         // run/home cannot be made: nothing in it can be opened

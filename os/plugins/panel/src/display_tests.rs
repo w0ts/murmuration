@@ -91,21 +91,80 @@ fn only_a_new_picture_of_a_layer_counts_as_drawn() {
 }
 
 #[test]
+fn the_video_and_what_lies_over_it() {
+    let all = |text: &str| Registers::read(REGISTERS).screen(&planes(text), "");
+    let apart = |text: &str| all(text).unwrap().apart();
+    let kinds = |s: &Screen| s.layers.iter().map(|l| l.kind).collect::<Vec<_>>();
+    let (under, over) = apart(PLANES).unwrap();
+    assert_eq!(kinds(&under), [Kind::Video]);
+    assert_eq!(kinds(&over), [Kind::Clear]);
+    assert_eq!((under.w, over.w, over.h), (1280, 1280, 720));
+    // there is no video
+    let (under, over) = apart(&PLANES.replace("0x23554000", "0x0")).unwrap();
+    assert_eq!((under.layers.len(), over.layers.len()), (0, 1));
+    // the video lies over a menu: it cannot be told apart
+    assert_eq!(apart(&PLANES.replacen("order: 0", "order: 2", 1)), None);
+}
+
+#[test]
+fn what_lies_over_the_video_is_drawn_by_itself() {
+    let video = PLANES.replacen("0x23554000", "0x23555000", 1);
+    let menu = PLANES.replacen("0x30965000", "0x30966000", 1);
+    let now = drawn_over(PLANES);
+    assert!(!now.is_empty() && drawn_over(&video) == now && drawn_over(&menu) != now);
+}
+
+#[test]
 fn whose_video_is_on_the_panel() {
     let of = |plane: &str| {
         video_user(&format!("VOP 0 - vop_lcdc0:\n\t{plane}\n\tplane 5 -  gfx0: order  1, used by pid 9\nVOP 1 - vop_lcdc1:\n\tplane 4 - video: order  0, used by pid 7\n"))
     };
-    assert_eq!(of("plane 4 - video: order  0, used by pid 12"), Some(12));
+    assert_eq!(
+        of("plane 4 - video: order  0, used by pid 12"),
+        Some(Some(12))
+    );
     for none in [
         "plane 4 - video: order -1, used by pid 12",
-        "plane 4 - video: order  0",
         "plane 4 - video: order  0, used by pid 0",
+        "plane 4 - video: no frame, used by pid 12",
+        "plane 4 - video: unused",
+    ] {
+        assert_eq!(of(none), Some(None), "{none}");
+    }
+    for says_nothing in [
+        "plane 4 - video: offlin 0, used by pid 12",
+        "plane 4 - video: order  0",
         "plane 4 - video: order  0, used by pid x",
         "plane 4 - video: used by pid 12",
         "plane 41 - video: order  0, used by pid 12",
         "",
     ] {
-        assert_eq!(of(none), None, "{none}");
+        assert_eq!(of(says_nothing), None, "{says_nothing}");
     }
     assert_eq!(video_user(""), None);
+    assert_eq!(
+        video_user("VOP 0 -\n\tplane 4 - video: order  0, used by pid 1"),
+        None
+    );
+}
+
+#[test]
+fn a_layer_far_beside_the_panel_is_not_read() {
+    let sound = |place| {
+        let layer = Layer {
+            kind: Kind::Video,
+            at: 0x2355_4000,
+            stride: 1280,
+            colour: 1280 * 720,
+            crop: (0, 0),
+            size: (1280, 720),
+            place,
+            alpha: None,
+        };
+        layer.is_sound()
+    };
+    assert!(sound((0, 0)) && sound((320, 180)) && sound((1920, 1080)));
+    for place in [(65_535, 0), (0, 65_535), (usize::MAX, 0), (3000, 0)] {
+        assert!(!sound(place), "{place:?}");
+    }
 }

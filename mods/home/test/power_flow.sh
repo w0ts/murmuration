@@ -7,7 +7,7 @@ dir=$1
 most=${AT_ONCE:-4}
 mkdir -p "$dir"
 SIM_OUT="$dir/built" sh "$here/../sim/run.sh" build
-power=LEFT,UP,OK
+power=LEFT,DOWN,DOWN,DOWN,DOWN,DOWN,OK        # the last of six sections, as no drone's settings are there; upwards the list does not go around
 
 row() { case $1 in restart) echo OK ;; off) echo DOWN,OK ;; rescue) echo DOWN,DOWN,OK ;; dji) echo DOWN,DOWN,DOWN,OK ;; esac; }
 done_() {     # what was asked of the system, in one word

@@ -6,6 +6,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -16,12 +17,15 @@ use rustix::net::sockopt::set_socket_send_buffer_size;
 use tg_sys::mdc::Media;
 
 use crate::ahead::Ahead;
-use crate::client::{Feed, END, PICTURE};
+use crate::client::{Feed, PICTURE, SECRET};
 use crate::guard::Guard;
 use crate::kept::Kept;
+use crate::lack::Lack;
 use crate::may::{self, Now};
+use crate::receiver::Receiver as Beside;
 use crate::reel::Source;
-use crate::rules::{Mode, Picture, Rules, Who};
+use crate::rules::{Mode, Picture, Rules, Wanted, Who};
+use crate::seat::{later, put, Client, Does};
 
 /// Ours, and more than there are services.
 const PLACES: usize = 16;
@@ -48,12 +52,16 @@ pub struct Config {
     /// `/` of the goggles.
     pub root: PathBuf,
     pub media: Arc<dyn Media>,
+    /// Why there is no video of the front cameras.
+    pub lack: Arc<Lack>,
     /// How often it looks whether it may go on.
     pub look: Duration,
     /// Somebody who takes nothing for this long is dropped.
     pub idle: Duration,
     /// After the last viewer it goes on reading for so long: one who comes back has the picture at once.
     pub lingers: Duration,
+    /// So long after the last viewer the view counts as watched: who comes and goes does not change the list each time.
+    pub stays: Duration,
     /// After it had to stop for want of memory, coolness or the processor.
     pub rests: Duration,
     /// Bytes a second over the Wi-Fi: with nothing beside, and beside a receiver.
@@ -67,9 +75,11 @@ impl Config {
             socket,
             root,
             media,
+            lack: Arc::default(),
             look,
             idle: Duration::from_secs(2),
             lingers: Duration::from_secs(5),
+            stays: Duration::from_secs(60),
             rests: Duration::from_secs(60),
             most: [MOST, MOST_BESIDE],
         }
@@ -113,6 +123,8 @@ pub enum Event {
     Now(Now),
     /// Why there would be no feed now, by its own program.
     Feed(Option<String>),
+    /// Whether somebody watches the whole view, or did a moment ago.
+    Viewed(bool),
     /// It ended by itself.
     Broken(String),
 }
@@ -150,10 +162,18 @@ impl Server {
         });
         let (root, ring) = (config.root.clone(), bell.try_clone()?);
         let mut guard = Guard::new(&root, config.rests);
+        let mut beside = Beside::new(&root, config.rests);
+        let is_made = Arc::new(AtomicBool::new(false));
+        let makes = is_made.clone();
         let kept = Kept::start(
             config.look,
             NICE,
-            move || Now::look(&root, &mut guard),
+            move || {
+                let is_made = makes.load(Ordering::Relaxed);
+                Now::look(&root, &mut guard, |id| {
+                    beside.look(Instant::now(), id, is_made)
+                })
+            },
             // when it is full, it rings already
             move || drop((&ring).write(&[1])),
         )?;
@@ -162,6 +182,8 @@ impl Server {
             kept,
             ahead: Ahead::start(feed.clone(), config.look, NICE)?,
             no_feed: None,
+            viewed: None,
+            is_made,
             feed,
             shared: shared.clone(),
             bell: bell.try_clone()?,
@@ -224,28 +246,6 @@ pub(crate) fn open(file: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-struct Client {
-    stream: UnixStream,
-    /// When it connected, or last took something.
-    last: Instant,
-    line: Vec<u8>,
-    does: Does,
-    /// What is on its way.
-    bytes: Vec<u8>,
-    sent: usize,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Does {
-    Ask,
-    /// The number of the last picture that it has.
-    Watch(Who, Picture, u64),
-    /// The web page is there as long as this is.
-    Web,
-    /// It gets the rest, and is gone.
-    Leave,
-}
-
 struct Serving {
     config: Config,
     shared: Arc<Shared>,
@@ -261,6 +261,10 @@ struct Serving {
     ahead: Ahead,
     /// What it said last.
     no_feed: Option<String>,
+    /// Who watched the whole view last, and when.
+    viewed: Option<(Who, Instant)>,
+    /// DJI makes the whole view for somebody: then it is watched what the receiver loses.
+    is_made: Arc<AtomicBool>,
     /// Why there was no video, for the log once.
     said: String,
     /// Whether there is a receiver or a drone is asked in a thread of its own.
@@ -403,6 +407,8 @@ impl Serving {
     fn mind_why(&mut self) {
         // nobody knows it any more
         let now = self.kept.now().unwrap_or(Now::UNKNOWN);
+        let lack = self.config.lack.refuses(&self.config.root, Instant::now());
+        let now = now.without_view(lack);
         if now.is_bench && !self.now.is_bench {
             let beside = now.beside.map_or("", |one| one.is_tested);
             self.tell(Event::Log(format!("unlocked from the cable: {beside}")));
@@ -487,6 +493,9 @@ impl Serving {
         for picture in Picture::ALL {
             self.mind_source_of(picture);
         }
+        self.mind_viewed();
+        let is_made = self.reading(Picture::View).source.is_some();
+        self.is_made.store(is_made, Ordering::Relaxed);
         let is_on = self.shared.set().rules.feed != Mode::Off;
         let may = is_on && self.now.why_not(Picture::Feed).is_none();
         let is_read = self.reading(Picture::Feed).source.is_some();
@@ -497,6 +506,27 @@ impl Serving {
         if why != self.no_feed {
             self.no_feed.clone_from(&why);
             self.tell(Event::Feed(why));
+        }
+    }
+
+    /// The user sees it in the list. Not a moment longer than the last one may see it.
+    fn mind_viewed(&mut self) {
+        let was = self.viewed.is_some();
+        let watching = self.clients.iter().rev().find_map(|c| match c.does {
+            Does::Watch(who, Picture::View, _) => Some((who, Instant::now())),
+            _ => None,
+        });
+        let stays = self.config.stays;
+        let before = self
+            .viewed
+            .filter(|(who, at)| at.elapsed() < stays && self.may(*who, Picture::View).is_ok());
+        self.viewed = watching.or(before);
+        if self.viewed.is_some() != was {
+            self.tell(Event::Viewed(!was));
+        }
+        if self.viewed.is_none() {
+            // the cameras may open again, and be tried again
+            self.config.lack.nobody_watches();
         }
     }
 
@@ -543,14 +573,7 @@ impl Serving {
             return;
         };
         if stream.set_nonblocking(true).is_ok() {
-            self.clients.push(Client {
-                stream,
-                last: Instant::now(),
-                line: vec![],
-                does: Does::Ask,
-                bytes: vec![],
-                sent: 0,
-            });
+            self.clients.push(Client::new(stream));
         }
     }
 
@@ -613,7 +636,11 @@ impl Serving {
             (&*ticket.word, &*ticket.address)
         };
         let (mode, link) = (mode.name(), ticket.link);
-        format!("{mode}\t{link}\t{word}\t{address}\t{why}")
+        // the video goes on, or is about to
+        let note = self.config.lack.why();
+        let note = note.filter(|_| picture == Picture::View && mode != Mode::Off.name());
+        let note = note.unwrap_or_default();
+        format!("{mode}\t{link}\t{word}\t{address}\t{why}\t{note}")
     }
 
     fn answer(&mut self, client: &mut Client, end: usize) {
@@ -637,15 +664,19 @@ impl Serving {
                 "yes".into()
             }
             (Some("may"), Some(_), Some(who)) => {
-                let may = if second != Some("camera") {
-                    self.may(who, Picture::View)
-                } else {
-                    // who comes in without any password gets nothing of a flight
-                    let is_bound = who == Who::Pc && set.rules.is_bound(who, Picture::View);
-                    let why = self.now.why_not(Picture::View).filter(|_| is_bound);
-                    set.rules.lets_in(who).and(why.map_or(Ok(()), Err))
-                };
-                may.err().map_or("yes".into(), |why| format!("no {why}"))
+                let may = second.and_then(Wanted::of).map(|wanted| match wanted {
+                    Wanted::Of(picture) => self.may(who, picture),
+                    Wanted::Camera => {
+                        let is_bound = set.rules.is_camera_bound(who);
+                        let why = self.now.why_not(Picture::View).filter(|_| is_bound);
+                        set.rules.lets_in(who).and(why.map_or(Ok(()), Err))
+                    }
+                });
+                match may {
+                    Some(Ok(())) => "yes".into(),
+                    Some(Err(why)) => format!("no {why}"),
+                    None => "no".into(),
+                }
             }
             (Some("view"), Some(_), Some(who)) => {
                 let picture = second.and_then(Picture::of);
@@ -701,15 +732,16 @@ impl Serving {
 
     /// The pictures since the last one that it has.
     fn fill(&mut self, client: &mut Client) {
-        let Does::Watch(_, picture, has) = &mut client.does else {
+        let Does::Watch(who, picture, has) = &mut client.does else {
             return;
         };
         let Some(source) = &self.sources[*picture as usize].source else {
             return;
         };
         let bytes = &mut client.bytes;
-        *has = source.after(*has, |extra, data| {
-            put(bytes, PICTURE, &[&extra.to_le_bytes(), data]);
+        *has = source.after(*has, who.sees_all(), |extra, data, is_secret| {
+            let letter = if is_secret { SECRET } else { PICTURE };
+            put(bytes, letter, &[&extra.to_le_bytes(), data]);
         });
         client.last = Instant::now();
     }
@@ -720,47 +752,6 @@ struct Ready {
     new: bool,
     bell: bool,
     clients: Vec<bool>,
-}
-
-impl Client {
-    /// Whether all is on its way.
-    fn give(&mut self) -> io::Result<bool> {
-        while self.sent < self.bytes.len() {
-            let Some(n) = later(self.stream.write(&self.bytes[self.sent..]))? else {
-                return Ok(false);
-            };
-            self.sent += n;
-            self.last = Instant::now();
-        }
-        self.bytes.clear();
-        self.sent = 0;
-        Ok(true)
-    }
-
-    /// Behind what is on its way already, for one that is not whole would be no picture.
-    fn end(&mut self, why: &str) {
-        if self.does != Does::Leave {
-            self.does = Does::Leave;
-            put(&mut self.bytes, END, &[why.as_bytes()]);
-            self.last = Instant::now();
-        }
-    }
-}
-
-pub(crate) fn put(to: &mut Vec<u8>, letter: u8, parts: &[&[u8]]) {
-    let long = 1 + parts.iter().map(|p| p.len()).sum::<usize>();
-    to.extend((long as u32).to_le_bytes());
-    to.push(letter);
-    parts.iter().for_each(|p| to.extend_from_slice(p));
-}
-
-/// `None`: not now.
-pub(crate) fn later(done: io::Result<usize>) -> io::Result<Option<usize>> {
-    match done {
-        Ok(n) => Ok(Some(n)),
-        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => Ok(None),
-        Err(e) => Err(e),
-    }
 }
 
 #[cfg(test)]

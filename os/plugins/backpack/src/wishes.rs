@@ -10,6 +10,7 @@ use crate::facts::Message;
 const REPEATS_WITHIN: Duration = Duration::from_millis(1500);
 /// Of several channels in a row the last one counts.
 const SETTLES: Duration = Duration::from_secs(1);
+const DJI_ARMED: &str = "DJI drone is armed";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum OnChannel {
@@ -102,11 +103,12 @@ impl Wishes {
         Some(Wish::Record(on))
     }
 
-    /// What waited is due. Who has the radio counts now, not when it was said.
+    /// What waited is due. Who has the radio counts now, not when it was said. `armed`: ELRS Backpack says it of the drone now.
     pub fn due(
         &mut self,
         now: Instant,
         allowed: Allowed,
+        armed: bool,
         radio: impl FnOnce() -> Radio,
     ) -> Option<Wish> {
         if let Some((on, _)) = self.later.take_if(|(_, at)| now >= *at) {
@@ -115,7 +117,7 @@ impl Wishes {
         let next = self
             .next
             .take_if(|c| now.duration_since(c.since) >= SETTLES)?;
-        channel(next, allowed.channel, radio())
+        channel(next, allowed.channel, armed, radio())
     }
 }
 
@@ -129,21 +131,22 @@ struct Channel {
     old: bool,
 }
 
-/// DJI's radio is never taken. The user is asked when they want that, when another program would have to start, when the
-/// receiver says "armed", when DJI's link lost one before (Home knows whether the user answered that), and when nobody pressed anything now.
-fn channel(c: Channel, how: OnChannel, radio: Radio) -> Option<Wish> {
+/// DJI's radio is never taken, and nothing changes over an armed DJI drone, also when only the receiver has heard of it. The user is
+/// asked when they want that, when another program would have to start, when ELRS Backpack says "armed", when DJI's link lost one before
+/// (Home knows whether the user answered that), and when nobody pressed anything now. Without a word on it nobody knows, and the setting counts.
+fn channel(c: Channel, how: OnChannel, armed: bool, radio: Radio) -> Option<Wish> {
     let Channel { mhz, name, old, .. } = c;
     let (receiver, must_ask) = match (how, radio) {
         (OnChannel::Never, _) => return None,
-        (_, Radio::Dji(why)) => {
-            let shown = Some(name)
-                .filter(|n| !n.is_empty())
-                .unwrap_or(format!("{mhz} MHz"));
-            let text = format!("{shown} from radio: not changed. {why}");
-            return Some(Wish::Refused(text));
-        }
+        (_, Radio::Dji(why)) => return Some(refused(name, mhz, &why)),
+        (
+            _,
+            Radio::Receiver {
+                dji_armed: true, ..
+            },
+        ) => return Some(refused(name, mhz, DJI_ARMED)),
         (_, Radio::Free) => ("", true),
-        (_, Radio::Receiver { id, armed, lost }) => (id, armed || lost),
+        (_, Radio::Receiver { id, lost, .. }) => (id, armed || lost),
     };
     Some(Wish::Channel {
         mhz,
@@ -151,6 +154,13 @@ fn channel(c: Channel, how: OnChannel, radio: Radio) -> Option<Wish> {
         receiver,
         ask: must_ask || old || how == OnChannel::Ask,
     })
+}
+
+fn refused(name: String, mhz: u16, why: &str) -> Wish {
+    let shown = Some(name)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(format!("{mhz} MHz"));
+    Wish::Refused(format!("{shown} from radio: not changed. {why}"))
 }
 
 #[cfg(test)]
@@ -171,10 +181,10 @@ mod tests {
     fn record(on: bool, after: u16) -> Message {
         Message::Record { on, after }
     }
-    fn is(id: &'static str, armed: bool) -> Radio {
+    fn is(id: &'static str, dji_armed: bool) -> Radio {
         Radio::Receiver {
             id,
-            armed,
+            dji_armed,
             lost: false,
         }
     }
@@ -191,7 +201,7 @@ mod tests {
     fn said_three_times_it_is_done_once() {
         let (mut w, start) = (Wishes::default(), Instant::now());
         let at = |ms| start + Duration::from_millis(ms);
-        let due = |w: &mut Wishes, ms| w.due(at(ms), ALL, || is("analog", false));
+        let due = |w: &mut Wishes, ms| w.due(at(ms), ALL, false, || is("analog", false));
         for ms in [0, 500, 1000] {
             assert_eq!(w.take(r1(), at(ms), false, ALL), None);
         }
@@ -218,43 +228,50 @@ mod tests {
             (1300, r1()),
         ] {
             w.take(m, at(ms), false, ALL);
-            assert_eq!(w.due(at(ms + 90), ALL, || is("raven", false)), None);
+            assert_eq!(w.due(at(ms + 90), ALL, false, || is("raven", false)), None);
         }
-        assert_eq!(w.due(at(2200), ALL, || is("raven", false)), None);
+        assert_eq!(w.due(at(2200), ALL, false, || is("raven", false)), None);
         assert_eq!(
-            w.due(at(2300), ALL, || is("raven", false)),
+            w.due(at(2300), ALL, false, || is("raven", false)),
             wish("raven", false)
         );
-        assert_eq!(w.due(at(9000), ALL, || is("raven", false)), None);
+        assert_eq!(w.due(at(9000), ALL, false, || is("raven", false)), None);
     }
 
     #[test]
     fn what_the_radio_remembers_is_never_changed_at_once() {
         let (mut w, start) = (Wishes::default(), Instant::now());
         w.take(r1(), start, true, ALL);
-        let said = w.due(start + SETTLES, ALL, || is("analog", false));
+        let said = w.due(start + SETTLES, ALL, false, || is("analog", false));
         assert_eq!(said, wish("analog", true));
     }
 
     #[test]
     fn the_setting_counts_for_the_receiver_that_runs() {
         let start = Instant::now();
-        let said = |channel, radio| {
+        let hears = |channel, armed, radio| {
             let how = Allowed { channel, ..ALL };
             let mut w = Wishes::default();
             w.take(r1(), start, false, how);
-            w.due(start + SETTLES, how, || radio)
+            w.due(start + SETTLES, how, armed, || radio)
         };
+        let said = |channel, radio| hears(channel, false, radio);
         use OnChannel::{Ask, Never, Now};
         for id in ["analog", "open_ofdm", "raven", "fpvos"] {
             assert_eq!(said(Now, is(id, false)), wish(id, false));
             assert_eq!(said(Ask, is(id, false)), wish(id, true));
-            assert_eq!(said(Now, is(id, true)), wish(id, true), "armed");
+            assert_eq!(hears(Now, true, is(id, false)), wish(id, true), "armed");
+            // the receiver only passes on what DJI's own link says: nothing changes over a DJI drone
+            for how in [Ask, Now] {
+                let refused = "R1 from radio: not changed. DJI drone is armed";
+                let refused = Some(Wish::Refused(refused.into()));
+                assert_eq!(said(how, is(id, true)), refused, "{id}");
+            }
             assert_eq!(said(Never, is(id, false)), None);
         }
         let lost = Radio::Receiver {
             id: "analog",
-            armed: false,
+            dji_armed: false,
             lost: true,
         };
         assert_eq!(said(Now, lost), wish("analog", true), "only Home knows");
@@ -271,7 +288,7 @@ mod tests {
         let at = |ms| start + Duration::from_millis(ms);
         assert_eq!(w.take(record(true, 0), at(0), true, ALL), None);
         assert_eq!(w.take(record(true, 5), at(100), true, ALL), None);
-        assert_eq!(w.due(at(9000), ALL, || Radio::Free), None);
+        assert_eq!(w.due(at(9000), ALL, false, || Radio::Free), None);
         // a press right after it counts
         let pressed = w.take(record(true, 0), at(200), false, ALL);
         assert_eq!(pressed, Some(Wish::Record(true)));
@@ -287,9 +304,12 @@ mod tests {
             Some(Wish::Record(true))
         );
         assert_eq!(w.take(record(false, 3), at(4), false, ALL), None);
-        assert_eq!(w.due(at(6), ALL, || Radio::Free), None);
-        assert_eq!(w.due(at(7), ALL, || Radio::Free), Some(Wish::Record(false)));
-        assert_eq!(w.due(at(8), ALL, || Radio::Free), None);
+        assert_eq!(w.due(at(6), ALL, false, || Radio::Free), None);
+        assert_eq!(
+            w.due(at(7), ALL, false, || Radio::Free),
+            Some(Wish::Record(false))
+        );
+        assert_eq!(w.due(at(8), ALL, false, || Radio::Free), None);
         let off = Allowed {
             record: false,
             ..ALL

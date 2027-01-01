@@ -5,23 +5,19 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use home_ui::contract::PATH_DATA;
-use home_ui::{tg, Key};
+use home_ui::{redraw, tg, Key};
 
+use crate::blur::Soft;
 use crate::field::Field;
 use crate::home::{Home, Wish};
 use crate::parts::{said, Parts, BEHIND, HOME};
 use crate::rows::{Page, Row};
-use crate::sky::{self, Sky, HEIGHT, WIDTH};
-use crate::{jpeg, kit};
+use crate::sky::{self, Bounds, Sky, HEIGHT, WIDTH};
+use crate::{grain, jpeg, kit};
 
-/// How many pictures of the flock a second
-pub const RATE: &str = "flock_rate";
 const OWN_FILE: &str = "background_disconnect.jpg";
 /// jpeg_ok.h: DJI's decoder gets no larger one either
 const MOST: u64 = 4096 * 1024;
-/// A tile, the one in focus, and what lies below a caption, over it. Straight alpha
-pub const TILE_ALPHA: u32 = 0xb4;
-pub const LIT_ALPHA: u32 = 0xd0;
 /// Of 255: letters stay readable on a picture whose bright parts are not brighter
 const BRIGHT: u32 = 92;
 
@@ -51,12 +47,8 @@ pub fn page<'a>(h: &'a Home) -> Page<'a> {
     let Some((_, f)) = setting(&h.parts) else { return page };
     let row = |(id, name): (i32, &String)| {
         let label = said(&Field { value: name.clone(), ..f.clone() }).into_owned();
-        let is = match () {
-            () if sky::look(name).is_some() => ("Live flock", ""),
-            () if file(name).is_some_and(|f| !f.exists()) => ("", "No file"),
-            () => ("", ""),
-        };
-        Row::new(id, label).help(is.0).state(is.1).value(if *name == f.value { "Active" } else { "" })
+        let is = if file(name).is_some_and(|f| !f.exists()) { "No file" } else { "" };
+        Row::new(id, label).state(is).value(if *name == f.value { "Active" } else { "" })
     };
     page.rows = (1..).zip(&f.choices).map(row).collect();
     page
@@ -114,13 +106,14 @@ pub fn load(name: &str) -> Backdrop {
     }
     let Some(file) = file(name) else { return Backdrop::Plain };
     let read = small(&file).and_then(|b| jpeg::read(&b, (WIDTH, HEIGHT)));
-    let Some(px) = read else {
+    let Some(mut px) = read else {
         tg::log('W', &format!("background: {name}: not readable"));
         return Backdrop::Plain;
     };
     let bright = brightest(&px).max(BRIGHT);
     let part = BRIGHT * 256 / bright;
-    Backdrop::Picture(px.iter().map(|p| kit::between(kit::BLACK, *p, part)).collect())
+    grain::darken(&mut px, part);
+    Backdrop::Picture(px)
 }
 
 impl Backdrop {
@@ -135,19 +128,42 @@ impl Backdrop {
             Self::Picture(all) => px.iter_mut().zip(all).for_each(|(to, from)| *to = *from),
         }
     }
-}
 
-fn is_near(a: u32, b: u32) -> bool {
-    [0, 8, 16].iter().all(|s| (a >> s & 255).abs_diff(b >> s & 255) <= 2)
-}
-
-/// How much of a bird is seen on this pixel of a page, of 256: all in the open, some through a tile, none on a letter
-pub fn through(page: u32, sky: u32) -> u32 {
-    if page == sky {
-        return 256;
+    /// Kept for the next press, or not any more. A picture is there anyway
+    pub fn ready(&mut self, on: bool) {
+        if let Self::Sky(sky) = self {
+            sky.ready(on);
+        }
     }
-    let grounds = [(kit::TILE, TILE_ALPHA), (kit::LIT, LIT_ALPHA), (kit::BACK, TILE_ALPHA)];
-    grounds.iter().find(|(tile, alpha)| is_near(page, kit::between(sky, *tile, alpha + 1))).map_or(0, |(_, alpha)| 255 - alpha)
+
+    /// All of it blurred, for what lies on it. Takes some ms. `None`: it is one colour
+    pub fn soft(&self, radius: i32) -> Option<Soft> {
+        match self {
+            Self::Plain => None,
+            Self::Sky(sky) => Some(Soft::of_sky(sky, radius)),
+            Self::Picture(px) => Some(Soft::of_picture(px, radius)),
+        }
+    }
+
+    /// The same, and only this part of the canvas is changed: left, top, right, bottom
+    pub fn fill_in(&self, px: &mut [u32], part: redraw::Box) {
+        let b @ Bounds { x0, y0, x1, y1 } = bounds(part);
+        if let Self::Sky(sky) = self {
+            return sky.fill_in(px, b);
+        }
+        for row in (y0..y1).map(|y| y * WIDTH + x0..y * WIDTH + x1) {
+            match self {
+                Self::Picture(all) => px[row.clone()].copy_from_slice(&all[row]),
+                _ => px[row].fill(kit::BACK),
+            }
+        }
+    }
+}
+
+/// Of a part that lies on the canvas
+pub fn bounds(part: redraw::Box) -> Bounds {
+    let [x0, y0, x1, y1] = part.map(|n| n as usize);
+    Bounds { x0, y0, x1, y1 }
 }
 
 #[cfg(test)]
@@ -159,10 +175,10 @@ mod tests {
     #[test]
     fn only_ok_keeps_it() {
         let f = choice("background", "Stars", &["Plain", "Last light", "Stars", "My picture"]);
-        let h = Home { parts: parts(vec![part(HOME, vec![f])]), ..Home::default() };
+        let h = Home { parts: parts(vec![part(HOME, vec![f.clone()])]), ..Home::default() };
         let p = page(&h);
         let told: Vec<_> = p.rows.iter().map(|r| (r.label.as_deref().unwrap(), &*r.help, &*r.value)).collect();
-        assert_eq!(told[..2], [("Plain", "", ""), ("Last light", "Live flock", "")]);
+        assert_eq!(told[..2], [("Plain", "", ""), ("Last light", "", "")]);
         assert_eq!((told[2].2, told[3].0), ("Active", "Custom image"));
         assert_eq!(press(&h, 2, Key::Ok), [Wish::Set(0, vec![("background".into(), "Last light".into())]), Wish::Leave]);
         for key in [Key::Left, Key::Right] {
@@ -188,11 +204,15 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
+    /// There is no setting for the flock any more. What an older version kept of it is nothing, also when it was on
     #[test]
-    fn birds_are_behind_the_letters() {
-        let sky = 0xff12_1e30;
-        assert_eq!((through(sky, sky), through(kit::TEXT, sky)), (256, 0));
-        assert_eq!(through(kit::between(sky, kit::TILE, TILE_ALPHA + 1), sky), 255 - TILE_ALPHA);
-        assert_eq!(through(kit::between(sky, kit::LIT, LIT_ALPHA + 1), sky), 255 - LIT_ALPHA);
+    fn there_is_no_flock() {
+        assert!(!include_str!("../../../mods/home/mod.json").contains("flock"));
+        let f = choice("background", "Dusk", &["Plain", "Last light", "Dusk"]);
+        let old = Field { key: "flock".into(), value: "on".into(), ..Field::default() };
+        let h = Home { parts: parts(vec![part(HOME, vec![f, old])]), ..Home::default() };
+        let rows = page(&h).rows;
+        assert_eq!(rows.iter().map(|r| r.label.as_deref().unwrap()).collect::<Vec<_>>(), ["Plain", "Last light", "Dusk"]);
+        assert!(rows.iter().all(|r| r.help.is_empty() && r.state.is_empty()));
     }
 }

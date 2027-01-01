@@ -89,8 +89,31 @@ static void *pump(void *arg) {
     return NULL;
 }
 
-/* Host to mod (the reader's): never blocks. A mod that leaves its socket full (the buffer is
- * limits.link_stream_buffer) loses the stream, not the connection its client shares. */
+/* A mod may leave its socket full for a moment (a busy processor, memory that comes back from swap).
+ * Meanwhile the reader takes nothing more from the host, for no stream and no request: so it has
+ * WAIT_MS for all streams of the connection together, and gets 1 ms back in 8. */
+#define WAIT_MS 250
+#define WAIT_BACK 8
+
+/* Until the full socket `fd` takes bytes again or its stream ends. The reader's, without smu: `fd`
+ * is its own copy, so whoever ends the stream may close theirs. 0: no time left. */
+static int stream_wait(iface *f, int fd) {
+    int64_t t0 = tgc_mono_ms();
+    f->wait_left += t0 - f->wait_at;
+    if (f->wait_left > WAIT_MS * WAIT_BACK) f->wait_left = WAIT_MS * WAIT_BACK;
+    f->wait_at = t0;
+    if (f->wait_left < WAIT_BACK || g_term) return 0;
+    struct pollfd p = { .fd = fd, .events = POLLOUT };
+    int r = poll(&p, 1, (int)(f->wait_left / WAIT_BACK));
+    int e = errno;
+    f->wait_at = tgc_mono_ms();
+    f->wait_left -= (f->wait_at - t0 + 1) * WAIT_BACK;   /* + 1: waits under 1 ms count, too */
+    return r > 0 || (r < 0 && e == EINTR);
+}
+
+/* Host to mod (the reader's). A mod that leaves its socket full (the buffer is
+ * limits.link_stream_buffer) for longer than stream_wait allows loses the stream, not the
+ * connection its client shares. */
 void stream_in(iface *f, int channel, const uint8_t *b, size_t n) {
     char why[96] = "";
     pthread_mutex_lock(&f->smu);
@@ -102,10 +125,23 @@ void stream_in(iface *f, int channel, const uint8_t *b, size_t n) {
         while (done < n) {
             ssize_t w = send(fd, b + done, n - done, MSG_DONTWAIT | MSG_NOSIGNAL);
             if (w < 0 && errno == EINTR) continue;
+            if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                int own = fcntl(fd, F_DUPFD_CLOEXEC, 0), room = 0;
+                if (own >= 0) {
+                    pthread_mutex_unlock(&f->smu);
+                    room = stream_wait(f, own);
+                    close(own);
+                    pthread_mutex_lock(&f->smu);
+                    /* ended meanwhile, by whoever says why; its channel is not given out again so soon */
+                    if (atomic_load(&s->fd) != fd || s->channel != channel) break;
+                }
+                if (room) continue;
+                errno = EAGAIN;
+            }
             if (w <= 0) break;
             done += (size_t)w;
         }
-        if (done < n) {
+        if (done < n && atomic_load(&s->fd) == fd && s->channel == channel) {
             snprintf(why, sizeof why, "%s", errno == EAGAIN || errno == EWOULDBLOCK ? "the mod stopped reading"
                      : errno == EPIPE || errno == ECONNRESET ? "the mod closed the stream" : strerror(errno));
             snprintf(s->why, sizeof s->why, "%s", why);

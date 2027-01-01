@@ -14,7 +14,20 @@
  * Derived from apoorv1in/fpvDROID native/ar8030/osd.h & native/fpvos/reply_make.h
  * (GPL-2.0-or-later) and gehee/kestrel-gnd.
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later
+ * Parts of this file are ported from kestrel-gnd, the receiver of fpvOS (https://github.com/gehee/kestrel-gnd):
+ * system/air/unit.hpp, radio/ar8030_link_air.cpp.
+ * Copyright (C) 2026 gehee and the kestrel-gnd contributors.
+ * Those parts are free software under the GNU General Public License, version 3, as published by the Free
+ * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
+ * since 2026-12-28.
+ *
+ * Parts of this file are derived from fpvDROID (https://github.com/apoorv1in/fpvDROID): native/ar8030/osd.h.
+ * Copyright (C) 2026 apoorv1in and the fpvDROID contributors.
+ * Those parts are free software under the GNU General Public License, version 2 or (at your option) any later
+ * version, and come WITHOUT ANY WARRANTY. This mod uses them under version 3; see LICENSES/GPL-3.0-only.txt.
+ * Changed for this mod since 2026-12-17.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only AND GPL-2.0-or-later
  */
 #ifndef FPVOS_AR8030_OSD_H
 #define FPVOS_AR8030_OSD_H
@@ -101,15 +114,13 @@ typedef struct {
     ar8030_air_report air;
     uint8_t           msp_buf[9 + AR8030_MSP_MAX_SIZE];
     size_t            msp_len;
-    uint8_t           cut[AR8030_INFO_MAX]; /* a type-2 message that goes on in the next packet */
-    size_t            cut_len;
     uint8_t           info[AR8030_INFO_MAX]; /* its info message, which may come in pieces */
     size_t            info_len;
+    uint8_t           cut[AR8030_INFO_MAX]; /* a type-2 message that goes on in the next packet */
+    size_t            cut_len;
 } ar8030_osd_parser;
 
 void     ar8030_osd_init(ar8030_osd_parser *p);
-/* Is this word on the screen, in letters (font page 0)? */
-int      ar8030_osd_says(const ar8030_osd_screen *s, const char *word);
 /* Returns 1 if one or more complete 53x20 OSD screens were decoded. */
 int      ar8030_osd_push(ar8030_osd_parser *p, const uint8_t *data, size_t len);
 

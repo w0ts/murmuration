@@ -3,6 +3,8 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::process::Command;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -15,6 +17,17 @@ while [ ! -e \"$TG_RUN_DIR/end\" ]; do sleep 0.02; done
 exit \"$(cat \"$TG_RUN_DIR/end\")\"
 ";
 
+/// Written by another process: while ours has it open for that, a test beside this one may start a program, which has it open too
+/// for a moment. Then the system does not start it ("Text file busy").
+fn program(folder: &Folder, script: &str) -> PathBuf {
+    let text = folder.put("script", script);
+    fs::set_permissions(&text, fs::Permissions::from_mode(0o755)).unwrap();
+    let program = folder.0.join("program");
+    let copied = Command::new("cp").arg(text).arg(&program).status();
+    assert!(copied.unwrap().success());
+    program
+}
+
 struct Fake {
     folder: Folder,
     bridge: Bridge,
@@ -22,9 +35,12 @@ struct Fake {
 }
 
 fn fake(name: &str) -> Fake {
+    fake_with(name, SCRIPT)
+}
+
+fn fake_with(name: &str, script: &str) -> Fake {
     let folder = Folder::new(name);
-    let program = folder.put("program", SCRIPT);
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let program = program(&folder, script);
     // paths of sockets are short: not below the build's folder
     let run = folder.0.join("run");
     fs::create_dir_all(run.join("pcdisplay")).unwrap();
@@ -186,8 +202,7 @@ while :; do sleep 0.05; done
 
 #[test]
 fn it_ends_in_time_while_it_starts() {
-    let fake = fake("br-deaf");
-    fs::write(&fake.bridge.program, DEAF).unwrap();
+    let fake = fake_with("br-deaf", DEAF);
     let begun = fake.bridge.run.join("pcdisplay/begun");
     fake.bridge.hurry();
     let from = std::cell::Cell::new(None);
@@ -197,8 +212,8 @@ fn it_ends_in_time_while_it_starts() {
         }
         from.get().is_some()
     };
-    assert!(fake.bridge.open(PANEL, &over).is_err());
-    let took = from.get().unwrap().elapsed();
+    let why = fake.bridge.open(PANEL, &over).err();
+    let took = from.get().unwrap_or_else(|| panic!("{why:?}")).elapsed();
     assert!(took < Duration::from_secs(3), "{took:?}");
 }
 

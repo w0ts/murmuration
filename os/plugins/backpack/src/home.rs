@@ -5,17 +5,31 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use rustix::time::{clock_gettime, ClockId};
+
+use crate::facts::Arm;
 use crate::wishes::Wish;
 
 const FOLDER: &str = "data/tinkerglass/run/radio";
 /// Home takes a wish within a second or two. A question on screen may take longer; Home says so.
 const PATIENCE: Duration = Duration::from_secs(5);
 
+const ARM: &str = "backpack.arm";
+
+/// Since the goggles were started: the clock of all files in that folder.
+pub fn ms() -> u128 {
+    let t = clock_gettime(ClockId::Monotonic);
+    let t = Duration::new(t.tv_sec.unsigned_abs(), t.tv_nsec.try_into().unwrap_or(0));
+    t.as_millis()
+}
+
 pub struct Home {
     folder: PathBuf,
     boot: String,
     number: u64,
     open: Option<Open>,
+    /// What stands in `backpack.arm`. `None`: it is not there.
+    arm: Option<Option<Arm>>,
 }
 
 struct Open {
@@ -35,6 +49,32 @@ impl Home {
             boot: boot.into(),
             number: clock.map_or(0, |d| d.as_secs()),
             open: None,
+            arm: None,
+        }
+    }
+
+    /// Whether the aircraft is armed, for Auto-record. The file is there as long as the radio is listened for; Home judges how
+    /// old the word is.
+    pub fn arm(&mut self, word: Option<Arm>) -> std::io::Result<()> {
+        if self.arm == Some(word) {
+            return Ok(());
+        }
+        let said = word.map_or(-1, |w| i32::from(w.armed));
+        let at = word.map_or(0, |w| ms().saturating_sub(w.at.elapsed().as_millis()));
+        let (boot, pid) = (&self.boot, std::process::id());
+        let text = format!("boot={boot}\npid={pid}\narmed={said}\nat={at}\nend=1\n");
+        let new = self.folder.join("backpack.arm.new");
+        fs::write(&new, text)?;
+        fs::rename(&new, self.folder.join(ARM))?;
+        self.arm = Some(word);
+        Ok(())
+    }
+
+    pub fn arm_ends(&mut self) -> std::io::Result<()> {
+        self.arm = None;
+        match fs::remove_file(self.folder.join(ARM)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
         }
     }
 
@@ -105,6 +145,31 @@ impl Home {
 mod tests {
     use super::*;
     use crate::testing::Folder;
+
+    #[test]
+    fn whether_it_is_armed() {
+        let root = Folder::new("arm");
+        let mut home = Home::new(&root.0, "this-start");
+        assert!(home.arm(None).is_err(), "no Home");
+        let folder = root.0.join(FOLDER);
+        fs::create_dir_all(&folder).unwrap();
+        let read = || fs::read_to_string(folder.join(ARM)).unwrap_or_default();
+        home.arm(None).unwrap();
+        assert!(read().starts_with("boot=this-start\npid="));
+        assert!(read().ends_with("\narmed=-1\nat=0\nend=1\n"));
+        let mut facts = crate::facts::Facts::default();
+        facts.take(&format!("arm 1 1 {}", ms()), Instant::now());
+        home.arm(facts.arm).unwrap();
+        let text = read();
+        let at = text.lines().find_map(|l| l.strip_prefix("at="));
+        let at: u128 = at.unwrap().parse().unwrap();
+        assert!(text.contains("\narmed=1\n") && ms() - at < 2000, "{text}");
+        home.arm_ends().unwrap();
+        assert_eq!(read(), "");
+        home.arm_ends().unwrap();
+        home.arm(facts.arm).unwrap();
+        assert!(read().contains("\narmed=1\n"), "switched on again");
+    }
 
     #[test]
     fn a_wish_and_its_answer() {

@@ -1,12 +1,14 @@
 //! The start by itself at power-on, and the note that keeps it from bringing the goggles down again and again.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 
 use home_disk::{Radio, PLACES};
 use home_radio::{Link, Phase, Sure};
 
 use super::{World, FREE};
 use crate::channels::Source;
+use crate::fleet::Craft;
 use crate::home::Place;
 use crate::receive::{Doing, Receive};
 
@@ -14,7 +16,7 @@ const NOTE: &str = "data/home/autostart";
 const PICTURE: &str = "source=analog\nchannel=R5\nvideo=1\n";
 
 impl World {
-    fn home_begins(&mut self) {
+    pub(super) fn home_begins(&mut self) {
         let link = Link { connected: Sure::No, losses: Some(0) };
         self.radio = Radio::open(self.d.as_ref(), &self.d.path("boot"), &PLACES, link, self.now).unwrap();
         self.r = Receive::new(self.d.path(""));
@@ -26,10 +28,10 @@ impl World {
     }
 
     /// What is in memory is gone. Whether the last receiver was to be started
-    fn power_on(&mut self, boot: &str) -> bool {
+    pub(super) fn power_on(&mut self, boot: &str) -> bool {
         self.lock = None;
         fs::remove_dir_all(self.d.path("run")).unwrap();
-        for dir in ["run/radio", "run/home", "run/twotoz_analog", "run/fpvos", "run/open_ofdm"] {
+        for dir in ["run/radio", "run/menu", "run/home", "run/twotoz_analog", "run/fpvos", "run/open_ofdm"] {
             fs::create_dir_all(self.d.path(dir)).unwrap();
         }
         self.d.put("boot", format!("{boot}\n"), 1);
@@ -79,26 +81,136 @@ fn the_loop_is_broken_after_one_round() {
     assert!(w.wants().starts_with("analog R5") && !w.noted());
 }
 
-/// HDZero was the last one, and this version is without it: said, nothing else starts, and what is saved stays
+/// The last one is not in this version: nothing starts and nothing is said, and what is saved stays. With the receiver it is as before
 #[test]
 fn the_last_receiver_is_not_in_the_load() {
-    let mut w = World::new("rx-guard-without");
-    w.fleet = crate::fleet::parse("resume=1\nlast=open_ofdm|R1|robin\nreceiver=open_ofdm|F4|used\ncraft=open_ofdm|R1|robin\ncraft=analog|R5|quad\n");
+    for (source, last) in [(Source::Hdzero, "open_ofdm|R1|robin"), (Source::Fpvos, "fpvos|CH 15|Martin")] {
+        let mut w = World::new("rx-guard-without");
+        w.fleet = crate::fleet::parse(&format!("resume=1\nlast={last}\ncraft={last}\ncraft=none||mini\n"));
+        w.without = Some(source);
+        let saved = w.fleet.text();
+        for boot in ["b1", "b2"] {
+            assert!(!w.power_on(boot), "{last}: a look for drones may begin");
+            w.wait(20_000);
+            assert_eq!((w.said.as_str(), w.wants().trim(), w.place), ("", "", Place::Home), "{last} {boot}");
+            assert!(!w.noted() && w.fleet.text() == saved, "{last} {boot}");
+        }
+        w.without = None;
+        assert!(w.power_on("b3"), "{last}");
+        w.wait(2_000);
+        assert!(w.wants().starts_with(source.about().id), "{last}: {}", w.wants());
+    }
+}
+
+/// By hand, should a press get through: said, nothing starts, and another one starts as ever
+#[test]
+fn a_press_on_one_that_is_not_in_the_load() {
+    let mut w = World::new("rx-guard-pressed");
+    w.fleet = crate::fleet::parse("craft=open_ofdm|R1|robin\ncraft=analog|R5|quad\n");
     w.without = Some(Source::Hdzero);
     let saved = w.fleet.text();
-    for boot in ["b1", "b2"] {
-        assert!(w.power_on(boot));
-        w.wait(20_000);
-        assert_eq!((w.said.as_str(), w.wants().trim(), w.place), ("HDZero not supported", "", Place::Home), "{boot}");
-        assert!(!w.noted() && w.fleet.text() == saved, "{boot}");
-    }
-    // by hand: the same, and another drone starts as ever
     w.start(0);
     w.wait(2000);
     assert_eq!((w.said.as_str(), w.wants().trim(), w.fleet.text() == saved), ("HDZero not supported", "", true));
     w.start(1);
     w.wait(2000);
     assert!(w.wants().starts_with("analog R5"));
+}
+
+/// Nothing new can be written: the pilot's stop goes through, a start does not
+#[test]
+fn stopped_on_a_full_storage() {
+    let mut w = world("rx-guard-full");
+    assert!(w.power_on("b1") && w.starts());
+    w.runs();
+    let full = w.d.path("run/radio/want.tmp");
+    fs::create_dir(&full).unwrap();
+    w.turn(|r, _, t, _| r.stop(t));
+    assert_eq!((w.r.doing, w.wants().trim_end()), (Doing::Stopping, "none  0"), "{}", w.said);
+    w.lock = None;
+    w.wait(5_000);
+    assert_eq!((w.r.doing, w.phase()), (Doing::Idle, Phase::Off));
+    w.start(0);
+    w.wait(2_000);
+    assert!(w.wants().starts_with("none"), "{}", w.wants());
+}
+
+/// Home ends in the middle of the pilot's stop. The next one writes it to its end, and says so as long as that does not work
+#[test]
+fn a_stop_that_the_next_home_finishes() {
+    let mut w = world("rx-guard-half");
+    assert!(w.power_on("b1") && w.starts());
+    w.runs();
+    let want = fs::read_to_string(w.d.path("run/radio/want")).unwrap();
+    w.d.put("run/radio/want", format!("\n{}", &want[1..]), 1);
+    let full = w.d.path("run/radio/want.tmp");
+    fs::create_dir(&full).unwrap();
+    let may = |mode| fs::set_permissions(w.d.path("run/radio/want"), fs::Permissions::from_mode(mode)).unwrap();
+    may(0o444);
+    w.radio = Radio::open(w.d.as_ref(), &w.d.path("boot"), &PLACES, Link { connected: Sure::No, losses: Some(0) }, w.now).unwrap();
+    w.r = Receive::new(w.d.path(""));
+    w.wait(300);
+    assert_eq!((&*w.said, w.phase()), ("Storage error: still stopping", Phase::Stopping));
+    w.said.clear();
+    w.wait(6_000);
+    assert_eq!(&*w.said, "Storage error: still stopping");
+    fs::set_permissions(w.d.path("run/radio/want"), fs::Permissions::from_mode(0o644)).unwrap();
+    w.wait(200);
+    assert_eq!((w.wants().trim_end(), w.phase()), ("none  0", Phase::Stopping));
+    w.lock = None;
+    w.wait(5_000);
+    assert_eq!(w.phase(), Phase::Off);
+}
+
+/// It cannot change: its picture stays, the request goes back to the old channel, and the user reads why
+#[test]
+fn another_channel_refused() {
+    for told in [true, false] {
+        let mut w = World::new("rx-refused");
+        w.analog_runs();
+        w.wait(4_000);
+        let to = Craft { channel: "R1".into(), ..w.r.running.clone() };
+        w.turn(|r, _, t, _| r.change(t, to));
+        assert_eq!(w.wants(), "analog R1 0");
+        if told {
+            let want = fs::read_to_string(w.d.path("run/radio/want")).unwrap();
+            let seq = crate::notes::field(&want, "seq").unwrap().to_owned();
+            w.d.put("run/radio/why", format!("seq={seq}\nsource=analog\nstays=1\nwhy=Drone armed\n"), 1);
+        }
+        // each second, and it is still on the old one; with that alone Home knows it when the reason could not be written
+        w.d.put("run/radio/status", "source=analog\nchannel=R5\nvideo=1\n", 1);
+        w.wait(if told { 1_000 } else { 11_000 });
+        let why = if told { "Channel not changed: drone armed" } else { "Channel not changed: no answer" };
+        assert_eq!((w.wants(), w.phase(), &*w.said), ("analog R5 1".into(), Phase::Up, why));
+        assert_eq!((w.r.doing, &*w.r.running.channel, w.place), (Doing::Running, "R5", Place::Live));
+        // one that gives up is still taken back
+        let want = fs::read_to_string(w.d.path("run/radio/want")).unwrap();
+        let seq = crate::notes::field(&want, "seq").unwrap().to_owned();
+        w.d.put("run/radio/why", format!("seq={seq}\nsource=analog\nwhy=The radio did not start\n"), 1);
+        w.wait(1_000);
+        assert_eq!(w.wants(), "none  0");
+    }
+}
+
+/// Home ends right after it asked for a channel that is then refused. The next one goes back to the picture's channel, not before 10 s:
+/// a receiver may take its time to change
+#[test]
+fn another_channel_refused_while_home_starts() {
+    let mut w = World::new("rx-refused-home");
+    w.analog_runs();
+    w.wait(4_000);
+    let to = Craft { channel: "R1".into(), ..w.r.running.clone() };
+    w.turn(|r, _, t, _| r.change(t, to));
+    assert_eq!(w.wants(), "analog R1 0");
+    w.radio = Radio::open(w.d.as_ref(), &w.d.path("boot"), &PLACES, Link { connected: Sure::No, losses: Some(0) }, w.now).unwrap();
+    w.r = Receive::new(w.d.path(""));
+    w.turn(|r, _, t, _| r.take_over(t));
+    w.d.put("run/radio/status", "source=analog\nchannel=R5\nvideo=1\n", 1);
+    w.wait(9_000);
+    assert_eq!((w.wants(), &*w.r.wanted.channel), ("analog R1 1".into(), "R1"));
+    w.wait(2_000);
+    assert_eq!((w.wants(), w.phase(), &*w.said), ("analog R5 1".into(), Phase::Up, "Channel not changed: no answer"));
+    assert_eq!((w.r.doing, &*w.r.running.channel, w.place), (Doing::Running, "R5", Place::Live));
 }
 
 #[test]

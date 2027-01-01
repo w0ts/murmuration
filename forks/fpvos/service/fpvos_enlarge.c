@@ -79,13 +79,17 @@ int fpvos_enlarge_rows(fpvos_enlarge *e, void *to, void *from, int w, int from_y
     return r ? r : (int)p.result;
 }
 
-int fpvos_enlarge_draw(fpvos_enlarge *e, void *to, uint32_t w, uint32_t h, void *from) {
+int fpvos_enlarge_picture(fpvos_enlarge *e, void *to, void *from) {
+    return fpvos_enlarge_scaled(e, to, from, (int)e->width, FPVOS_ENLARGE_TO_H);
+}
+
+int fpvos_enlarge_draw(fpvos_enlarge *e, void *to, void *from, int w, int h) {
     c2d_param p;
     memset(&p, 0, sizeof p);
     p.enable[0] = 1u;
     p.plane[0].frame = from;
     p.cap = C2D_OUT_WINDOW;
-    p.window = (c2d_rect){ 0u, 0u, w, h };
+    p.window = (c2d_rect){ 0u, 0u, (uint32_t)w, (uint32_t)h };
     p.format = C2D_NV12;
     p.one = 1u;
     p.out = to;
@@ -93,9 +97,9 @@ int fpvos_enlarge_draw(fpvos_enlarge *e, void *to, uint32_t w, uint32_t h, void 
     return r ? r : (int)p.result;
 }
 
-int fpvos_enlarge_picture(fpvos_enlarge *e, void *to, void *from) {
+int fpvos_enlarge_scaled(fpvos_enlarge *e, void *to, void *from, int w, int h) {
     const uint64_t t0 = mono_us();
-    const int r = fpvos_enlarge_draw(e, to, e->width, FPVOS_ENLARGE_TO_H, from);
+    const int r = fpvos_enlarge_draw(e, to, from, w, h);
     if (r) return r;
     const uint32_t us = (uint32_t)(mono_us() - t0);
     e->n++;

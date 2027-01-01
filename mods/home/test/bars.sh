@@ -1,26 +1,12 @@
 #!/bin/sh
-# The bar over a receiver's picture: the units, then the whole of it driven in the simulator.   [ONLY="..."] bars.sh <empty folder>
+# The bar over a receiver's picture, driven in the simulator. Its units: rust/home.   [ONLY="..."] bars.sh <empty folder>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 home=$here/..
-dev=$here/../../../forks/tinkerglass/device
 dir=$1
-mkdir -p "$dir/unit"
+mkdir -p "$dir"
 dir=$(cd "$dir" && pwd)
-host="-std=gnu11 -Wall -Wextra -Werror -g -O1 -DTG_HOST -Dst_mtim=st_mtimespec -D_DARWIN_C_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=all"
-cc $host -DRADIO_ROOT="\"$dir/unit\"" -DRADIO_HOME_DIR="\"$dir/unit\"" -DRADIO_BOOT_ID="\"$dir/unit/boot\"" -I"$home/radio" -I"$home/ui" -I"$dev/lib/ui" \
-    -I"$dev/sdk" -I"$dev/runtime/common" -o "$dir/rec" "$here/rec_test.c" "$home/ui/dvr.c" "$home/ui/arrows.c"
-"$dir/rec"
-ofdm=$here/../../../forks/open_ofdm
-if [ -d "$ofdm" ]; then
-    cc $host -I"$home/radio" -I"$home/ui" -I"$ofdm" -o "$dir/look" "$here/look_test.c" "$home/ui/look.c"
-    "$dir/look"
-else echo "look_test.c: left out, forks/open_ofdm (HDZero) is not here"
-fi
-cc $host -I"$home/radio" -I"$home/ui" -I"$here/../../../forks/analog" -o "$dir/tone_unit" "$here/tones_test.c" "$home/ui/tones.c"
-mkdir -p "$dir/tone"
-"$dir/tone_unit" "$dir/tone"
 SIM_OUT="$dir/built" sh "$home/sim/run.sh" build
 
 # drive <name> <keys>: over the picture, as on the goggles: Home is hidden until a push
@@ -50,14 +36,13 @@ armed_no() {
     craft=$analog; drive armed_no OK,WAIT,ARM,PUSH_RIGHT,DOWN,OK,OK,WAIT,BACK,PUSH_DOWN,UP,OK,WAIT; is armed_no run/radio/want channel=R5
     isnt armed_no data/tinkerglass/config/analog.conf 'picture_shape=.*'
 }
-# The scan starts by itself in the open panel: only without a picture, and when Home knows that there was none lately. Back brings the receiver again
+# No scan starts by itself in the open panel, with a picture or without one: the receiver keeps the radio.
 scans_bar() {
     export HOME_JUST_ON=1; craft='craft=analog|R1|Swift 75'
-    drive scans_bar OK,WAIT,PUSH_RIGHT,WAIT,KEEP; is scans_bar run/radio/want.kept channel=scan; is scans_bar run/radio/want.kept source=analog; [ -s "$dir/scans_bar/root/run/radio/levels" ]
-    drive scan_back OK,WAIT,PUSH_RIGHT,WAIT,KEEP,BACK,WAIT; is scan_back run/radio/want.kept channel=scan; is scan_back run/radio/want channel=R1; is scan_back run/radio/want up=1
+    drive scans_bar OK,WAIT,PUSH_RIGHT,WAIT,KEEP; is scans_bar run/radio/want.kept channel=R1; is scans_bar run/radio/want.kept source=analog; [ ! -s "$dir/scans_bar/root/run/radio/levels" ]
     craft=$analog; drive scan_not OK,WAIT,PUSH_RIGHT,WAIT; is scan_not run/radio/want channel=R5; is scan_not run/radio/want up=1       # R5 has a picture
 }
-scan_hdzero() { export HOME_JUST_ON=1; craft=$hdzero; drive scan_hdzero OK,WAIT,PUSH_RIGHT,WAIT,KEEP; is scan_hdzero run/radio/want.kept channel=scan; is scan_hdzero run/radio/want.kept source=open_ofdm; }
+scan_hdzero() { export HOME_JUST_ON=1; craft=$hdzero; drive scan_hdzero OK,WAIT,PUSH_RIGHT,WAIT,KEEP; isnt scan_hdzero run/radio/want.kept channel=scan; is scan_hdzero run/radio/want.kept source=open_ofdm; }
 sets() {        # at once what does no harm; what takes the picture away only with OK
     craft=$analog; drive sets OK,WAIT,PUSH_DOWN,RIGHT,RIGHT,RIGHT,RIGHT,RIGHT,RIGHT,UP; conf sets analog weak_picture=0
     drive sets_not OK,WAIT,PUSH_DOWN,UP,RIGHT,LEFT; isnt sets_not data/tinkerglass/config/analog.conf 'picture_shape=.*'
@@ -70,22 +55,21 @@ tones() {       # Analog's picture: live, for the camera in use; Reset is only i
 }
 looks_own() { craft=$hdzero; drive looks_own OK,WAIT,PUSH_DOWN,RIGHT,UP,UP; conf looks_own open_ofdm look=Custom; is looks_own data/open_ofdm/picture.conf brightness=4; is looks_own data/open_ofdm/picture.conf contrast=100; }
 looks_preset() { craft=$hdzero; drive looks_preset OK,WAIT,PUSH_DOWN,UP,RIGHT,RIGHT,UP; conf looks_preset open_ofdm look=Custom; is looks_preset data/open_ofdm/picture.conf contrast=115; is looks_preset data/open_ofdm/picture.conf saturation=135; }      # from Vivid
-raven() { craft=$analog; mkdir -p "$dir/raven/root/data/home"; printf 'resume=0\nanalog=raven\n%s\n' "$craft" >"$dir/raven/root/data/home/aircraft"; drive raven OK,WAIT,PUSH_DOWN,UP,WAIT; conf raven twotoz_analog aspect=4:3; }
-fpvos_asks() { craft=$fpvos; drive fpvos_asks OK,WAIT,PUSH_DOWN,UP; isnt fpvos_asks data/tinkerglass/config/fpvos.conf 'max_bandwidth=.*'; drive fpvos_sets OK,WAIT,PUSH_DOWN,UP,OK; conf fpvos_sets fpvos 'max_bandwidth=40 MHz'; }
+# The session has the bandwidth, and here there is none: fpvOS off, nothing to choose and nothing kept
+fpvos_asks() { craft=$fpvos; drive fpvos_asks OK,WAIT,PUSH_DOWN,UP,OK,WAIT; isnt fpvos_asks data/tinkerglass/config/fpvos.conf 'max_bandwidth=.*'; isnt fpvos_asks data/tinkerglass/config/fpvos.conf 'air_power=.*'; }
+advanced() {    # the filters behind one tile, at once; Back is the tile that opened them, and its Back the picture
+    n=RIGHT,RIGHT,RIGHT; craft=$analog; drive advanced OK,WAIT,PUSH_DOWN,$n,$n,$n,OK,UP,RIGHT,UP,UP,RIGHT,DOWN,DOWN,RIGHT,UP,BACK,OK,DOWN,DOWN,DOWN,BACK,BACK,PUSH_UP,OK,WAIT
+    for line in temporal_filter=0 noise_level=Low sharpness=4 grain_filter=1 grain_level=Medium cross_colour=1; do conf advanced analog $line; done
+    is advanced run/radio/recording on=1
+}
 more() { craft=$analog; drive more OK,WAIT,PUSH_DOWN,RIGHT,RIGHT,RIGHT,RIGHT,RIGHT,RIGHT,RIGHT,RIGHT,RIGHT,RIGHT,RIGHT,RIGHT,RIGHT,OK,BACK,BACK,PUSH_UP,OK,WAIT; is more run/radio/recording on=1; is more run/radio/want source=analog; }      # its Back is the bar
 gone() { craft=$analog; drive gone OK,WAIT,PUSH_UP,LEAVE,WAIT; is gone run/radio/want source=none; }        # it ends under the bar
 dies_bar() { craft=$analog; drive dies_bar OK,WAIT,PUSH_UP,CRASH,WAIT,WAIT; is dies_bar run/radio/want source=analog; is dies_bar run/radio/want up=1; }
 
-# Up and Down change places: set in Settings, General, Controls (the first row) with Right and Left, and it counts at once
-keep_updown() { mkdir -p "$dir/$1/root/data/tinkerglass/config"; echo "up_down=$2" >"$dir/$1/root/data/tinkerglass/config/home.conf"; }
+# an older version could swap Up and Down: what it kept does nothing, over the picture and in menus
 updown() {
-    craft=$analog
-    keep_updown ud_picture 'Swapped over the picture'; drive ud_picture OK,WAIT,PUSH_DOWN,OK,WAIT; is ud_picture run/radio/recording on=1
-    keep_updown ud_menus 'Swapped in menus'; drive ud_menus OK,WAIT,PUSH_UP,OK,WAIT; is ud_menus run/radio/recording on=1
-    keep_updown ud_nonsense 'nonsense'; drive ud_nonsense OK,WAIT,PUSH_UP,OK,WAIT; is ud_nonsense run/radio/recording on=1
-    drive ud_set LEFT,UP,UP,RIGHT,DOWN,DOWN,OK,RIGHT; conf ud_set home 'up_down=Swapped in menus'
-    drive ud_undo LEFT,UP,UP,RIGHT,DOWN,DOWN,OK,RIGHT,LEFT; conf ud_undo home up_down=Normal
-    drive ud_counts LEFT,UP,UP,RIGHT,DOWN,DOWN,OK,RIGHT,UP,DOWN,LEFT; conf ud_counts home up_down=Normal      # Up is down now: to the second row, and Down comes back to this one
+    craft=$analog; mkdir -p "$dir/updown/root/data/tinkerglass/config"; echo 'up_down=Swapped everywhere' >"$dir/updown/root/data/tinkerglass/config/home.conf"
+    drive updown OK,WAIT,PUSH_UP,OK,WAIT; is updown run/radio/recording on=1
 }
 
 format() {      # what the user chose before "Both" left the list stays until it is changed
@@ -97,10 +81,11 @@ format() {      # what the user chose before "Both" left the list stays until it
 tens() { echo "$1,$1,$1,$1,$1,$1,$1,$1,$1,$1"; }
 # every value of every setting of the bars, on a tile: none is cut off
 fits() {
+    n=RIGHT,RIGHT,RIGHT
     k=OK,WAIT,PUSH_DOWN; for i in 1 2 3 4 5 6; do for j in 1 2 3 4; do k=$k,UP; done; k=$k,RIGHT; done
     craft=$fpvos; drive fits_fpvos "$k"; craft=$analog; drive fits_analog OK,WAIT,PUSH_DOWN,UP,UP,UP,UP,RIGHT,$(tens UP),RIGHT,$(tens DOWN),RIGHT,$(tens DOWN),RIGHT,RIGHT,UP,UP,UP,RIGHT,UP
     drive fits_analog2 "OK,WAIT,PUSH_DOWN,RIGHT,RIGHT,RIGHT,RIGHT,RIGHT,RIGHT${k#OK,WAIT,PUSH_DOWN}"
-    mkdir -p "$dir/fits_raven/root/data/home"; printf 'resume=0\nanalog=raven\n%s\n' "$craft" >"$dir/fits_raven/root/data/home/aircraft"; drive fits_raven "$k"
+    drive fits_advanced OK,WAIT,PUSH_DOWN,$n,$n,$n,OK,UP,UP,UP,RIGHT,UP,UP,RIGHT,UP,UP,UP,RIGHT,UP
     craft=$hdzero; drive fits_hdzero OK,WAIT,PUSH_DOWN,UP,UP,UP,UP,RIGHT,RIGHT,RIGHT,RIGHT,RIGHT,RIGHT,RIGHT,UP,UP,UP,RIGHT,UP,UP,UP,RIGHT,UP,RIGHT,UP,RIGHT,UP
     drive fits_dvr OK,WAIT,PUSH_UP,OK,WAIT,RIGHT,UP,RIGHT,UP,UP,UP,UP,BACK,PUSH_RIGHT,UP,UP,UP
 }
@@ -113,7 +98,7 @@ lefts() {       # Settings from the left, over the picture: every section, and e
 nothing_cut() { ! grep -h 'bar: cut off' "$dir"/*/log | sort -u | grep .; }
 
 bad=0
-all="records stops_rec auto closes tunes_bar band armed_no scans_bar scan_hdzero sets tones looks_own looks_preset raven fpvos_asks more gone dies_bar updown format fits lefts"
+all="records stops_rec auto closes tunes_bar band armed_no scans_bar scan_hdzero sets tones looks_own looks_preset fpvos_asks advanced more gone dies_bar updown format fits lefts"
 n=0
 for t in ${ONLY:-$all}; do
     (set +e; (set -e; "$t") >"$dir/$t.said" 2>&1; r=$?; [ "$r" = 0 ] && echo "  $t: ok" || { echo "  $t: FAILED"; sed 's/^/    /' "$dir/$t.said"; echo x >>"$dir/failed"; }) &

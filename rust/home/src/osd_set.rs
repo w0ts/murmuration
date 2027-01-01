@@ -4,14 +4,17 @@
 //! ```text
 //! battery=always          a sign (Sign::KEYS): always, change, off
 //! place=top  side=middle  down=0  across=0  size=normal          a line each
-//! fpvos.battery=off       the same of one receiver only
+//! timeout=3               "OSD timeout", for all receivers only: off, 3, 5, 10. They read it themselves (radio/osd_old.h)
+//! fpvos.battery=off       the same as above of one receiver only
+//! hud=fpvos  hud_style=arena  hud_theme=kestrel          the look (hud_say.rs). So far only of Analog
 //! ```
 
 use std::io;
 use std::path::Path;
 
 use crate::channels::Source;
-use crate::notes::{self, field};
+use crate::keeper;
+use crate::notes::{self, field, OnDisk};
 use crate::scan::number;
 
 const FILE: u64 = 4096;
@@ -57,7 +60,7 @@ impl Sign {
     const KEYS: [&'static str; SIGNS] =
         ["antennas", "channel", "battery", "level", "recording", "bitrate", "latency", "clock", "card", "picture", "heat", "loss", "aircraft"];
 
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         Self::KEYS[self as usize]
     }
 
@@ -110,6 +113,9 @@ pub trait Choice: Copy + PartialEq + Sized + 'static {
     }
     fn say(self) -> &'static str {
         self.row().2
+    }
+    fn word(self) -> &'static str {
+        self.row().1
     }
     fn read(text: &str) -> Option<Self> {
         Self::ALL.iter().find(|r| r.1 == text).map(|r| r.0)
@@ -165,6 +171,82 @@ impl Choice for Size {
     const ALL: &'static [(Self, &'static str, &'static str)] = &[(Size::Normal, "normal", "Normal"), (Size::Large, "large", "Large")];
 }
 
+/// After how many seconds without new data the flight controller's OSD leaves the picture. No shorter one: a
+/// healthy OSD would flicker (radio/osd_old.h)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Timeout {
+    Off,
+    #[default]
+    Three,
+    Five,
+    Ten,
+}
+
+impl Choice for Timeout {
+    const ALL: &'static [(Self, &'static str, &'static str)] =
+        &[(Timeout::Off, "off", "Off"), (Timeout::Three, "3", "3 s"), (Timeout::Five, "5", "5 s"), (Timeout::Ten, "10", "10 s")];
+}
+
+/// Who drew it first: our strip, or the HUD of fpvOS
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Look {
+    #[default]
+    Murmuration,
+    Fpvos,
+}
+
+impl Choice for Look {
+    const ALL: &'static [(Self, &'static str, &'static str)] = &[(Look::Murmuration, "murmuration", "Murmuration"), (Look::Fpvos, "fpvos", "fpvOS")];
+}
+
+/// Arena first: beside a 4:3 picture it lies in the black bars
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Style {
+    #[default]
+    Arena,
+    Canopy,
+}
+
+impl Choice for Style {
+    const ALL: &'static [(Self, &'static str, &'static str)] = &[(Style::Arena, "arena", "Arena"), (Style::Canopy, "canopy", "Canopy")];
+}
+
+/// In the order of the authors' own list (FPVOS_UI_HUD_THEME_NAMES)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Theme {
+    #[default]
+    Kestrel,
+    Ember,
+    Ice,
+    Mono,
+    Violet,
+}
+
+impl Choice for Theme {
+    const ALL: &'static [(Self, &'static str, &'static str)] = &[
+        (Theme::Kestrel, "kestrel", "Kestrel"),
+        (Theme::Ember, "ember", "Ember"),
+        (Theme::Ice, "ice", "Ice"),
+        (Theme::Mono, "mono", "Mono"),
+        (Theme::Violet, "violet", "Violet"),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hud {
+    pub look: Look,
+    pub style: Style,
+    pub theme: Theme,
+}
+
+impl Hud {
+    /// The receivers that can have fpvOS's look so far
+    pub fn is_for(&self, source: Source) -> bool {
+        self.look == Look::Fpvos && source == Source::Analog
+    }
+}
+
 /// What holds for one receiver in the end
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Set {
@@ -203,8 +285,12 @@ pub const RECEIVERS: [(Source, &str, &str); N] =
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OsdSet {
     pub all: Set,
+    pub timeout: Timeout,
+    pub hud: Hud,
     /// In the order of RECEIVERS
     pub own: [Own; N],
+    /// Not saved: the file could not be read, and nobody writes over it
+    pub is_unread: bool,
 }
 
 fn step(text: Option<&str>) -> Option<i32> {
@@ -255,7 +341,7 @@ impl Own {
 }
 
 impl Set {
-    fn whole(&self) -> Own {
+    pub(crate) fn whole(&self) -> Own {
         Own {
             when: self.when.map(Some),
             place: Some(self.place),
@@ -269,16 +355,33 @@ impl Set {
 
 impl OsdSet {
     pub fn parse(text: &str) -> Self {
-        Self { all: Own::read(text, "").over(&Set::default()), own: RECEIVERS.map(|(_, name, _)| Own::read(text, &format!("{name}."))) }
+        let timeout = field(text, "timeout").and_then(Timeout::read).unwrap_or_default();
+        let hud = Hud {
+            look: field(text, "hud").and_then(Look::read).unwrap_or_default(),
+            style: field(text, "hud_style").and_then(Style::read).unwrap_or_default(),
+            theme: field(text, "hud_theme").and_then(Theme::read).unwrap_or_default(),
+        };
+        let own = RECEIVERS.map(|(_, name, _)| Own::read(text, &format!("{name}.")));
+        Self { all: Own::read(text, "").over(&Set::default()), timeout, hud, own, is_unread: false }
+    }
+
+    pub(crate) fn on_disk(path: &Path) -> OnDisk {
+        let is_own = |key: &str| Sign::ALL.iter().any(|s| s.key() == key) || matches!(key, "place" | "side" | "down" | "across" | "size");
+        let of_one = |key: &str| key.split_once('.').is_some_and(|(name, key)| RECEIVERS.iter().any(|r| r.1 == name) && is_own(key));
+        notes::on_disk(path, FILE, |key| is_own(key) || matches!(key, "timeout" | "hud" | "hud_style" | "hud_theme") || of_one(key))
     }
 
     pub fn load(path: &Path) -> Self {
-        Self::parse(&notes::read(path, FILE).unwrap_or_default())
+        let text = Self::on_disk(path).text();
+        Self { is_unread: text.is_none(), ..Self::parse(&text.unwrap_or_default()) }
     }
 
     fn text(&self) -> String {
         let mut out = String::new();
         self.all.whole().write("", &mut out);
+        out.push_str(&format!("timeout={}\n", self.timeout.row().1));
+        let Hud { look, style, theme } = self.hud;
+        out.push_str(&format!("hud={}\nhud_style={}\nhud_theme={}\n", look.row().1, style.row().1, theme.row().1));
         for (own, (_, name, _)) in self.own.iter().zip(RECEIVERS) {
             own.write(&format!("{name}."), &mut out);
         }
@@ -286,7 +389,21 @@ impl OsdSet {
     }
 
     pub fn store(&self, path: &Path) -> io::Result<()> {
-        notes::store(path, &self.text())
+        if self.is_unread {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        notes::make_way(path, &Self::on_disk(path))?;
+        keeper::store(path, self.text(), None)
+    }
+
+    /// Whether the two differ only in where the signs are, and how large. All else counts, also what comes tomorrow
+    pub fn is_only_moved_from(&self, old: &Self) -> bool {
+        let Set { place, side, down, across, size, .. } = self.all;
+        let own = std::array::from_fn(|i| {
+            let Own { place, side, down, across, size, .. } = self.own[i];
+            Own { place, side, down, across, size, ..old.own[i] }
+        });
+        *self == Self { all: Set { place, side, down, across, size, ..old.all }, own, ..*old }
     }
 
     /// What holds for this receiver. A sign that it does not know has its place all the same: the others stay where they are
@@ -307,8 +424,45 @@ mod tests {
         o.all.down = -3;
         o.own[2].when[Sign::Latency as usize] = Some(When::Off);
         o.own[0].side = Some(Side::Right);
-        assert_eq!(OsdSet::parse(&o.text()), o);
+        for (look, ..) in Look::ALL {
+            for (style, ..) in Style::ALL {
+                for (theme, ..) in Theme::ALL {
+                    o.hud = Hud { look: *look, style: *style, theme: *theme };
+                    assert_eq!(OsdSet::parse(&o.text()), o);
+                }
+            }
+        }
         assert_eq!(OsdSet::parse("place=nowhere\ndown=99\nacross=x\n").all, Set { down: STEPS, ..Set::default() });
+    }
+
+    /// home_hud is told a theme by its number
+    #[test]
+    fn the_authors_themes() {
+        let header = include_str!("../../../mods/home/hud/authors/fpvos_ui_hud.h");
+        let names: Vec<_> = Theme::ALL.iter().map(|t| format!("\"{}\"", t.2.to_uppercase())).collect();
+        assert!(header.contains(&format!("FPVOS_UI_HUD_THEME_NAMES {{ {} }}", names.join(", "))));
+        assert!(Theme::ALL.iter().enumerate().all(|(i, t)| t.0 as usize == i));
+    }
+
+    /// The receivers read the same line
+    #[test]
+    fn the_timeout() {
+        let header = include_str!("../../../mods/home/radio/osd_old.h");
+        let folder = crate::testing::Folder::new("timeout");
+        for (timeout, key, said) in Timeout::ALL {
+            let o = OsdSet { timeout: *timeout, ..OsdSet::default() };
+            o.store(&folder.path("osd")).unwrap();
+            assert_eq!(OsdSet::load(&folder.path("osd")), o);
+            assert!(o.text().contains(&format!("\ntimeout={key}\n")) && header.contains(&format!("{{ \"timeout={key}\", ")), "{said}");
+        }
+        assert_eq!(header.matches("{ \"timeout=").count(), Timeout::ALL.len());
+        for broken in ["", "timeout=\n", "timeout=1\n", "timeout=2\n", "timeout=7\n", "timeout=-2\n", "timeout=3 s\n", "fpvos.timeout=off\n"] {
+            assert_eq!(OsdSet::parse(broken).timeout, Timeout::Three, "{broken}");
+        }
+        // with everything set it still fits into what they read
+        let own = Set { down: -STEPS, across: -STEPS, ..Set::default() }.whole();
+        let most = OsdSet { own: [own; N], ..OsdSet::default() }.text().len();
+        assert!(most < 4096 && header.contains("#define OSD_OLD_MOST 4097"), "{most}");
     }
 
     #[test]

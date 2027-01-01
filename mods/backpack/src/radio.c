@@ -9,9 +9,15 @@
  * address.
  *
  * Beside another Wi-Fi (radio_beside) all of that is a second interface's, and wlan* keeps its own address and is free
- * for Network: the driver allows a station or an access point, a P2P group owner beside it, and two channels. */
+ * for Network: the driver allows a station or an access point, a P2P group owner beside it, and two channels.
+ * A group owner listens, but the chip hung at its first frame each time (measured). Read in the chip's program, not
+ * measured: it leaves a group owner's frame without an answer, and an access point's goes out. So only an access point
+ * sends (radio_sends, second_ap).
+ *
+ * Closed under a Network that runs, it comes back without it (joins, second_again): wlan* is not touched for that. */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -40,18 +46,26 @@ static struct {
     uint8_t mac[6];                     /* the interface's before the UID */
     uint8_t uid[6];
     int has_mac;
+    uint64_t driver;                    /* the copy's number (wifi_driver_id), 0 not known */
     int beside;                         /* this opening listens on the second interface */
+    int mute;                           /* as a group owner: it must not send */
+    int again;                          /* and it was opened while Network ran */
+    long long opened;
     int settled;                        /* and wlan* is as it was found: Network may have it */
     long long checked;
     ring_t ring;
     char run[200];
 } g = { .cmd = -1, .events = -1, .tx = -1, .tx_lock = PTHREAD_MUTEX_INITIALIZER };
+static int g_taken;                     /* frames since the opening, -1 once one was not; under tx_lock */
 
 static long long g_busy_at;              /* when another Wi-Fi was last seen holding the radio, 0 never */
 
 /* Also while the network mod's link is coming up, before its daemons run: the radio is given back first */
 static int g_beside;
 void radio_beside(int on) { g_beside = on ? 1 : 0; }
+
+static int g_sends;
+void radio_sends(int on) { g_sends = on ? 1 : 0; }
 
 /* Network is waited for by its own lock and state, so only another one leaves quiet_ms behind when it will be beside */
 static int taken(void) {
@@ -72,17 +86,47 @@ static int disturbed(void) {
     return 1;
 }
 
-const char *radio_holder(void) {
-    if (!netmod_active(g.run)) return "Goggles' Wi-Fi is on";
-    return g_beside ? "Restart Network once" : "The Network mod has the Wi-Fi";
+int radio_other_wifi(void) { return (netmod_active(g.run) ? 2 : 0) | (wifi_daemons() ? 1 : 0); }
+
+/* Opening beside a Network that runs. Each of these tries might cost Network its Wi-Fi, so after three bad ones it is left
+ * alone for five minutes, as "armed" is not known meanwhile: Network's restart brings the way back that is known to work.
+ * A chip that crashed has another driver by then, and is not tried at all */
+#define AGAIN_BAD 3
+#define AGAIN_PAUSE_MS TG_BACKPACK_RADIO_PAUSE_MAX_MS
+#define UNJOINED_MS 20000               /* so long Network may look for its access point first */
+static struct {
+    int bad;                            /* tries in a row that failed, or were lost within steady_ms */
+    long long until;                    /* none before this */
+    long long unjoined;                 /* since when Network has no channel, 0 it has one */
+    int needs_restart, waits;           /* what the last radio_open found: radio_holder, radio_waits */
+} g_live;
+
+int radio_waits(void) { return g_live.waits; }
+void radio_again_anew(void) { g_live.bad = 0, g_live.until = 0; }
+
+static int g_again;
+void radio_again(int on) { g_again = on ? 1 : 0; }
+
+static void again_bad(void) {
+    if (++g_live.bad < AGAIN_BAD) return;
+    g_live.bad = AGAIN_BAD - 1;         /* after the pause one is enough */
+    g_live.until = now_ms() + AGAIN_PAUSE_MS;
 }
 
-/* Taken, or given back less than quiet_ms ago: not yet ours again */
-static int not_free(void) {
-    if (taken()) return 1;
+const char *radio_holder(void) {
+    if (!netmod_active(g.run)) return "Goggles' Wi-Fi is on";
+    if (!g_beside) return "The Network mod has the Wi-Fi";
+    return g_live.needs_restart ? "Restart Network once" : "Wi-Fi connecting";
+}
+
+/* Another one than Network had it less than quiet_ms ago */
+static int just_left(void) {
     const long long at = __atomic_load_n(&g_busy_at, __ATOMIC_RELAXED);
     return at && now_ms() - at < TG_BACKPACK_RADIO_QUIET_MS;
 }
+
+/* Taken, or given back less than quiet_ms ago: not yet ours again */
+static int not_free(void) { return taken() || just_left(); }
 
 /* ---- the driver ---- */
 
@@ -95,12 +139,21 @@ void radio_may_send(int (*fn)(void)) { g_may_send = fn; }
 static int silenced(void) { return g_may_send && !g_may_send(); }
 
 /* No copy is loaded any more: DJI's driver, if it was loaded before the copy. The record goes last, so that a crash
- * before that is made good by the next to look (radio_recover, load) */
-static void changed_back(int had_stock) {
+ * before that is made good by the next to look (radio_recover, load), and stays when the driver is not back: RADIO_BUSY
+ * not now, -1 refused */
+static int changed_back(int had_stock) {
     owner_mark(0);
-    if (had_stock && !may()) return;        /* the record says it to the next to look */
-    if (had_stock) wifi_driver_stock();
+    if (had_stock && !may()) return RADIO_BUSY;
+    if (had_stock && wifi_driver_stock()) return -1;
     owner_record_drop(g.run);
+    return 0;
+}
+
+/* The loaded driver is the copy of the run that wrote the record. DJI's software loads its own under the same name after a
+ * crash of the chip, and the mark stays. unsure: the answer when the record has no number */
+static int is_copy(const owner_record_t *r, int unsure) {
+    if (!owner_marked() || !wifi_driver_loaded()) return 0;
+    return r->driver ? r->driver == wifi_driver_id() : unsure;
 }
 
 static int load(const char *run, char *err, size_t n) {
@@ -108,15 +161,17 @@ static int load(const char *run, char *err, size_t n) {
     if (!wifi_driver_fits()) { snprintf(err, n, "another firmware's %s", TG_BACKPACK_RADIO_MODULE); return -1; }
     /* our copy is still loaded since an earlier run this boot (it gave the radio to another Wi-Fi, or died): taken as
      * it is, with what that run kept for giving it back; never DJI's driver taken for the stock one */
-    if (owner_marked() && wifi_driver_loaded()) {
-        owner_record_t r;
-        owner_record_load(run, &r);
+    owner_record_t r;
+    owner_record_load(run, &r);
+    if (is_copy(&r, 1)) {
         g.had_stock = r.stock;
         memcpy(g.mac, r.mac, 6);
         g.has_mac = r.has_mac;
+        g.driver = r.driver;
         g.loaded = 1;
         return 0;
     }
+    if (g.again) { g_live.needs_restart = 1; return RADIO_BUSY; }      /* another one since joins(): not under Network */
     if (wifi_driver_prepare()) {
         snprintf(err, n, "cannot load " TG_BACKPACK_RADIO_MODULE_DEP_NAME ": %s", strerror(errno));
         return -1;
@@ -125,7 +180,7 @@ static int load(const char *run, char *err, size_t n) {
     owner_record_t was;
     g.had_stock = (owner_record_load(run, &was) == 0 && was.stock) || wifi_driver_loaded();
     /* kept before anything changes, and the mark before the copy: a crash at any point finds what to give back */
-    const owner_record_t keep = { .stock = g.had_stock };
+    owner_record_t keep = { .stock = g.had_stock };
     if (owner_record_save(run, &keep)) { snprintf(err, n, "cannot write in %s", run); return -1; }
     if (!may()) { snprintf(err, n, "not now: an aircraft"); if (wifi_driver_loaded() || !g.had_stock) owner_record_drop(run); return -1; }
     if (wifi_driver_remove()) snprintf(err, n, "cannot unload the Wi-Fi driver: %s", strerror(errno));
@@ -133,17 +188,19 @@ static int load(const char *run, char *err, size_t n) {
     else if (owner_mark(1)) snprintf(err, n, "cannot mark the radio as changed");
     else if (wifi_driver_copy(run, err, n) == 0) {
         g.loaded = 1;
+        /* not kept: only the way back beside a Network that runs is closed */
+        keep.driver = wifi_driver_id();
+        g.driver = owner_record_save(run, &keep) ? 0 : keep.driver;
         return 0;
     }
-    changed_back(g.had_stock);              /* no copy is loaded: an earlier crash's went above */
-    return -1;
+    /* no copy is loaded: an earlier crash's went above */
+    return changed_back(g.had_stock) == -1 ? RADIO_STUCK : -1;
 }
 
-/* The copy unloaded, and DJI's driver back if it was loaded before it */
+/* The copy unloaded, and DJI's driver back if it was loaded before it. 0, RADIO_BUSY not now, -1 refused */
 static int unload(int had_stock) {
-    if (!may() || wifi_driver_remove()) return -1;
-    changed_back(had_stock);
-    return 0;
+    if (!may()) return RADIO_BUSY;
+    return wifi_driver_remove() ? -1 : changed_back(had_stock);
 }
 
 static volatile sig_atomic_t g_cancel;
@@ -166,7 +223,7 @@ static int interface_up(const uint8_t uid[6]) {
     if (wifi_up(0)) return -1;
     if (!g.has_mac && wifi_address(g.mac) == 0) g.has_mac = 1;
     /* before the UID: a crash from here on finds what to give back */
-    owner_record_t keep = { .stock = g.had_stock, .has_mac = g.has_mac };
+    owner_record_t keep = { .stock = g.had_stock, .has_mac = g.has_mac, .driver = g.driver };
     memcpy(keep.mac, g.mac, 6);
     return owner_record_save(g.run, &keep) || wifi_set_address(uid) || wifi_ap(g.cmd) || wifi_up(1) ? -1 : 0;
 }
@@ -189,7 +246,7 @@ static int second_up(const uint8_t uid[6]) {
     uint8_t own[6], now[6];
     g.settled = 0;
     if (give_interface(g.cmd) || wifi_address(own)) return -1;     /* as it was, whatever an earlier run left */
-    if (wifi_ap(g.cmd) || wifi_second_add(g.cmd) || wifi_set_address(uid) || wifi_group(g.cmd)) return -1;
+    if (wifi_ap(g.cmd) || wifi_second_add(g.cmd, 0) || wifi_set_address(uid) || wifi_group(g.cmd)) return -1;
     if (wifi_address(now) || memcmp(now, uid, 6)) return -1;        /* the driver says yes also when it takes none */
     wifi_select(0);
     if (wifi_station(g.cmd) || wifi_address(now) || memcmp(now, own, 6)) return -1;
@@ -197,6 +254,36 @@ static int second_up(const uint8_t uid[6]) {
     wifi_select(1);
     return wifi_up(1);
 }
+
+/* The same for sending. The driver takes an address for a P2P client too, which it has beside a station: so wlan* stays
+ * one, and the access point is opened last, in a context of the chip that nothing else closes */
+static int second_ap(const uint8_t uid[6]) {
+    uint8_t own[6], now[6];
+    g.settled = 0;
+    if (give_interface(g.cmd) || wifi_address(own)) return -1;     /* as it was, whatever an earlier run left */
+    g.settled = 1;
+    if (wifi_second_add(g.cmd, 1) || wifi_set_address(uid) || wifi_ap(g.cmd)) return -1;
+    if (wifi_address(now) || memcmp(now, uid, 6)) return -1;        /* the driver says yes also when it takes none */
+    wifi_select(0);
+    const int same = wifi_address(now) == 0 && !memcmp(now, own, 6);
+    wifi_select(1);
+    return same ? wifi_up(1) : -1;
+}
+
+/* While Network runs: wlan* is only looked at. The second interface begins as a P2P client, which the driver has beside a
+ * station and which takes an address, and becomes the group owner. Read in the driver's source, as second_ap */
+static int second_again(const uint8_t uid[6]) {
+    uint8_t own[6], now[6];
+    g.settled = 1;
+    if (wifi_address(own) || wifi_second_add(g.cmd, 1) || wifi_set_address(uid) || wifi_group(g.cmd)) return -1;
+    if (wifi_address(now) || memcmp(now, uid, 6)) return -1;        /* the driver says yes also when it takes none */
+    wifi_select(0);
+    const int same = wifi_address(now) == 0 && !memcmp(now, own, 6);
+    wifi_select(1);
+    return same ? wifi_up(1) : -1;
+}
+
+static int second(const uint8_t uid[6]) { return g.again ? second_again(uid) : g.mute ? second_up(uid) : second_ap(uid); }
 
 /* What was changed of the interfaces is given back; wlan* is not touched when it is another Wi-Fi's by now */
 static int give_all(int fd) {
@@ -218,7 +305,7 @@ static int listen_up(const uint8_t uid[6], char *err, size_t n) {
     if (find_interface()) what = "no Wi-Fi interface";
     else if ((g.cmd = wifi_socket()) < 0 || wifi_families(g.cmd, 1))
         what = "no netlink to the driver";
-    else if (g.beside && second_up(uid)) what = "no second interface";
+    else if (g.beside && second(uid)) what = "no second interface";
     else if (!g.beside && interface_up(uid)) what = "cannot bring the interface up";
     else if (wifi_ap_start(g.cmd, uid)) what = "cannot hold channel 1";
     else if ((g.events = wifi_register()) < 0) what = "cannot register for the frames";
@@ -228,6 +315,7 @@ static int listen_up(const uint8_t uid[6], char *err, size_t n) {
         const int tx = wifi_socket();
         pthread_mutex_lock(&g.tx_lock);
         g.tx = tx;
+        g_taken = 0;
         pthread_mutex_unlock(&g.tx_lock);
         return 0;
     }
@@ -358,12 +446,43 @@ static void guard_stop(void) {
 static int (*g_before_change)(void);
 void radio_before_change(int (*fn)(void)) { g_before_change = fn; }
 
-static int take(const uint8_t uid[6], const char *run, char *err, size_t n) {
-    if (not_free()) return RADIO_BUSY;
-    if (owner_take(run, RECOVERY_WAIT_MS)) { snprintf(err, n, "cannot take the radio's lock"); return -1; }
+/* Network has a channel, or has looked for one long enough: there may be none in reach */
+static int joined(void) {
+    if (wifi_look()) return 0;
+    const int fd = wifi_socket();
+    const int mhz = fd >= 0 && !wifi_families(fd, 0) ? wifi_mhz(fd) : 0;
+    if (fd >= 0) close(fd);
+    const long long now = now_ms();
+    if (mhz) g_live.unjoined = 0;
+    else if (!g_live.unjoined) g_live.unjoined = now;
+    return mhz || now - g_live.unjoined >= UNJOINED_MS;
+}
+
+/* Whether it can be opened beside the Network that runs; the radio's lock is held. 0, or RADIO_BUSY with the reason in g_live */
+static int joins(const char *run) {
+    owner_record_t r;
+    if (!g_again || owner_record_load(run, &r) || !is_copy(&r, 0) || now_ms() < g_live.until) g_live.needs_restart = 1;
+    else if (!joined()) g_live.waits = 1;
+    else return 0;
+    return RADIO_BUSY;
+}
+
+/* 0: nobody else has it and it stays so until netmod_release; or RADIO_BUSY */
+static int holds(const char *run) {
     /* Network waits for its lock while the driver is swapped and the access point comes up, then finds it handed over */
-    if (netmod_hold(run, NETWORK_WAIT_MS)) { owner_give(); return RADIO_BUSY; }
-    if (taken()) { netmod_release(); owner_give(); return RADIO_BUSY; }   /* one may have started before */
+    if (netmod_hold(run, NETWORK_WAIT_MS)) return RADIO_BUSY;
+    if (!taken()) return 0;             /* one may have started before */
+    netmod_release();
+    return RADIO_BUSY;
+}
+
+static int take(const uint8_t uid[6], const char *run, char *err, size_t n) {
+    g_live.needs_restart = g_live.waits = 0;
+    const int network = g_beside && netmod_active(run), again = network && !g_sends;
+    if (network && !again) g_live.needs_restart = 1;
+    if (again ? others_daemon() || just_left() : not_free()) return RADIO_BUSY;
+    if (owner_take(run, RECOVERY_WAIT_MS)) { snprintf(err, n, "cannot take the radio's lock"); return -1; }
+    if (again ? joins(run) : holds(run)) { owner_give(); return RADIO_BUSY; }
     if (g_before_change && g_before_change()) {
         snprintf(err, n, "cannot write in the data folder");
         netmod_release();
@@ -371,9 +490,15 @@ static int take(const uint8_t uid[6], const char *run, char *err, size_t n) {
         return -1;
     }
     g.beside = g_beside;
-    if (load(run, err, n)) { netmod_release(); owner_give(); return -1; }
+    g.mute = g_beside && !g_sends;
+    g.again = again;
+    const int loaded = load(run, err, n);
+    if (loaded) { netmod_release(); owner_give(); return loaded; }
     g_handed = g_ready = 0;
     if (listen_up(uid, err, n) == 0) {
+        g.opened = now_ms();
+        g_live.unjoined = 0;
+        if (!again) radio_again_anew();
         g_guard_stop = 0;
         g_guarding = pthread_create(&g_guard, NULL, guard, NULL) == 0;
         if (!g_guarding) g_watch.all = 0;       /* radio_receive looks */
@@ -381,8 +506,8 @@ static int take(const uint8_t uid[6], const char *run, char *err, size_t n) {
         return 0;
     }
     netmod_release();
-    radio_close();
-    return -1;
+    if (again) again_bad();
+    return radio_close() ? RADIO_STUCK : -1;
 }
 
 int radio_open(const uint8_t uid[6], const char *run, char *err, size_t n) {
@@ -394,13 +519,18 @@ int radio_open(const uint8_t uid[6], const char *run, char *err, size_t n) {
 }
 
 /* What failed, failed because the guard was handing the radio over meanwhile, or by itself */
-static int lost(void) { return __atomic_load_n(&g_handed, __ATOMIC_ACQUIRE) ? RADIO_BUSY : -1; }
+static int lost(void) {
+    if (__atomic_load_n(&g_handed, __ATOMIC_ACQUIRE)) return RADIO_BUSY;
+    if (g.again && now_ms() - g.opened < TG_BACKPACK_RADIO_STEADY_MS) again_bad();
+    return -1;
+}
 
 int radio_receive(uint8_t *frame, int ms) {
     if (__atomic_load_n(&g_handed, __ATOMIC_ACQUIRE)) return RADIO_BUSY;
     const long long now = now_ms();
     if (now - g.checked >= CHECK_MS) {
         g.checked = now;
+        if (g.again && now - g.opened >= TG_BACKPACK_RADIO_STEADY_MS) g_live.bad = 0;
         if (!g_watch.all && (disturbed() || silenced())) return RADIO_BUSY;
         /* someone else's `network down` (Network's, after its crash) brings it down, and the chip then hears
          * nothing while the mod would say Ready */
@@ -427,9 +557,17 @@ int radio_send_to(const uint8_t *msp, size_t n, int broadcast) {
     const size_t len = espnow_frame(frame, sizeof frame, broadcast ? everyone : g.uid, g.uid, msp, n);
     if (!len) return -1;
     pthread_mutex_lock(&g.tx_lock);
-    const int rc = g.tx >= 0 ? wifi_send(g.tx, frame, len, SEND_WAIT_MS) : -1;
+    const int tried = g.tx >= 0 && !g.mute, rc = tried ? wifi_send(g.tx, frame, len, SEND_WAIT_MS) : -1;
+    if (tried) g_taken = rc ? -1 : g_taken < 0 || g_taken == INT_MAX ? g_taken : g_taken + 1;
     pthread_mutex_unlock(&g.tx_lock);
     return rc;
+}
+
+int radio_taken(void) {
+    pthread_mutex_lock(&g.tx_lock);
+    const int n = g_taken;
+    pthread_mutex_unlock(&g.tx_lock);
+    return n;
 }
 
 /* Two ways. Another Wi-Fi wants the radio (it runs, or the network mod's link is starting): handed over as above,
@@ -439,7 +577,7 @@ int radio_close(void) {
     guard_stop();
     watch_stop();
     /* A Network in the middle of its up or down: another Wi-Fi, as far as unloading goes */
-    const int held = netmod_hold(g.run, NETWORK_WAIT_MS) == 0;
+    const int held = !(g.beside && netmod_active(g.run)) && netmod_hold(g.run, NETWORK_WAIT_MS) == 0;     /* it runs: no use to wait */
     const int other = !held || __atomic_load_n(&g_handed, __ATOMIC_ACQUIRE) || taken() || !may();
     int rc = 0;
     if (other) hand_over(g.cmd);
@@ -453,8 +591,9 @@ int radio_close(void) {
     if (g.cmd >= 0) close(g.cmd);
     g.cmd = -1;
     /* Another Wi-Fi runs on this driver, or is about to: unloading it would cut that Wi-Fi off */
-    if (g.loaded && !other) unload(g.had_stock);
-    g.loaded = g.has_mac = g.beside = 0;
+    if (g.loaded && !other && unload(g.had_stock) == -1) rc = -1;
+    g.loaded = g.has_mac = g.beside = g.again = 0;
+    g.driver = 0;
     netmod_release();
     owner_give();
     return rc;
@@ -469,10 +608,9 @@ int radio_recover(const char *run, int patient) {
     owner_record_t r;
     const int known = owner_record_load(run, &r) == 0;
     if (!owner_marked()) {                      /* no copy; a record: killed between unloading one driver and loading the other */
-        if (known) changed_back(r.stock);
-        const int waits = owner_record_load(run, &r) == 0;
+        const int rc = known ? changed_back(r.stock) : 0;
         owner_give();
-        return waits ? RADIO_BUSY : 0;
+        return rc;
     }
     memcpy(g.mac, r.mac, 6);
     g.has_mac = r.has_mac;
@@ -486,7 +624,8 @@ int radio_recover(const char *run, int patient) {
         close(g.cmd);
         g.cmd = -1;
     }
-    if (left == LEFT_ALL && unload(r.stock)) rc = -1;
+    const int gone = left == LEFT_ALL ? unload(r.stock) : 0;
+    if (gone) rc = gone;
     g.has_mac = 0;
     netmod_release();
     owner_give();

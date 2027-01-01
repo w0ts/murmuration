@@ -16,14 +16,14 @@
 
 /* ---- palette (the app's dark theme) ------------------------------------ */
 static const tg_palette ORIGINAL = { .color = {
-    0xff070910u, 0x30ffffffu, 0xffeeeef4u, 0xffaeb1c0u,
-    0xff8f9cf0u, 0xff0e1654u, 0xff5ab4f0u, 0xff44475bu,
-    0xff0f111du, 0xff2f3664u, 0xff0d0f1bu, 0xff171a2eu,
-    0xff1a1d37u, 0xff252949u, 0xff252840u, 0xff232d72u,
+    THEME_TOOL_BOTTOM, 0x30ffffffu, THEME_TEXT, THEME_TOOL_MUTED,
+    THEME_ACCENT, THEME_TOOL_INK, THEME_TOOL_MARK_END, THEME_TOOL_OFF,
+    THEME_TOOL_CARD, THEME_TOOL_CARD_EDGE, THEME_TOOL_RAIL, THEME_TOOL_RAIL_ROW,
+    THEME_TOOL_TILE, THEME_TOOL_SELECTION, THEME_TOOL_CHIP, THEME_TOOL_DEEP,
 } };
 
 #define COLOR(role) ((ui->palette ? ui->palette : &ORIGINAL)->color[TG_PAL_##role])
-#define C_BG_TOP     (ui->palette ? C_CARD : 0xff10121eu)
+#define C_BG_TOP     (ui->palette ? C_CARD : THEME_TOOL_TOP)
 #define C_BG_BOTTOM  COLOR(BG_BOTTOM)
 #define C_LINE       COLOR(LINE)
 #define C_TEXT       COLOR(TEXT)
@@ -211,8 +211,26 @@ static int touch(tg_ui *ui, int x, int y, int w, int h, uint64_t what) {
         p->box = box_join(p->box, b);
         return 0;
     }
-    if (!ui->in_pane) { ui->pane_ok = 0; ui_damage(ui, b); }
+    if (!ui->in_pane) { ui->pane_ok = 0; ui_damage(ui, box_cut(b, ui->clip)); }
     return !box_empty(box_cut(b, ui->clip));
+}
+
+void tg_ui_note(tg_ui *ui) {
+    ui->part[0] = (ui_part){ 0 };
+    ui->nparts = 1;
+    ui->pane_ok = 0;
+    ui->rec = 1;
+}
+
+uint64_t tg_ui_noted(tg_ui *ui, int box[4]) {
+    const ui_box b = box_cut(ui->part[0].box, (ui_box){ 0, 0, TG_UI_W, TG_UI_H });
+    ui->rec = 0;
+    box[0] = b.x0; box[1] = b.y0; box[2] = b.x1; box[3] = b.y1;
+    return ui->part[0].hash;
+}
+
+void tg_ui_clip(tg_ui *ui, int x0, int y0, int x1, int y1) {
+    ui->clip = box_cut((ui_box){ x0, y0, x1, y1 }, (ui_box){ 0, 0, TG_UI_W, TG_UI_H });
 }
 
 /* the drawing calls from here on are a new part of the pane */
@@ -267,8 +285,34 @@ static unsigned corner_cov(int px, int py, int x, int y, int w, int h, int r) {
     if (cx < x + r) ox = x + r - cx; else if (cx > x + w - r) ox = cx - (x + w - r); else ox = 0;
     if (cy < y + r) oy = y + r - cy; else if (cy > y + h - r) oy = cy - (y + h - r); else oy = 0;
     if (ox <= 0 || oy <= 0) return 255;
-    float c = (float)r + 0.5f - sqrtf(ox * ox + oy * oy);
+    /* a root only on the line itself: most pixels are clearly inside or outside */
+    const float d = ox * ox + oy * oy, out = (float)r + 0.5f, in = (float)r - 0.5f;
+    if (d > out * out + 0.01f) return 0;
+    if (in > 0 && d < in * in - 0.01f) return 255;
+    float c = out - sqrtf(d);
     return c <= 0 ? 0 : c >= 1 ? 255 : (unsigned)(c * 255);
+}
+
+/* `t` 0: filled. NULL: too large to be kept, or its corners meet */
+static const ui_round *round_of(tg_ui *ui, int w, int h, int r, int t) {
+    const int side = r + t;
+    if (r < 1 || t < 0 || side > UI_ROUND || w < 2 * side || h < 2 * side) return NULL;
+    for (int i = 0; i < UI_ROUNDS; i++) if (ui->round[i].side == side && ui->round[i].width == t) return &ui->round[i];
+    ui_round *q = &ui->round[ui->rounds++ % UI_ROUNDS];
+    q->radius = r; q->width = t; q->side = side;
+    const int n = 2 * side + 2, ir = r > t ? r - t : 0;
+    for (int y = 0; y < side; y++) {
+        q->from[y] = q->to[y] = 0;
+        for (int x = 0; x < side; x++) {
+            const unsigned o = corner_cov(x, y, 0, 0, n, n, r);
+            const unsigned i = t && x >= t && y >= t ? corner_cov(x, y, t, t, n - 2 * t, n - 2 * t, ir) : 0;
+            q->cov[y][x] = o > i ? o - i : 0;
+            if (!q->cov[y][x]) continue;
+            if (!q->to[y]) q->from[y] = x;
+            q->to[y] = x + 1;
+        }
+    }
+    return q;
 }
 
 /* A run of pixels with one coverage of 255: an opaque colour is stored as it is; a translucent one is blended once per
@@ -292,10 +336,25 @@ void tg_ui_rect(tg_ui *ui, int x, int y, int w, int h, int r, uint32_t argb) {
     const ui_box in = box_cut((ui_box){ x, y, x + w, y + h }, ui->clip);
     int x0 = in.x0, y0 = in.y0, x1 = in.x1, y1 = in.y1;
     /* the columns between the corners */
+    const ui_round *q = round_of(ui, w, h, r, 0);
     int m0 = x + r < x0 ? x0 : x + r, m1 = x + w - r > x1 ? x1 : x + w - r;
     for (int py = y0; py < y1; py++) {
         uint32_t *row = ui->px + (size_t)py * TG_UI_W;
         if (py >= y + r && py < y + h - r) { span(row + x0, x1 - x0, argb); continue; }
+        if (q) {
+            const int gy = py < y + r ? py - y : y + h - 1 - py;
+            const uint8_t *cov = q->cov[gy];
+            int full = q->from[gy];
+            while (full < r && cov[full] < 255) full++;
+            for (int gx = q->from[gy]; gx < full; gx++) {
+                const int a = x + gx, b = x + w - 1 - gx;
+                if (a >= x0 && a < x1) blend(&row[a], argb, cov[gx]);
+                if (b >= x0 && b < x1) blend(&row[b], argb, cov[gx]);
+            }
+            const int a = x + full > x0 ? x + full : x0, b = x + w - full < x1 ? x + w - full : x1;
+            span(row + a, b - a, argb);
+            continue;
+        }
         for (int px = x0; px < x1 && px < m0; px++) { unsigned cov = corner_cov(px, py, x, y, w, h, r); if (cov) blend(&row[px], argb, cov); }
         span(row + m0, m1 - m0, argb);
         for (int px = m1 > m0 ? m1 : m0; px < x1; px++) { unsigned cov = corner_cov(px, py, x, y, w, h, r); if (cov) blend(&row[px], argb, cov); }
@@ -313,6 +372,7 @@ void tg_ui_outline(tg_ui *ui, int x, int y, int w, int h, int r, int t, uint32_t
     /* only the corners need a coverage; between them a row is the full stroke or nothing */
     int side = t + r, l1 = CLIP(x + side), r0 = CLIP(x + w - side);
     if (r0 < l1) r0 = l1;
+    const ui_round *q = t > 0 ? round_of(ui, w, h, r, t) : NULL;
     for (int py = y0; py < y1; py++) {
         uint32_t *row = ui->px + (size_t)py * TG_UI_W;
         int inner_row = py >= y + t && py < y + h - t;
@@ -324,6 +384,15 @@ void tg_ui_outline(tg_ui *ui, int x, int y, int w, int h, int r, int t, uint32_t
             continue;
         }
         if (!inner_row) span(row + l1, r0 - l1, argb);
+        if (q) {
+            const int gy = py < y + side ? py - y : y + h - 1 - py;
+            for (int gx = q->from[gy]; gx < q->to[gy]; gx++) {
+                const int a = x + gx, b = x + w - 1 - gx;
+                if (a >= x0 && a < x1) blend(&row[a], argb, q->cov[gy][gx]);
+                if (b >= x0 && b < x1) blend(&row[b], argb, q->cov[gy][gx]);
+            }
+            continue;
+        }
         for (int px = x0; px < x1; px++) {
             if (px == l1) px = r0;
             if (px >= x1) break;
@@ -349,20 +418,29 @@ int tg_ui_text_width(tg_ui *ui, int font, const char *s) {
     return w;
 }
 
+/* where the pixels of a text are; `what` gets its letters, `end` where the next one would be */
+static ui_box ink_of(const ui_font *f, int x, int y, const char *s, uint64_t *what, int *end) {
+    ui_box ink = { 0 };
+    glyph_t g;
+    int pen = x;
+    while (*s) {
+        uint32_t cp = utf8_next(&s);
+        if (glyph(f, cp, &g) < 0) continue;
+        *what = mix(*what, cp);
+        ink = box_join(ink, (ui_box){ pen + g.xo, y + g.yo, pen + g.xo + g.w, y + g.yo + g.h });
+        pen += g.adv;
+    }
+    *end = pen;
+    return ink;
+}
+
 int tg_ui_text(tg_ui *ui, int font, int x, int y, const char *s, uint32_t argb) {
     if (font < 0 || font >= TG_FONT_COUNT || !s) return 0;
     const ui_font *f = &ui->font[font];
-    int pen = x;
-    glyph_t g;
-    ui_box ink = { 0 };
     uint64_t what = mix(mix(3, (uint32_t)font), argb);
-    for (const char *p = s; *p; pen += g.adv) {
-        uint32_t cp = utf8_next(&p);
-        g.adv = 0;
-        if (glyph(f, cp, &g) < 0) { g.adv = 0; continue; }
-        what = mix(what, cp);
-        ink = box_join(ink, (ui_box){ pen + g.xo, y + g.yo, pen + g.xo + g.w, y + g.yo + g.h });
-    }
+    int pen;
+    glyph_t g;
+    const ui_box ink = ink_of(f, x, y, s, &what, &pen);
     if (!touch(ui, ink.x0, ink.y0, ink.x1 - ink.x0, ink.y1 - ink.y0, mix(what, (uint32_t)x))) return pen - x;
     const ui_box c = ui->clip;
     pen = x;
@@ -383,6 +461,68 @@ int tg_ui_text(tg_ui *ui, int font, int x, int y, const char *s, uint32_t argb) 
         pen += g.adv;
     }
     return pen - x;
+}
+
+/* The edge is the letters moved by `by` into each of the four corners, and the strongest of the four counts. All letters are laid
+ * into one mask first: so the edge of one never lies on the one before it, and each pixel of the canvas is changed once or twice. */
+int tg_ui_text_edged(tg_ui *ui, int font, int x, int y, const char *s, uint32_t argb, uint32_t edge, int by) {
+    if (font < 0 || font >= TG_FONT_COUNT || !s) return 0;
+    by = by < 1 ? 1 : by > 8 ? 8 : by;
+    const ui_font *f = &ui->font[font];
+    uint64_t what = mix(mix(mix(7, (uint32_t)font), argb), (uint64_t)edge << 8 | (unsigned)by);
+    int end;
+    const ui_box ink = ink_of(f, x, y, s, &what, &end);
+    if (box_empty(ink)) return end - x;
+    const ui_box all = { ink.x0 - by, ink.y0 - by, ink.x1 + by, ink.y1 + by };
+    if (!touch(ui, all.x0, all.y0, all.x1 - all.x0, all.y1 - all.y0, mix(what, (uint32_t)x))) return end - x;
+    const ui_box c = box_cut(all, ui->clip);
+    /* `by` more on each side: the edge looks that far beyond its own pixels */
+    const int left = all.x0 - by, top = all.y0 - by, n = all.x1 - all.x0;
+    const size_t wide = (size_t)(n + 2 * by);
+    uint8_t *mask = calloc(wide * (size_t)(all.y1 - all.y0 + 2 * by), 1);
+    if (!mask) return tg_ui_text(ui, font, x, y, s, argb);
+    int pen = x;
+    glyph_t g;
+    while (*s) {
+        if (glyph(f, utf8_next(&s), &g) < 0) continue;
+        const uint8_t *a = f->data + g.off;
+        for (int gy = 0; gy < g.h; gy++) {
+            const int py = y + g.yo + gy;
+            if (py < c.y0 - by || py >= c.y1 + by) continue;
+            uint8_t *m = mask + (size_t)(py - top) * wide + (pen + g.xo - left);
+            for (int gx = 0; gx < g.w; gx++) if (a[gy * g.w + gx] > m[gx]) m[gx] = a[gy * g.w + gx];
+        }
+        pen += g.adv;
+    }
+    /* most of the edge lies on one colour: what it becomes there is worked out once */
+    uint32_t under = 0, over = 0;
+    blend(&over, edge, 255);
+    const int first = c.x0 - all.x0, last = c.x1 - all.x0;
+    for (int py = c.y0; py < c.y1; py++) {
+        const uint8_t *own = mask + (size_t)(py - top) * wide + by;
+        const uint8_t *const at[4] = { own - (size_t)by * wide - by, own - (size_t)by * wide + by, own + (size_t)by * wide - by, own + (size_t)by * wide + by };
+        uint32_t *row = ui->px + (size_t)py * TG_UI_W + all.x0;
+        for (int i = first; i < last; i++) {
+            /* nothing in the next eight */
+            for (uint64_t any = 0, v; i + 8 <= last; i += 8, any = 0) {
+                memcpy(&any, own + i, 8);
+                for (int k = 0; k < 4; k++) { memcpy(&v, at[k] + i, 8); any |= v; }
+                if (any) break;
+            }
+            if (i >= last) break;
+            const unsigned l = own[i];
+            if (l == 255 && argb >> 24 == 255) { row[i] = argb; continue; }
+            unsigned e = 0;
+            for (int k = 0; k < 4; k++) if (at[k][i] > e) e = at[k][i];
+            if (e == 255) {
+                if (row[i] != under) { under = over = row[i]; blend(&over, edge, 255); }
+                row[i] = over;
+            } else if (e) blend(&row[i], edge, e);
+            if (l) blend(&row[i], argb, l);
+        }
+    }
+    free(mask);
+    return end - x;
 }
 
 /* text cut to max_w with "…" */
@@ -655,15 +795,15 @@ static void dot(tg_ui *ui, int x, int y, uint32_t c) { tg_ui_rect(ui, x, y, 20, 
 #define C_SCRIM       0xc0000000u
 
 /* Derived secondary shades (stock constants kept exact when unthemed) and protected diagnostic surfaces. */
-#define C_DIM_BG          (ui->palette ? mix_rgb(C_CARD, C_ACCENT, 26) : 0xff1c1f33u)
-#define C_DIM_ACCENT      (ui->palette ? mix_rgb(C_MUTED, C_ACCENT, 140) : 0xff9da5dau)
-#define C_DIM_TEXT        (ui->palette ? mix_rgb(C_CARD, C_MUTED, 150) | 0xff000000u : 0xff6d6f7du)   /* ink stays opaque on a translucent card */
-#define C_FAINT_TEXT      (ui->palette ? mix_rgb(C_CARD, C_MUTED, 200) | 0xff000000u : 0xff8c8e9du)
-#define C_LOG_BG          (ui->palette ? mix_rgb(C_OFF, C_MUTED, 52) : 0xff5a5d70u)
-#define C_LOG_TEXT        (ui->palette ? mix_rgb(C_MUTED, C_TEXT, 140) : 0xffd1d2ddu)
-#define C_DIRTY_TEXT      (ui->palette ? mix_rgb(C_TEXT, C_ACCENT, 128) : 0xffbec5f2u)
-#define C_DIAGNOSTIC_BG   0xff10121eu
-#define C_DIAGNOSTIC_TEXT 0xffeeeef4u
+#define C_DIM_BG          (ui->palette ? mix_rgb(C_CARD, C_ACCENT, 26) : THEME_TOOL_DIM_BG)
+#define C_DIM_ACCENT      (ui->palette ? mix_rgb(C_MUTED, C_ACCENT, 140) : THEME_TOOL_DIM_ACCENT)
+#define C_DIM_TEXT        (ui->palette ? mix_rgb(C_CARD, C_MUTED, 150) | 0xff000000u : THEME_TOOL_DIM_TEXT)   /* ink stays opaque on a translucent card */
+#define C_FAINT_TEXT      (ui->palette ? mix_rgb(C_CARD, C_MUTED, 200) | 0xff000000u : THEME_TOOL_FAINT_TEXT)
+#define C_LOG_BG          (ui->palette ? mix_rgb(C_OFF, C_MUTED, 52) : THEME_TOOL_LOG_BG)
+#define C_LOG_TEXT        (ui->palette ? mix_rgb(C_MUTED, C_TEXT, 140) : THEME_TOOL_LOG_TEXT)
+#define C_DIRTY_TEXT      (ui->palette ? mix_rgb(C_TEXT, C_ACCENT, 128) : THEME_TOOL_DIRTY_TEXT)
+#define C_DIAGNOSTIC_BG   THEME_TOOL_TOP
+#define C_DIAGNOSTIC_TEXT THEME_TEXT
 
 typedef struct { int x, y, w, h; } pb;
 

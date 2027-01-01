@@ -1,12 +1,14 @@
 //! The channels of a receiver, or of an aircraft, with what a scan hears on them.
 
-use home_ui::{Canvas, Edge, Font, Key};
+use home_ui::{Canvas, Font, Key};
 
+use crate::channel_tile::{self, color, words, Of, APPROX};
 use crate::channels::{Channel, Source};
 use crate::fleet::Craft;
 use crate::home::{Home, Place, Wish};
-use crate::kit::{self, area, Area, ACCENT, BUSY, DIM, EDGE, GREY, LIT, SCAN, TEXT, WARN};
-use crate::levels::{Heard, HIGH, LOW};
+use crate::kit::{self, area, Area, ACCENT, DIM, GREY, TEXT, TILE, WARN};
+use crate::levels::{Heard, Trail};
+use crate::panel::{passed, scanned, Focus};
 
 /// fpvOS pairs on this one only
 pub const PAIRS_ON: &str = "CH 15";
@@ -66,87 +68,95 @@ fn place(c: &Cell) -> Area {
     area(90 + c.column * 220, 236 + c.row * 140, 200, 116)
 }
 
-/// Red: in use. Amber: a weak signal, or a strong one beside it. `free` otherwise
-pub fn color(heard: Heard, free: u32) -> u32 {
-    match heard {
-        Heard::Free => free,
-        Heard::Weak => WARN,
-        Heard::Busy | Heard::Video => BUSY,
-    }
-}
-
-pub fn word(heard: Heard) -> &'static str {
-    match heard {
-        Heard::Free => "free",
-        Heard::Weak => "weak signal",
-        Heard::Busy => "in use",
-        Heard::Video => "in use, video",
-    }
-}
-
-fn draw_level(c: &mut impl Canvas, b: Area, heard: Heard, dbm: i32) {
-    let w = b.w - 48;
-    let on = ((dbm - LOW) * w / (HIGH - LOW)).clamp(10, w);
-    c.rect(b.x + 24, b.y + 94, w, 10, 5, EDGE);
-    c.rect(b.x + 24, b.y + 94, on, 10, 5, color(heard, GREY));
+/// It is of the channels that were scanned: the page of an aircraft can be another receiver's
+fn quietest(h: &Home, source: Source) -> Option<i32> {
+    h.scan.levels.quietest.filter(|_| source == h.scan.receiver)
 }
 
 /// Right of the title: how the scan goes, and in numbers what was heard on the channel in focus
-fn draw_scan(c: &mut impl Canvas, h: &Home, channel: Channel) {
+fn draw_scan(c: &mut impl Canvas, h: &Home, g: &Grid, channel: Channel) {
     let (said, tone) = match h.receiver.scanning {
         false => (&*h.scan.note, DIM),
         true if h.scan.levels.list.is_empty() => ("Preparing scan", ACCENT),
         true => ("Scanning", ACCENT),
     };
     kit::right(c, Font::Small, area(90, 86, 1740, 40), 0, said, tone);
-    if let Some((heard, dbm)) = h.scan.levels.at(channel.mhz) {
-        let said = format!("{}: {}, {dbm} dBm", channel.label, word(heard));
+    if let Some((heard, level)) = h.scan.levels.level(channel.mhz) {
+        let least = if quietest(h, g.source) == Some(channel.mhz) { ", quietest" } else { "" };
+        let said = format!("{}: {}{least}", channel.label, words(heard, level));
         kit::right(c, Font::Small, area(90, 150, 1740, 40), 0, &said, if heard == Heard::Free { DIM } else { color(heard, GREY) });
     }
 }
 
-fn draw_cell(c: &mut impl Canvas, h: &Home, g: &Grid, cell: &Cell, focus: bool) {
+fn draw_cell(c: &mut impl Canvas, h: &Home, g: &Grid, cell: &Cell, focus: bool, is_quietest: bool, trail: &Trail) {
     let b = place(cell);
     let (upper, lower) = (area(b.x, b.y + 8, b.w, 46), area(b.x, b.y + 50, b.w, 38));
-    kit::tile(c, b, 20, focus);
+    let scan = cell.channel.filter(|_| h.receiver.scanning).map_or(Focus::No, |channel| match trail.step(channel.mhz) {
+        _ if h.scan.levels.is_at(channel.mhz) => Focus::Listens,
+        // the joystick's looks as ever once the scan has moved on
+        Some(ago) if !focus => Focus::Passed(ago),
+        _ => Focus::No,
+    });
+    match scan {
+        Focus::Listens => {
+            scanned(c, b, 20);
+            // the joystick is there, too: its border, on the scan's ground
+            if focus {
+                kit::border(c, b, 20);
+            }
+        }
+        Focus::Passed(ago) => {
+            c.rect(b.x, b.y, b.w, b.h, 20, TILE);
+            passed(c, b, 20, ago);
+        }
+        _ => kit::tile(c, b, 20, focus),
+    }
     let Some(channel) = cell.channel else {
         kit::center(c, Font::Strong, upper, "Pair", TEXT);
         kit::center(c, Font::Small, lower, &format!("on {PAIRS_ON}"), DIM);
         return;
     };
-    if h.receiver.scanning && !focus && h.scan.levels.is_at(channel.mhz) {
-        // softer than the focus
-        c.rect(b.x, b.y, b.w, b.h, 20, LIT);
-        c.outline(b.x, b.y, b.w, b.h, Edge { radius: 20, width: 2 }, SCAN);
-    }
-    kit::center(c, Font::Strong, upper, channel.label, if channel.label == g.now { ACCENT } else { TEXT });
-    kit::center(c, Font::Small, lower, &format!("{} MHz", channel.mhz), DIM);
-    if let Some((heard, dbm)) = h.scan.levels.at(channel.mhz) {
-        draw_level(c, b, heard, dbm);
-    }
+    channel_tile::draw(c, b, &channel, Of { is_now: channel.label == g.now, is_quietest }, scan, h.scan.levels.level(channel.mhz));
 }
 
 pub fn draw(c: &mut impl Canvas, h: &Home, at: Option<usize>) {
     let g = Grid::new(h);
     let at = g.focus(at);
     let name = g.craft.map_or(g.source.about().name, |(_, c)| &c.name);
-    let note = if g.craft.is_some() { "Press: select." } else { "Press: start." };
+    let mut note = String::from(if g.craft.is_some() { "Press: select." } else { "Press: start." });
+    if !h.scan.levels.list.is_empty() {
+        note = format!("{note} {APPROX}");
+    }
     kit::text(c, Font::Title, 90, 76, 1000, &format!("{name} channel"), TEXT);
-    kit::text(c, Font::Small, 90, 156, 1000, note, DIM);
+    kit::text(c, Font::Small, 90, 156, 1000, &note, DIM);
     let channel = g.cells.get(at).and_then(|c| c.channel);
     if let Some(channel) = channel {
-        draw_scan(c, h, channel);
+        draw_scan(c, h, &g, channel);
     }
+    let shown: Vec<i32> = g.cells.iter().filter_map(|c| c.channel).map(|c| c.mhz).collect();
+    let trail = h.scan.levels.trail(&shown);
+    // two may have the same frequency: one sign
+    let quietest = g.cells.iter().position(|c| c.channel.is_some_and(|c| Some(c.mhz) == quietest(h, g.source)));
     for (i, cell) in g.cells.iter().enumerate() {
-        draw_cell(c, h, &g, cell, i == at);
+        draw_cell(c, h, &g, cell, i == at, Some(i) == quietest, &trail);
         kit::spot(c, place(cell), 0, i, cell.channel.map_or("Pair", |c| c.label));
     }
+    let limit = channel.map_or("", |c| region_note(h, g.source, c));
+    if !limit.is_empty() {
+        kit::right(c, Font::Small, area(90, 980, 1740, 40), 0, limit, WARN);
+    }
     let hint = match channel {
-        None => "Press: start fpvOS and pair. Back: return.",
-        _ if h.scan.back => "Back: video.",
-        _ => "Back: return.",
+        None => "Press: start fpvOS and pair. Back: return.".into(),
+        _ if h.scan.back => format!("Back: video on {}.", g.now),
+        _ => "Back: return.".into(),
     };
-    c.text(Font::Small, 90, 980, hint, DIM);
+    c.text(Font::Small, 90, 980, &hint, DIM);
+}
+
+/// Of fpvOS: what the region leaves of it
+fn region_note(h: &Home, source: Source, channel: Channel) -> &'static str {
+    let region = h.parts.find("fpvos").filter(|_| source == Source::Fpvos).and_then(|p| p.region.as_ref());
+    region.map_or("", |r| r.note(channel.mhz))
 }
 
 fn choose(h: &Home, g: &Grid, channel: Channel) -> Vec<Wish> {
@@ -155,6 +165,17 @@ fn choose(h: &Home, g: &Grid, channel: Channel) -> Vec<Wish> {
         None => vec![Wish::Start(Craft { source: g.source, channel, ..Craft::default() })],
         Some((i, c)) => vec![Wish::Keep(Box::new(h.fleet.with(i, Craft { channel, ..c.clone() }))), Wish::Go(Place::Craft, CHANNEL_ROW)],
     }
+}
+
+/// What there is to choose from, in the grid's order: their names and frequencies
+pub(crate) fn channels(h: &Home) -> Vec<(&'static str, i32)> {
+    Grid::new(h).cells.iter().filter_map(|c| c.channel).map(|c| (c.label, c.mhz)).collect()
+}
+
+/// As the press on the nth of them
+pub(crate) fn press(h: &Home, i: usize) -> Vec<Wish> {
+    let g = Grid::new(h);
+    g.cells.get(i).and_then(|c| c.channel).map_or(vec![], |c| choose(h, &g, c))
 }
 
 pub fn key(h: &Home, at: &mut Option<usize>, key: Key) -> Vec<Wish> {
@@ -180,6 +201,10 @@ mod tests {
     use super::*;
     use crate::fleet::parse;
     use crate::home::Scan;
+    use crate::kit::{ACCENT, EDGE, LIT};
+    use crate::levels::parse as heard;
+    use crate::panel::{head, SCANNED_FOOT, TRAIL};
+    use crate::testing::Shapes;
 
     fn receiver(receiver: Source) -> Home<'static> {
         Home { scan: Scan { receiver, ..Scan::default() }, ..Home::default() }
@@ -200,6 +225,80 @@ mod tests {
         let h = receiver(Source::Hdzero);
         assert_eq!((go(&h, &[]), go(&h, &[Key::Right, Key::Right, Key::Right, Key::Right, Key::Right, Key::Down])), ("R1", "F4"));
         assert_eq!(go(&receiver(Source::Fpvos), &[Key::Right]), "Pair");
+    }
+
+    #[test]
+    fn what_the_region_leaves_of_a_channel() {
+        use crate::parts::{tests::part, tests::parts, Part};
+        let region = Some(crate::region::tests::here("CN", None));
+        let h = Home { parts: parts(vec![Part { region, ..part("fpvos", vec![]) }]), ..receiver(Source::Fpvos) };
+        let note = |source: Source, label: &'static str, mhz| region_note(&h, source, Channel { label, mhz });
+        assert_eq!((note(Source::Fpvos, "CH 15", 5839), note(Source::Fpvos, "CH 25", 5805)), ("Region limit: 20 MHz wide", ""));
+        assert_eq!(note(Source::Analog, "R6", 5843), "");
+    }
+
+    /// A border says where the joystick is, and nothing else
+    #[test]
+    fn where_it_listens_only_the_ground_is_lit() {
+        for (source, scanned, mhz, other) in [(Source::Analog, "F2", 5760, "A1"), (Source::Hdzero, "R7", 5880, "R3"), (Source::Fpvos, "CH 23", 0, "CH 24")] {
+            let mut h = receiver(source);
+            let mhz = source.about().channels.iter().copied().flatten().find(|c| c.label == scanned).map_or(mhz, |c| c.mhz);
+            h.receiver.scanning = true;
+            h.scan.levels = heard(&format!("now {mhz}\n"));
+            let mut c = Shapes::default();
+            draw(&mut c, &h, None);
+            assert_eq!(c.of(c.spot_of(scanned)), (Some(SCANNED_FOOT), vec![]), "{source:?}: scanned");
+            assert_eq!(c.of(c.spot_of(other)), (Some(TILE), vec![(1, EDGE)]), "{source:?}: another one");
+            assert_eq!(c.thick(), 1, "{source:?}: the joystick's");
+            // the joystick is where it listens: its border, on the scan's ground
+            let at = channels(&h).iter().position(|(label, _)| *label == scanned);
+            let mut c = Shapes::default();
+            draw(&mut c, &h, at);
+            let b = c.spot_of(scanned);
+            let border = c.of(area(b.x - 8, b.y - 8, b.w + 16, b.h + 16)).1;
+            assert_eq!((c.of(b), border, c.thick()), ((Some(SCANNED_FOOT), vec![]), vec![(5, ACCENT)], 1), "{source:?}: both");
+            // and once the scan has moved on, or has ended
+            h.scan.levels = heard("now 5000\n").after(&h.scan.levels);
+            let mut c = Shapes::default();
+            draw(&mut c, &h, at);
+            assert_eq!((c.of(b).0, c.thick()), (Some(LIT), 1), "{source:?}: it has been there");
+        }
+    }
+
+    #[test]
+    fn where_it_has_just_been() {
+        let mut h = receiver(Source::Analog);
+        h.receiver.scanning = true;
+        h.scan.levels = heard("now 5705\n").after(&heard("now 5809\n")); // B5 to E1
+        let mut c = Shapes::default();
+        draw(&mut c, &h, None);
+        let of = |label: &str| (c.of(c.spot_of(label)).0, c.of(head(c.spot_of(label))).0);
+        assert_eq!(["B8", "B7", "B6"].map(of), TRAIL.map(|[light, _]| (Some(TILE), Some(light))));
+        assert_eq!(["B5", "B4", "E2"].map(of), [(Some(TILE), None); 3]);
+        assert_eq!(of("E1").0, Some(SCANNED_FOOT));
+    }
+
+    /// F8 and R7 are both on 5880
+    #[test]
+    fn one_channel_is_the_quietest() {
+        let mut h = receiver(Source::Analog);
+        let list: String = channels(&h).iter().map(|(_, mhz)| format!("{mhz} -90 0\n")).collect();
+        h.scan.levels = heard(&list);
+        let at = |label: &str| channels(&h).iter().position(|(l, _)| *l == label);
+        let (f8, r7, a1) = (at("F8"), at("R7"), at("A1"));
+        let look = |h: &Home, at| {
+            let mut c = Shapes::default();
+            draw(&mut c, h, at);
+            (c.grounds.len(), c.words().iter().any(|w| w.ends_with(", quietest")))
+        };
+        let without = look(&h, a1);
+        h.scan.levels.quietest = Some(5880);
+        assert_eq!((look(&h, a1).0 - without.0, look(&h, a1).1), (5, false), "one sign");
+        assert!(look(&h, f8).1 && look(&h, r7).1);
+        // an aircraft of HDZero, whose R7 is on 5880 as well: that scan was Analog's
+        h.fleet = parse("craft=open_ofdm|R7|Merlin\n");
+        h.craft = Some(0);
+        assert!(!look(&h, None).1);
     }
 
     #[test]

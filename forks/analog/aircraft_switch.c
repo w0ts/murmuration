@@ -396,6 +396,8 @@ int tg_mod_init(const tg_host *host)
         return 0;
     }
 
+    stock_ui_code_start(host);
+
     pthread_t th;
     pthread_attr_t a;
     pthread_attr_init(&a);

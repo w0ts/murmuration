@@ -161,8 +161,10 @@ static void *out_writer(void *arg) {
         }
         pthread_mutex_unlock(&f->wmu);
         errno = 0;
+        atomic_store(&f->writing, tgc_mono_ms());
         int rc = write_frame(f, o->buf, o->len);
         int err = rc < 0 ? (errno ? errno : EIO) : 0;
+        atomic_store(&f->writing, 0);
         pthread_mutex_lock(&f->wmu);
         o->rc = rc;
         o->err = err;
@@ -275,6 +277,67 @@ static void client_ends(iface *f) {
     pty_close(f);
     execs_end(f);
     streams_end(f);
+}
+
+/* While a client is served the file run/link/used.<pid>.<n> says it to other programs: then the network on the cable
+ * (os/plugins/usbnet) does not take USB apart. In it is the boot id: /data keeps the file over a power-off, and another program
+ * gets the number later. */
+static void used_name(char *out, size_t n, const char *name) {
+    char rel[NAME_MAX + 8];
+    snprintf(rel, sizeof rel, "link/%s", name);
+    tgc_join(out, n, TG_PATH_RUN, rel);
+}
+
+static void used_file(iface *f) {
+    char name[64], path[TGC_PATH_MAX], boot[64];
+    snprintf(name, sizeof name, USED "%d.%d", (int)getpid(), f->n);
+    used_name(path, sizeof path, name);
+    tgc_boot_id(boot, sizeof boot);
+    pthread_mutex_lock(&f->used_mu);
+    /* read in here: the reader's thread and the main one come at the same time */
+    long long since = atomic_load(&f->writing);
+    /* over ADB the host's own end is seen, and a Mac that is busy for a while still counts */
+    int gone = !g_adb && since && tgc_mono_ms() - since >= link_ms("TG_TEST_LINK_GONE_MS", GONE_MS);
+    int on = atomic_load(&f->greeted) && !gone;
+    /* run/ may be another one since, or have no folder for it yet: a load from the Mac goes on through that */
+    if (on != f->is_used || (on && access(path, F_OK) < 0)) {
+        int rc = on ? tgc_write_str(path, boot) : unlink(path);
+        if (rc < 0 && errno != ENOENT && on != f->is_used) lg('W', "%s: %s: %s", f->name, path, strerror(errno));
+        f->is_used = on;
+    }
+    pthread_mutex_unlock(&f->used_mu);
+}
+
+/* A client is served from now on, or no more. */
+void greet(iface *f, int on) {
+    atomic_store(&f->greeted, on);
+    used_file(f);
+}
+
+/* Again and again. A browser tab that was closed says nothing, and USB does not tell. But nobody reads any more: the next write
+ * stays where it is, and the event thread sees to it that there is one now and then (STILL_MS). When it goes through after all,
+ * somebody is there again. A client without the status events is only noticed at the next Hello, or when the cable is pulled. */
+void used_look(iface *f) {
+    used_file(f);
+}
+
+/* The files of links that are gone: of an earlier power-on, or killed. */
+void used_sweep(void) {
+    char dir[TGC_PATH_MAX], path[TGC_PATH_MAX], proc[TGC_PATH_MAX], boot[64], was[64];
+    used_name(dir, sizeof dir, "");
+    tgc_boot_id(boot, sizeof boot);
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        int pid = 0;
+        if (sscanf(e->d_name, USED "%d.", &pid) != 1) continue;
+        used_name(path, sizeof path, e->d_name);
+        snprintf(proc, sizeof proc, "/proc/%d", pid);
+        int own = pid != (int)getpid() && access(proc, F_OK) == 0 && tgc_read(path, was, sizeof was) >= 0 && !strcmp(was, boot);
+        if (!own && unlink(path) < 0) lg('W', "%s: %s", path, strerror(errno));
+    }
+    closedir(d);
 }
 
 /* Answer a Hello of another protocol with Welcome + Closing in one write: on USB FunctionFS,
@@ -402,7 +465,7 @@ static void *worker(void *arg) {
             w->protocol = PROTOCOL;
             snprintf(w->version, sizeof w->version, "%s", TG_BUILD_VERSION);
             f->refused = h->protocol != PROTOCOL;
-            atomic_store(&f->greeted, !f->refused);
+            greet(f, !f->refused);
             if (f->refused) {
                 /* --socket: one client, and it is told */
                 if (refuse(f, h, &out) < 0 || g_adb) { conn_end(f); return NULL; }
@@ -445,6 +508,7 @@ void serve(iface *f) {
     f->qhead = f->qn = f->qclosed = 0;
     f->pump_slot = -1;
     f->hellos_read = f->hellos_taken = 0;
+    f->wait_left = f->wait_at = 0;
     atomic_store(&f->ending, 0);
     atomic_store(&f->reading, 1);
     if (!buf || out_start(f) < 0 || pthread_create(&w, NULL, worker, f) != 0) {
@@ -520,10 +584,11 @@ void *iface_thread(void *arg) {
         } else {
             struct stat st;
             f->fifo = fstat(f->out, &st) == 0 && S_ISFIFO(st.st_mode);
-            atomic_store(&f->greeted, 0);
+            greet(f, 0);
             f->refused = 0;
             if (!said_open++) lg('I', "%s: serving %s", f->name, dir);
             serve(f);
+            greet(f, 0);
         }
         pthread_mutex_lock(&f->wmu);
         if (f->in >= 0) close(f->in);

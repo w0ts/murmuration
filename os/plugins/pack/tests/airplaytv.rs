@@ -95,7 +95,6 @@ fn answer(stream: TcpStream) -> Option<()> {
 fn a_tv_is_found_and_asks_for_its_code() {
     let mut b = Bench::new("tv-core", &["net", "airplaytv", "share"], goggles);
     b.on("airplaytv");
-    b.until("ready", |b| b.status("airplaytv").text == "Ready");
     let page = |b: &Bench| {
         b.core
             .view()
@@ -104,20 +103,23 @@ fn a_tv_is_found_and_asks_for_its_code() {
             .page
             .clone()
     };
+    // the state and the page are two messages, the page comes second
+    b.until("ready", |b| {
+        b.status("airplaytv").text == "Ready" && page(b).note.starts_with("No devices found")
+    });
     let empty = page(&b);
-    assert!(empty.note.starts_with("No devices found"));
     assert_eq!(empty.rows[1].value, "Anyone on the Same Network");
     // not a word from anybody: it may be the network, too
     b.until("nobody heard", |b| {
         b.status("airplaytv").text == "No devices found"
+            && page(b).note.starts_with("No devices found. Wi-Fi may")
     });
     assert_eq!(
         b.status("airplaytv").tone,
         Tone::Quiet,
         "Home would announce it"
     );
-    let deaf = page(&b);
-    assert!(deaf.note.starts_with("No devices found. Wi-Fi may") && deaf.rows == empty.rows);
+    assert_eq!(page(&b).rows, empty.rows);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     thread::spawn(move || {

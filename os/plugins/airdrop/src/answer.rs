@@ -8,14 +8,18 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 
 use crate::door::Entry;
-use crate::http::{self, Parsed, Range, Request};
+use crate::http::{self, Parsed, Range, Request, OUT};
 use crate::may::May;
 use crate::page::{
-    self, ABOUT, FILES, FILM_PROGRAM, HOME_PROGRAM, ICONS_PROGRAM, LETTERS, LOGS, MAC_APP, PLAY,
-    PLAY_PROGRAM, PRIVATE_PROGRAM, PROGRAM, RECORDINGS, SCREEN, SETTINGS, SMALL, VIDEO,
-    VIDEO_PROGRAM,
+    self, ABOUT, DRONE, FILES, FILM_PROGRAM, HOME_PROGRAM, ICONS_PROGRAM, LETTERS, LOGIN, LOGS,
+    MAC_APP, MAC_APP_FILE, PHOTO_PROGRAM, PLAY, PLAY_PROGRAM, PRIVATE_PROGRAM, PROGRAM, RECORDINGS,
+    SCREEN, SETTINGS, SMALL, VIDEO_PROGRAM,
 };
-use crate::{date, path};
+use crate::public::{
+    self, Card, SHARE_PROGRAM, STREAMING, STREAMING_PROGRAM, WATCH, WATCH_PROGRAM,
+};
+use crate::{date, path, theme};
+use plugin_share::rules::Picture;
 
 /// When a refused download may ask again.
 const RETRY_AFTER_S: u32 = 5;
@@ -29,10 +33,13 @@ const SCRIPT: &str = "text/javascript; charset=utf-8";
 const POLICY: &str = "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; \
     font-src 'self'; img-src 'self'; media-src 'self' blob:; \
     connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\n";
+const LOGIN_HELP: &str = "User name and password: Settings, General, Device";
 const ASK: &str = "WWW-Authenticate: Basic realm=\"Goggles\", charset=\"UTF-8\"\r\n";
 
 /// Home's small pictures of the recordings, below `/` of the goggles.
 const PICTURES: &str = "data/tinkerglass/data/home/previews";
+/// And its photos of the drones.
+const PHOTOS: &str = "data/tinkerglass/data/home/pictures";
 const LOSSLESS: &str = "OpenOFDM";
 const BESIDE: &[u8] = b"OpenOFDM/";
 /// More than the largest small picture has.
@@ -49,6 +56,8 @@ pub struct Answer {
 }
 
 pub struct Download {
+    /// On the card, which is to be free for its computer when it goes. The app is not.
+    is_on_card: bool,
     file: File,
     at: u64,
     left: u64,
@@ -67,26 +76,64 @@ pub struct Site<'a> {
     pub token: &'a str,
     /// Whether the page "Screen" gets the buttons.
     pub remote: bool,
+    /// It is on the USB cable.
+    pub over_cable: bool,
+    /// The pictures of the page for watching.
+    pub cards: Vec<Card>,
+    /// It has logged in, so it can log out.
+    pub has_login: bool,
+    /// It is in a trusted network, and has not: the tabs have a way to do that.
+    pub is_guest: bool,
     /// There is a choice between the whole view and the feed.
     pub feed: bool,
+    /// The Mac app, packed. It may be missing.
+    pub app: &'a Path,
+    /// As for the recordings, but for the card.
+    pub around: &'a May,
 }
 
 impl Answer {
     /// `card`: whether it may be read now.
     pub fn new(request: &Request, site: &Site, card: &May) -> Self {
         let head = request.head;
-        let page = |page| whole(head, "200 OK", POLICY, HTML, page);
+        let page = |page: Vec<u8>| {
+            let page = if site.is_guest {
+                page::with_login(&page)
+            } else {
+                page
+            };
+            whole(head, "200 OK", POLICY, HTML, page)
+        };
         if request.path == SCREEN.as_bytes() {
             return page(page::screen(site.name, site.token, site.remote, site.feed));
+        }
+        if request.path == STREAMING.as_bytes() {
+            return page(public::streaming(site.name, site.token, site.has_login));
+        }
+        if request.path == WATCH.as_bytes() {
+            return page(public::private(site.name, &site.cards, site.has_login));
+        }
+        if let Some((watch, _)) = public::watched(&request.path).filter(|(_, is_film)| !is_film) {
+            return page(public::watch(watch, true, false));
         }
         if let Some(path) = [RECORDINGS, SETTINGS, LOGS]
             .into_iter()
             .find(|p| p.as_bytes() == request.path)
         {
-            return page(page::home(site.name, site.addresses, path, site.token));
+            return page(page::home(
+                site.name,
+                site.addresses,
+                path,
+                site.token,
+                site.over_cable,
+            ));
         }
         if request.path == MAC_APP.as_bytes() {
-            return page(page::mac_app(site.name, page::MAC_APP_ADDRESS));
+            let size = std::fs::metadata(site.app).ok().filter(|m| m.is_file());
+            return page(page::mac_app(site.name, size.map(|m| m.len())));
+        }
+        if request.path == MAC_APP_FILE.as_bytes() {
+            return app(head, site.app, site.around);
         }
         if request.path == ABOUT.as_bytes() {
             let program = std::env::current_exe().ok();
@@ -102,15 +149,26 @@ impl Answer {
             (FILM_PROGRAM, include_bytes!("film.js")),
             (HOME_PROGRAM, include_bytes!("home.js")),
             (ICONS_PROGRAM, include_bytes!("icons.js")),
+            (PHOTO_PROGRAM, include_bytes!("photo.js")),
             (PLAY_PROGRAM, include_bytes!("play.js")),
             (PRIVATE_PROGRAM, include_bytes!("private.js")),
+            (SHARE_PROGRAM, include_bytes!("share.js")),
+            (STREAMING_PROGRAM, include_bytes!("streaming.js")),
+            (WATCH_PROGRAM, include_bytes!("public.js")),
+            (VIDEO_PROGRAM, include_bytes!("video.js")),
         ];
         let is_it = |(path, _): &(&str, &[u8])| path.as_bytes() == request.path;
         if let Some((_, program)) = programs.into_iter().find(is_it) {
             return whole(head, "200 OK", "", SCRIPT, program.into());
         }
         if let Some(name) = request.path.strip_prefix(SMALL.as_bytes()) {
-            return small(head, name, site.root);
+            return small(head, name, &site.root.join(PICTURES), theme::PICTURE.0);
+        }
+        if let Some(name) = request.path.strip_prefix(DRONE.as_bytes()) {
+            if site.is_guest {
+                return not_found(head);
+            }
+            return small(head, name, &site.root.join(PHOTOS), theme::CRAFT.0);
         }
         let (file, plays) = match request.path.strip_prefix(PLAY.as_bytes()) {
             Some(file) => (file, true),
@@ -130,9 +188,14 @@ impl Answer {
         }
     }
 
-    /// Whether it is a recording's.
+    /// Whether it is a recording's or the app's.
     pub fn is_download(&self) -> bool {
         self.download.is_some()
+    }
+
+    /// Whether it is a recording's.
+    pub fn is_from_card(&self) -> bool {
+        self.download.as_ref().is_some_and(|d| d.is_on_card)
     }
 
     /// The next piece of the download into `bytes`. False: that was all.
@@ -175,6 +238,16 @@ pub fn bad(parsed: &Parsed) -> Answer {
     text(false, status, more, why)
 }
 
+/// To who typed the cable's name: the page is at this number, which may have a port. Nothing of the request is in it.
+pub fn leads(head: bool, number: &str) -> Answer {
+    text(
+        head,
+        "302 Found",
+        &format!("Location: http://{number}/\r\n"),
+        "",
+    )
+}
+
 /// To who may not come in. `to`: where the login page asks again.
 pub fn closed(head: bool, entry: &Entry, to: &str) -> Answer {
     match entry {
@@ -182,7 +255,7 @@ pub fn closed(head: bool, entry: &Entry, to: &str) -> Answer {
             head,
             "403 Forbidden",
             "",
-            "Wrong address. See goggles: Settings, Network, Web page\n",
+            "Wrong address. See goggles: Settings, Streaming, Web page\n",
         ),
         Entry::Wait(seconds) => login(
             head,
@@ -191,13 +264,9 @@ pub fn closed(head: bool, entry: &Entry, to: &str) -> Answer {
             &format!("Wrong user name or password. Retry in {seconds} s"),
             to,
         ),
-        Entry::Ask | Entry::Wrong { .. } | Entry::In | Entry::Free => login(
-            head,
-            "401 Unauthorized",
-            ASK,
-            "User name and password: Settings, General, Device",
-            to,
-        ),
+        Entry::Ask | Entry::Wrong { .. } | Entry::In | Entry::Free => {
+            login(head, "401 Unauthorized", ASK, LOGIN_HELP, to)
+        }
     }
 }
 
@@ -215,7 +284,7 @@ fn login(head: bool, status: &str, more: &str, why: &str, to: &str) -> Answer {
 pub fn visitor(request: &Request) -> Option<Answer> {
     let head = request.head;
     if request.path == RECORDINGS.as_bytes() {
-        return Some(whole(head, "200 OK", POLICY, HTML, page::video(false)));
+        return Some(whole(head, "200 OK", POLICY, HTML, page::video()));
     }
     // browsers ask for it by themselves, and are not to open their login for it
     if request.path == b"/favicon.ico" {
@@ -225,25 +294,37 @@ pub fn visitor(request: &Request) -> Option<Answer> {
     (request.path == VIDEO_PROGRAM.as_bytes()).then(|| whole(head, "200 OK", "", SCRIPT, program()))
 }
 
-/// The same while the whole view is open to everybody.
-pub fn open_visitor(request: &Request) -> Option<Answer> {
+/// For everybody while a picture is open: the first page, the page of an open picture, and their programs. `open`: those pictures.
+/// `small`: see [`public::watch`].
+pub fn everybody(
+    request: &Request,
+    open: &[Picture],
+    offered: &[Picture],
+    small: bool,
+) -> Option<Answer> {
     let (head, path) = (request.head, &request.path[..]);
-    if path == RECORDINGS.as_bytes() {
-        return Some(whole(head, "200 OK", POLICY, HTML, page::video(true)));
+    let page = |page| Some(whole(head, "200 OK", POLICY, HTML, page));
+    if [RECORDINGS, WATCH].iter().any(|p| p.as_bytes() == path) {
+        return page(public::first(offered));
     }
-    if path == VIDEO.as_bytes() {
-        return Some(busy(head, "No video"));
+    if let Some((picture, false)) = public::watched(path) {
+        return open
+            .contains(&picture)
+            .then(|| public::watch(picture, false, small))
+            .and_then(page);
     }
-    if path == FILM_PROGRAM.as_bytes() {
-        return Some(whole(
-            head,
-            "200 OK",
-            "",
-            SCRIPT,
-            include_bytes!("film.js").into(),
-        ));
+    if path == b"/favicon.ico" {
+        return Some(not_found(head));
     }
-    visitor(request)
+    let programs = [
+        (FILM_PROGRAM, &include_bytes!("film.js")[..]),
+        (VIDEO_PROGRAM, include_bytes!("video.js")),
+        (ICONS_PROGRAM, include_bytes!("icons.js")),
+        (SHARE_PROGRAM, include_bytes!("share.js")),
+        (WATCH_PROGRAM, include_bytes!("public.js")),
+    ];
+    let (_, program) = programs.into_iter().find(|(p, _)| p.as_bytes() == path)?;
+    Some(whole(head, "200 OK", "", SCRIPT, program.into()))
 }
 
 /// For Settings. `None`: there is none, or not for this one.
@@ -259,7 +340,7 @@ pub fn wrong_link(head: bool) -> Answer {
         head,
         "403 Forbidden",
         "",
-        "Wrong or old link. See goggles: Settings, Network, Sharing\n",
+        "Wrong or old link. See goggles: Settings, Streaming\n",
     )
 }
 
@@ -281,10 +362,31 @@ pub fn file_head() -> Answer {
     }
 }
 
-/// To who has just logged in: the whole page.
-pub fn inside(head: bool) -> Answer {
-    let to = format!("Location: {RECORDINGS}\r\n");
-    text(head, "303 See Other", &to, "")
+/// To who has just logged in: the pictures that it may see now. `is_shared`: there are some.
+pub fn inside(head: bool, is_shared: bool) -> Answer {
+    let to = if is_shared { WATCH } else { RECORDINGS };
+    let more = format!("Location: {to}\r\n{}", cookie("", "; Max-Age=0"));
+    text(head, "303 See Other", &more, "")
+}
+
+fn cookie(value: &str, more: &str) -> String {
+    format!("Set-Cookie: {OUT}={value}; Path=/; HttpOnly; SameSite=Lax{more}\r\n")
+}
+
+/// From now on this browser's login does not count.
+pub fn logged_out(head: bool) -> Answer {
+    text(head, "200 OK", &cookie("1", ""), "")
+}
+
+/// It wants to log in again. The login that it still has is refused this once, and so the browser asks for it.
+pub fn log_in_again(head: bool) -> Answer {
+    let more = format!("{ASK}{}", cookie("2", ""));
+    login(head, "401 Unauthorized", &more, LOGIN_HELP, LOGIN)
+}
+
+/// While it is logged out. Without the line that makes a browser ask for a login by itself.
+pub fn stays_out(head: bool) -> Answer {
+    login(head, "403 Forbidden", "", LOGIN_HELP, LOGIN)
 }
 
 /// Home's letters, also for the login page. `None`: something else is asked for.
@@ -355,18 +457,18 @@ fn text(head: bool, status: &str, more: &str, body: &str) -> Answer {
 }
 
 /// `name`: as Home writes it, and nothing that leads to another file.
-fn small(head: bool, name: &[u8], root: &Path) -> Answer {
+fn small(head: bool, name: &[u8], folder: &Path, most: i32) -> Answer {
     let is_ours = name.len() == 16 && name.iter().all(u8::is_ascii_hexdigit);
     let picture = || {
         let name = std::str::from_utf8(name).ok().filter(|_| is_ours)?;
-        let path = root.join(PICTURES).join(format!("{name}.tgp"));
+        let path = folder.join(format!("{name}.tgp"));
         let mut bytes = vec![];
         File::open(path)
             .ok()?
             .take(SMALL_MAX)
             .read_to_end(&mut bytes)
             .ok()?;
-        page::small(&bytes)
+        page::small(&bytes, most)
     };
     picture().map_or_else(
         || not_found(head),
@@ -376,6 +478,34 @@ fn small(head: bool, name: &[u8], root: &Path) -> Answer {
 
 fn not_found(head: bool) -> Answer {
     text(head, "404 Not Found", "", "Not found\n")
+}
+
+/// It lies in the goggles' own memory: no card is needed for it, but it waits as the recordings do.
+fn app(head: bool, path: &Path, around: &May) -> Answer {
+    if let May::Not(why) = around {
+        return busy(head, &format!("{}\n", page::paused(why)));
+    }
+    let open = || {
+        let file = File::open(path).ok()?;
+        let stat = file.metadata().ok().filter(|m| m.is_file())?;
+        Some((file, stat.len()))
+    };
+    let Some((file, left)) = open() else {
+        return not_found(head);
+    };
+    let name = attachment(MAC_APP_FILE.as_bytes());
+    let download = Download {
+        is_on_card: false,
+        file,
+        at: 0,
+        left,
+    };
+    Answer {
+        bytes: header("200 OK", &name, "application/zip", Some(left)),
+        sent: 0,
+        download: (!head).then_some(download),
+        note: None,
+    }
 }
 
 fn download(
@@ -453,7 +583,12 @@ fn download(
     Answer {
         bytes,
         sent: 0,
-        download: Some(Download { file, at, left }),
+        download: Some(Download {
+            is_on_card: true,
+            file,
+            at,
+            left,
+        }),
         note: Some(note),
     }
 }

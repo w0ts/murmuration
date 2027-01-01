@@ -9,9 +9,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rustix::fs::{flock, FlockOperation};
-use tg_receivers::{dji_text, Radio, Receivers};
+use tg_receivers::{dji_text, modules::installed, Radio, Receivers};
 
-const HOME: &str = "vendor/tinkerglass/current/mods/home";
+const HOME: &str = "mods/home";
 /// Held by PC Display's program (`mods/pcdisplay/bridge/owner.h`), whoever started it.
 const SCREEN: &str = "run/pcdisplay/tinkerglass.lock";
 const BOOT: &str = "proc/sys/kernel/random/boot_id";
@@ -110,14 +110,14 @@ impl Guard {
     pub fn may_go_on(&self) -> Result<(), String> {
         self.look().map_err(|reason| match reason {
             Reason::Known(why) => why,
-            Reason::Open(Question::Lost(_)) => "DJI drone lost, may be flying".into(),
+            Reason::Open(Question::Lost(_)) => "DJI drone lost while armed".into(),
             Reason::Open(Question::Unknown) => "DJI drone status unknown".into(),
         })
     }
 
     /// The question comes last: only when the user's answer is all that is missing.
     fn look(&self) -> Result<(), Reason> {
-        if !is_there(&self.system.join(HOME)) {
+        if !is_there(&installed(&self.system, HOME)) {
             let why = "Arm state unknown: Home not running";
             return Err(Reason::Known(why.into()));
         }
@@ -231,6 +231,8 @@ impl Guard {
         let aircraft = match (number("linked"), number("lost")) {
             _ if number("armed") == 1 => Aircraft::Armed,
             (1, _) => Aircraft::Connected,
+            // any other loss locks nothing
+            (0, 1..) if number("aloft") <= 0 => Aircraft::None,
             (0, lost @ 1..) => Aircraft::Lost(lost),
             (0, 0) => Aircraft::None,
             _ => Aircraft::Unknown,
@@ -345,7 +347,10 @@ mod tests {
         for (rest, start) in [
             ("linked=1\narmed=0\nlost=0", "DJI drone connected"),
             ("linked=1\narmed=-1\nlost=0", "DJI drone connected"),
-            ("linked=0\narmed=-1\nlost=2", "DJI drone lost"),
+            (
+                "linked=0\narmed=-1\nlost=2\naloft=2",
+                "DJI drone lost while armed",
+            ),
             ("linked=1\narmed=1\nlost=0", "Drone armed"),
             ("linked=0\narmed=1\nlost=2", "Drone armed"),
             ("linked=-1\narmed=1\nlost=0", "Drone armed"),
@@ -359,7 +364,7 @@ mod tests {
             assert!(why.starts_with(start), "{rest}: {why}");
             let question = match start {
                 "DJI drone status unknown" => Some(Question::Unknown),
-                "DJI drone lost" => Some(Question::Lost(2)),
+                "DJI drone lost while armed" => Some(Question::Lost(2)),
                 _ => None,
             };
             assert_eq!(guard.asks(), question);
@@ -408,7 +413,12 @@ mod tests {
             dji(&folder, link);
             guard.may_go_on().is_ok()
         };
-        let lost = "linked=0\narmed=-1\nlost=1";
+        let not_known = "linked=0\narmed=-1\nlost=1\naloft=0\nlosses=1\nowes=1";
+        assert!(
+            state(not_known),
+            "not known to be armed: that locks nothing"
+        );
+        let lost = "linked=0\narmed=-1\nlost=1\naloft=1";
         assert!(!state(lost));
         assert!(!guard.vouch(Question::Lost(2)), "another loss");
         assert!(guard.vouch(Question::Lost(1)));
@@ -417,7 +427,10 @@ mod tests {
         assert!(!guard.vouch(Question::Lost(1)));
         assert!(!state(lost), "the answer ended with that");
         assert!(guard.vouch(Question::Lost(1)));
-        assert!(!state("linked=0\narmed=-1\nlost=2"), "a later loss");
+        assert!(
+            !state("linked=0\narmed=-1\nlost=2\naloft=2"),
+            "a later loss"
+        );
     }
 
     /// Home's part is dead: nobody would tell of an aircraft that is switched on now.
@@ -477,7 +490,7 @@ mod tests {
         no_aircraft(&folder);
         let guard = Guard::new(&folder.0);
         for (link, question) in [
-            ("linked=0\narmed=-1\nlost=1", Question::Lost(1)),
+            ("linked=0\narmed=-1\nlost=1\naloft=1", Question::Lost(1)),
             ("linked=-1\narmed=-1\nlost=0", Question::Unknown),
         ] {
             dji(&folder, link);

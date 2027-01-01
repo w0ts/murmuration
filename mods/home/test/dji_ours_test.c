@@ -15,17 +15,17 @@ static int g_n, g_bad;
 
 typedef struct { void *class; int value; } object;
 typedef struct { void *class; int opacity, n; void *views[6]; } group;
-extern object DeviceVTgDebug, DeviceVTgSignalQuality, DeviceFlycontrolgOsdBatteryPush, DeviceMiscgGlassBattery, DeviceDisplaygBrightness, DeviceFanControlgState;
+extern object DeviceVTgDebug, DeviceVTgSignalQuality, DeviceFlycontrolgOsdBatteryPush, DeviceMiscgGlassBattery, DeviceDisplaygBrightness, DeviceFanControlgState, DeviceDisplaygHDRSwitch;
 extern group dji_rate, dji_signal, dji_battery, dji_warning, dji_osd, dji_root;
 extern int dji_refuses, dji_sent;
 extern unsigned dji_heard;
 void _ZN19MediaServiceManager31onLiveviewDisplayLatencyChangedEPvj(void *self, unsigned us);
 
-static const char *g_strip = "1", *g_settings = "1";
+static const char *g_strip = "1";
 static int g_overlay = 1;
 static int cfg(const char *mod, const char *key, char *out, int cap) {
     (void)mod;
-    return snprintf(out, (size_t)cap, "%s", !strcmp(key, "dji_strip") ? g_strip : g_settings);
+    return snprintf(out, (size_t)cap, "%s", !strcmp(key, "dji_strip") ? g_strip : "0");
 }
 static int overlay(void) { return g_overlay; }
 static const tg_display_api DISPLAY = { .overlay_shown = overlay };
@@ -99,9 +99,32 @@ static void lost(int type, int64_t now) {
     CHECK(strstr(said("signs"), "other"));                  /* and has ended: DJI's link comes back, it was not lost */
 }
 
-int main(void) {
+/* DJI's UI without the function that sets the enhanced display: that wish does nothing, and the others go on */
+static void without_enhanced(const tg_host *host, int64_t now) {
+    static const struct { const char *wish, *key; int sent, is; } WISHES[] = {
+        { "boot=b1\nseq=1\nuntil=%lld\nenhanced=1\n", "enhanced", 0, -1 }, { "boot=b1\nseq=2\nuntil=%lld\nbrightness=6\n", "brightness", 1, 6 },
+        { "boot=b1\nseq=3\nuntil=%lld\nenhanced=0\n", "enhanced", 1, -1 }, { "boot=b1\nseq=4\nuntil=%lld\ndefog=1\n", "defog", 2, 1 },
+    };
+    DeviceDisplaygBrightness.value = 3;
+    dji_ours_init(host);
+    rounds(-1, 0, now);
+    CHECK(of("dji_has", "brightness") == 3 && of("dji_has", "enhanced") == -1 && of("dji_has", "defog") == 0);
+    for (int i = 0; i < 4; i++) {
+        put("dji_wish", WISHES[i].wish, now + 1000);
+        rounds(-1, 0, now); dji_ours_step("b1", now);
+        CHECK(of("dji_has", "seq") == i + 1 && of("dji_has", WISHES[i].key) == WISHES[i].is && dji_sent == WISHES[i].sent && DeviceDisplaygHDRSwitch.value == 0);
+    }
+    CHECK(DeviceDisplaygBrightness.value == 6 && DeviceFanControlgState.value == 1);
+}
+
+int main(int argc, char **argv) {
     const tg_host host = { .mod_id = "home", .log = say, .cfg_get = cfg, .service_get = service };
     int64_t now = mono_ms();
+    if (argc > 1 && !strcmp(argv[1], "without-enhanced")) {
+        without_enhanced(&host, now);
+        printf("dji_ours, without enhanced: %d checks, %d bad\n", g_n, g_bad);
+        return g_bad != 0;
+    }
     enum { MINI = 126, O4 = 140 };
     DeviceVTgDebug.value = 24310; DeviceVTgSignalQuality.value = 80; DeviceFlycontrolgOsdBatteryPush.value = 71; DeviceMiscgGlassBattery.value = 64;
     DeviceDisplaygBrightness.value = 3;
@@ -165,34 +188,45 @@ int main(void) {
     CHECK(of("signs", "aircraft") == -99 && of("signs", "link") == 4);      /* an air unit has volts, not percent */
     lost(O4, now += 2000);
 
-    /* brightness and defog */
-    CHECK(of("dji_has", "brightness") == 3 && of("dji_has", "defog") == 0 && dji_sent == 0);
+    /* brightness, enhanced display and defog: no setting turns them off, also not an old one */
+    CHECK(of("dji_has", "brightness") == 3 && of("dji_has", "defog") == 0 && of("dji_has", "enhanced") == 0 && dji_sent == 0);
     put("dji_wish", "boot=b1\nseq=1\nuntil=%lld\nbrightness=6\n", now + 1000);
     rounds(1, MINI, now); dji_ours_step("b1", now);
     CHECK(of("dji_has", "brightness") == 6 && of("dji_has", "seq") == 1 && dji_sent == 1);
     rounds(1, MINI, now);
     CHECK(dji_sent == 1);                                   /* once */
     static const char *const BAD[] = { "boot=b1\nseq=2\nuntil=%lld\nbrightness=7\n", "boot=b1\nseq=3\nuntil=%lld\ndefog=2\n", "boot=b1\nseq=4\nuntil=%lld\nbrightness=1\ndefog=1\n",
-                                       "boot=b0\nseq=5\nuntil=%lld\nbrightness=1\n", "boot=b1\nseq=6\nuntil=%lld9\nbrightness=1\n", "boot=b1\nseq=7\nuntil=5\nbrightness=1\n", "" };
+                                       "boot=b0\nseq=5\nuntil=%lld\nbrightness=1\n", "boot=b1\nseq=6\nuntil=%lld9\nbrightness=1\n", "boot=b1\nseq=7\nuntil=%lld\nenhanced=2\n", "boot=b1\nseq=8\nuntil=%lld\nenhanced=1\nbrightness=1\n",
+                                       "boot=b1\nseq=9\nuntil=%lld\nenhanced=1\ndefog=x\n", "boot=b1\nseq=10\nuntil=5\nbrightness=1\n", "" };
     for (size_t i = 0; i < sizeof BAD / sizeof *BAD; i++) { put("dji_wish", BAD[i], now + 1000); rounds(1, MINI, now); }
     CHECK(dji_sent == 1 && DeviceDisplaygBrightness.value == 6);
     dji_ours_step("b1", now);
-    CHECK(of("dji_has", "seq") == 7);                       /* answered, so Home does not wait */
-    put("dji_wish", "boot=b1\nseq=8\nuntil=%lld\ndefog=1\n", now + 1000);
+    CHECK(of("dji_has", "seq") == 10);                      /* answered, so Home does not wait */
+    put("dji_wish", "boot=b1\nseq=11\nuntil=%lld\ndefog=1\n", now + 1000);
     dji_refuses = 1;
     rounds(1, MINI, now); dji_ours_step("b1", now);
-    CHECK(of("dji_has", "seq") == 8 && of("dji_has", "defog") == 0 && dji_sent == 2);       /* Home sees that it stayed as it was */
+    CHECK(of("dji_has", "seq") == 11 && of("dji_has", "defog") == 0 && dji_sent == 2);       /* Home sees that it stayed as it was */
     dji_refuses = 0;
+    put("dji_wish", "boot=b1\nseq=12\nuntil=%lld\nenhanced=1\n", now + 1000);
+    rounds(-1, MINI, now); dji_ours_step("b1", now);        /* without any link, too */
+    CHECK(of("dji_has", "seq") == 12 && of("dji_has", "enhanced") == 1 && of("dji_has", "brightness") == 5 && dji_sent == 3);
+    DeviceDisplaygBrightness.value = 2;                     /* DJI changes it later: said again */
+    rounds(-1, MINI, now); dji_ours_step("b1", now);
+    CHECK(of("dji_has", "brightness") == 2);
+    remove(RUN "dji_has");
+    dji_ours_step("b1", now);
+    CHECK(of("dji_has", "brightness") == 2);
+    rounds(1, MINI, now);                                   /* the link is back */
 
-    /* switched off: everything is DJI's again, also in the middle */
+    /* the strip is switched off: DJI's signs are back, also in the middle. The display is not part of that */
     put("strip", "up=1\nbattery=1\nbitrate=1\nlink=1\nat=%lld\n", now += OURS_SETTLE_MS);
     rounds(1, MINI, now);
     CHECK(hidden() == 7);
-    g_strip = g_settings = "0";
+    g_strip = "0";
     dji_ours_changed();
-    put("dji_wish", "boot=b1\nseq=9\nuntil=%lld\ndefog=1\n", now + 1000);
-    rounds(1, MINI, now);
-    CHECK(hidden() == 0 && dji_sent == 2 && !said("dji_has")[0]);
+    put("dji_wish", "boot=b1\nseq=13\nuntil=%lld\ndefog=1\n", now + 1000);
+    rounds(1, MINI, now); dji_ours_step("b1", now);
+    CHECK(hidden() == 0 && dji_sent == 4 && of("dji_has", "defog") == 1);
 
     /* the numbers alone */
     ours_latency l = ours_latency_add((ours_latency){ 0, 0 }, 40000, 1000);

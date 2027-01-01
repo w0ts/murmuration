@@ -52,6 +52,11 @@ addToLibrary({
       const stream = FS.createStream({
         node: { mode: 0o140777, notifyListeners() {} }, flags: 2, seekable: false, socket,
         stream_ops: {
+          // fstat: a lock that was closed can have had this number before (web/c/page.c looks)
+          getattr(s) {
+            const at = new Date(0);
+            return { dev: 0, ino: 0x40000000 + s.fd, mode: s.node.mode, nlink: 1, uid: 0, gid: 0, rdev: 0, size: 0, atime: at, mtime: at, ctime: at, blksize: 4096, blocks: 0 };
+          },
           read(s, to, at, room) {
             const e = s.socket.end;
             if (!e) throw new FS.ErrnoError(LINES.EINVAL);

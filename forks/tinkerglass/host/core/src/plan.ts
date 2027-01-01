@@ -4,6 +4,7 @@ import { requireBundleFor, sha256Hex, type Bundle, type BundleMod, type FileEntr
 import { device, targetPlatform } from "./contract.ts";
 import { dirName, isAlpha, isCore, modMaturity, modRoot, preloadPath, supportsFirmware, supportsPlatform } from "./mod/manifest.ts";
 import { checkTogether } from "./together.ts";
+import { txRule } from "./txlock.ts";
 import { satisfies, valid } from "semver";
 
 /** Core modules in preload order. */
@@ -142,6 +143,8 @@ export function menuText(mods: BundleMod[]): string {
  *   enum  <id> <key> <default> <label> <option|option|…>
  *   int   <id> <key> <default> <label> <min|max|step[|unit]>   (a slider on the goggles)
  *   live  <id> <key>        after its field: the mod applies it by itself, no reload
+ *   unsure <id> <key> <value>   after its field and that one's live mark: its value while the file is damaged or
+ *                           cannot be read (bool as 1|0); without it the default
  *   when  <id> <key> <other key> <value|value…>   after its field, one per key it names: shown only
  *                           while that setting holds one of the values (bool as 1|0)
  *   string <id> <key> <default> <label>   read-only on the goggles (no keyboard there): set in the web app
@@ -180,6 +183,7 @@ export function settingsText(mods: BundleMod[]): string {
       else lines.push(["int", id, k, String(f.default), f.label,
         [f.min ?? 0, f.max ?? 100, f.step ?? 1, ...(f.unit ? [f.unit] : [])].join("|")].join("\t"));
       if (f.live) lines.push(["live", id, k].join("\t"));
+      if (f.unsure !== undefined) lines.push(["unsure", id, k, typeof f.unsure === "boolean" ? (f.unsure ? "1" : "0") : String(f.unsure)].join("\t"));
       if (f.secret) lines.push(["secret", id, k].join("\t"));
       if (f.help) lines.push(["help", id, k, clean(f.help)].join("\t"));
       for (const [ref, want] of Object.entries(f.when ?? {}))
@@ -220,6 +224,8 @@ export async function makePlan(bundle: Bundle, sel: Selection, firmware: string 
     files.push({ path, data, entry: { path, sha256: await sha256Hex(data), size: data.length, mode: "0644", label: "file" } });
   }
   checkTogether(new Map(files.map((f) => [f.path, f.data])));
+  const bench: string[] = [], canSend = txRule(files.map((f) => [f.path, f.data] as const), (s) => bench.push(s.replace("\t", ": ")));
+  if (canSend) throw new Error(canSend);
   if (files.length > device.limits.max_files) throw new Error("install exceeds device file limit");
   if (files.some((f) => f.path.length > device.limits.max_path)) throw new Error("install path exceeds device limit");
   files.sort((a, b) => a.path.localeCompare(b.path));
@@ -247,7 +253,7 @@ export async function makePlan(bundle: Bundle, sel: Selection, firmware: string 
 
   return {
     version: bundle.meta.version, id, dir: `v${bundle.meta.version}-${id}`,
-    index: lines.join("\n") + "\n", files, mods, warnings, bootStart: sel.bootStart,
+    index: lines.join("\n") + "\n", files, mods, warnings: [...warnings, ...bench], bootStart: sel.bootStart,
   };
 }
 

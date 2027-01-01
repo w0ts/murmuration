@@ -10,8 +10,9 @@
 #define PERIOD 5634
 
 /* The air unit as recorded: bursts of two numbers. A reply that does not come has it send again the second half of the burst before the
- * one it belongs to, and that one's first half. Burst b's half h is damaged if hurt[b] has bit h; returns the packets that never came right. */
-static int link_run(const uint8_t *hurt, int bursts, int *spoilt) {
+ * one it belongs to, and that one's first half. Burst b's half h is damaged if hurt[b] has bit h, a first half is known to be `known` us after the
+ * burst's begin (20 MHz's time); returns the packets that never came right. */
+static int link_run_at(const uint8_t *hurt, int bursts, int *spoilt, int known) {
     fpvos_again a;
     memset(&a, 0, sizeof a);
     int next = 0, before[2] = { -1, -1 }, now[2], n = 0, has[512] = { 0 }, again = 0;
@@ -21,10 +22,12 @@ static int link_run(const uint8_t *hurt, int bursts, int *spoilt) {
         static int last_second;
         if (b == 0) last_second = -1;
         const uint32_t at = (uint32_t)b * PERIOD;
-        if (hurt[b] & 1u) fpvos_again_bad(&a, 0u, at, at + PERIOD); else if (now[0] >= 0) has[now[0]] = 1;
+        if (!(hurt[b] & 1u) && now[0] >= 0) has[now[0]] = 1;
         again = 0;
-        for (int us = 1500; us < 3600; us += 50) /* the second half is done after that */
-            for (uint32_t i = 0u; i < 2u; i++) again |= fpvos_again_due(&a, i, (int32_t)((uint32_t)b * PERIOD + (uint32_t)us - a.at[i]), us >= 2800);
+        for (int us = 1500; us < 4900; us += 50) { /* the second half is done after that */
+            if ((hurt[b] & 1u) && us == known) fpvos_again_bad(&a, 0u, at, at + PERIOD);
+            for (uint32_t i = 0u; i < 2u; i++) again |= fpvos_again_due(&a, i, (int32_t)((uint32_t)b * PERIOD + (uint32_t)us - a.at[i]), us >= 2800) != 0u;
+        }
         if (hurt[b] & 2u) fpvos_again_bad(&a, 1u, at, at + PERIOD); else if (now[1] >= 0) has[now[1]] = 1;
         if (!hurt[b]) fpvos_again_good(&a);
         before[0] = last_second, before[1] = now[0];
@@ -35,6 +38,8 @@ static int link_run(const uint8_t *hurt, int bursts, int *spoilt) {
     return n;
 }
 
+static int link_run(const uint8_t *hurt, int bursts, int *spoilt) { return link_run_at(hurt, bursts, spoilt, 1500); }
+
 int main(void) {
     fpvos_again a;
     memset(&a, 0, sizeof a);
@@ -43,9 +48,28 @@ int main(void) {
     fpvos_again_bad(&a, 0u, 77u, 99u);
     assert(a.at[0] == 77u && !fpvos_again_due(&a, 0u, 500, 1u) && !fpvos_again_due(&a, 0u, 2700, 0u));
     assert(fpvos_again_due(&a, 0u, 2800, 1u) && !fpvos_again_due(&a, 0u, 2810, 1u) && a.times == 1u);
-    /* too late */
+    /* its header is out: nothing is done to the reply any more (blanking its data brought none back, flight of 2026-12-29) */
+    for (int us = FPVOS_AGAIN_TO + 1; us < 5000; us += 7) {
+        fpvos_again_none(&a);
+        a.times = 0u;
+        fpvos_again_bad(&a, 0u, 78u, 99u);
+        assert(!fpvos_again_due(&a, 0u, us, 1u) && !a.bad[0] && a.times == 0u);
+    }
+    fpvos_again_none(&a);
+    a.times = 0u;
+    fpvos_again_bad(&a, 0u, 77u, 99u);
+    assert(fpvos_again_due(&a, 0u, 2800, 1u) && a.times == 1u);
+    /* too late, and no reply on the air */
+    fpvos_again_none(&a);
+    a.times = 1u;
     fpvos_again_bad(&a, 0u, 78u, 99u);
-    assert(!fpvos_again_due(&a, 0u, FPVOS_AGAIN_TO + 1, 1u) && !a.bad[0] && a.times == 1u);
+    assert(!fpvos_again_due(&a, 0u, FPVOS_AGAIN_TO + 1, 0u) && !a.bad[0] && a.times == 1u);
+    /* spoilt for the burst before, and then this one's first half fails too: once is enough */
+    fpvos_again_bad(&a, 1u, 60u, 78u);
+    assert(fpvos_again_due(&a, 1u, 2700, 1u) == 1u && a.times == 2u);
+    fpvos_again_bad(&a, 0u, 78u, 99u);
+    assert(!fpvos_again_due(&a, 0u, 3700, 1u) && !a.bad[0] && a.times == 2u && a.row == 1u);
+    a.times = 1u;
     /* a second half: the reply to the next burst, which has not begun yet */
     fpvos_again_bad(&a, 1u, 78u, 99u);
     assert(a.at[1] == 99u && !fpvos_again_due(&a, 1u, -2000, 1u) && a.bad[1]);
@@ -70,6 +94,15 @@ int main(void) {
         assert(link_run(hurt, 40, &spoilt) == 0 && spoilt == (what == 3u ? 2 : 1));
         hurt[20] = 2u; hurt[21] = 1u; /* side by side: one reply is enough */
         assert(link_run(hurt, 40, &spoilt) == 0);
+    }
+    /* a first half that is known late, as it was at 40 MHz (corrected from 2,220 us on, 3,530 here): once the header is out it is lost. So
+     * the bridge looks at it before (fpvos_early.h): known at 1,740 there, 3,050 here */
+    for (int known = 3000; known <= 4500; known += 50) {
+        uint8_t hurt[40] = { 0 };
+        int spoilt;
+        hurt[10] = 3u;
+        const int lost = link_run_at(hurt, 40, &spoilt, known);
+        assert(lost == (known > FPVOS_AGAIN_TO));
     }
     /* one half in ten, whichever */
     unsigned r = 1u;

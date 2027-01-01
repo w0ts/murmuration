@@ -52,7 +52,7 @@ fn clears(line: &str) -> bool {
     let number = value.parse::<i64>().unwrap_or(-1);
     match key {
         "linked" | "armed" => number != 1,
-        "lost" | "owes" => number <= 0,
+        "lost" | "aloft" | "owes" => number <= 0,
         "heard" => true,
         _ => false,
     }
@@ -69,6 +69,8 @@ pub struct Dji {
     pub armed: Option<i64>,
     /// The number of the loss that is open, 0: none.
     pub lost: Option<i64>,
+    /// The same number when its motors were on as the link went, 0: not that anybody knows.
+    pub aloft: Option<i64>,
     /// The user has answered for this very loss.
     pub answered: bool,
 }
@@ -98,13 +100,15 @@ impl Dji {
             linked: number(&said, "linked"),
             armed: number(&said, "armed"),
             lost,
+            aloft: number(&said, "aloft"),
             answered: lost.is_some_and(|n| n > 0) && answer == lost,
         })
     }
 
-    /// One was lost, may be flying, and nobody has answered for it.
+    /// One was surely armed when it was lost, and nobody has answered for it. Any other loss locks nothing.
     pub fn may_be_flying(&self) -> bool {
-        self.lost.is_some_and(|n| n > 0) && !self.answered
+        let is = |n: Option<i64>| n.is_some_and(|n| n > 0);
+        is(self.lost) && is(self.aloft) && !self.answered
     }
 }
 
@@ -223,7 +227,7 @@ mod tests {
         let said = |boot| Dji::said(&home, &home, boot);
         let open = |lost: &str| {
             let text =
-                format!("boot=abc\npid=5\nlinked=0\narmed=-1\nlost={lost}\nunit=1\nat=100000\n");
+                format!("boot=abc\npid=5\nlinked=0\narmed=-1\nlost={lost}\naloft={lost}\nunit=1\nat=100000\n");
             fs::write(home.join(SAID), text).unwrap();
             said("abc").unwrap().may_be_flying()
         };

@@ -28,27 +28,32 @@ pub fn clean(typed: &str) -> String {
     }
 }
 
-/// The address that all goggles answer to: `goggles.local`.
-pub const SHARED: &str = "goggles";
+/// `goggles.local` is the web page over the USB cable, on each computer the goggles that it is plugged into. No goggles have this name in a
+/// network: [`host`] never makes it.
+pub const USB: &str = "goggles";
+/// Behind it when nothing is known that only these goggles have.
+const NO_MARK: &str = "wifi";
 
 /// For `<host>.local`: small letters, digits and hyphens. Letters lose their accents. `own`: something that only these goggles have, in letters and
-/// digits. It goes behind the name that all goggles begin with, so that two of them do not get the same one.
+/// digits. It goes behind the name that all goggles begin with, also when the user typed that one: two of them do not get the same, and
+/// none the one for USB.
 pub fn host(name: &str, own: &str) -> String {
     let small = name.chars().flat_map(char::to_lowercase);
     let all: String = small.filter(|c| !is_mark(*c)).map(plain).collect();
     let parts: Vec<&str> = all.split('-').filter(|p| !p.is_empty()).collect();
     let mut host = parts.join("-");
     if host.is_empty() {
-        host = SHARED.into();
+        host = USB.into();
     }
-    if host == SHARED && !own.is_empty() {
-        host = format!("{host}-{own}");
+    if host == USB {
+        let mark = if own.is_empty() { NO_MARK } else { own };
+        host = format!("{host}-{mark}");
     }
     host.truncate(HOST_MAX);
     host.trim_end_matches('-').into()
 }
 
-/// When another one has it already: `goggles-2`. As short as every host.
+/// When another one has it already: `mia-2`. As short as every host.
 pub fn numbered(host: &str, number: u32) -> String {
     if number < 2 {
         return host.into();
@@ -133,7 +138,9 @@ mod tests {
     fn a_host_is_plain() {
         for (name, own, is) in [
             ("Goggles", "4a1f", "goggles-4a1f"),
-            ("Goggles", "", "goggles"),
+            // never the one for USB, also when nothing sets them apart
+            ("Goggles", "", "goggles-wifi"),
+            ("", "", "goggles-wifi"),
             ("Mia's Goggles 3", "4a1f", "mia-s-goggles-3"),
             ("Überflieger", "4a1f", "uberflieger"),
             ("Été à Nîmes", "", "ete-a-nimes"),
@@ -157,12 +164,8 @@ mod tests {
     fn what_the_user_reads() {
         let device = "goggles-4a1f";
         for (names, all) in [
-            (
-                &["goggles", "mia", device][..],
-                &["goggles.local", "mia.local"][..],
-            ),
-            (&["goggles-2", "mia-2"], &["goggles-2.local", "mia-2.local"]),
-            (&["goggles", device], &["goggles.local"]),
+            (&["mia", device][..], &["mia.local"][..]),
+            (&["mia-2"], &["mia-2.local"]),
             (&[device], &["goggles-4a1f.local"]),
             (&[], &[]),
         ] {
@@ -174,8 +177,9 @@ mod tests {
     #[test]
     fn a_number_fits_too() {
         for (host, number, is) in [
-            ("goggles", 1, "goggles"),
-            ("goggles", 2, "goggles-2"),
+            ("mia", 1, "mia"),
+            ("mia", 2, "mia-2"),
+            ("goggles-4a1f", 2, "goggles-4a1f-2"),
             ("a-very-long-nam", 2, "a-very-long-n-2"),
             ("abcdefghijkl-no", 9, "abcdefghijkl-9"),
         ] {

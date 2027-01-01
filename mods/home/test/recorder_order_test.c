@@ -97,6 +97,8 @@ int main(int argc, char **argv) {
     const int homes = !strcmp(by, "home");
     const char *me = strstr(who, "old") && !strstr(who, "fpvos") ? "old" : "fpvos";
 
+    const int bar = homes || !strcmp(me, "old");        /* Home's bar asks Home's recorder. fpvOS alone has no bar: the key it is */
+
     if (!late) { key(); ms(600); CHECK(*D.keys == 1 && !*D.starts); }       /* no picture: DJI's */
     picture(1);
     ms(900);
@@ -106,9 +108,11 @@ int main(int argc, char **argv) {
     CHECK((*D.source == 1) == homes && (strstr(g_log, "recording: start for") != NULL) == homes);
     key(); ms(700);
     CHECK(*D.starts == 1 && *D.stops == 1 && !shows());
-    ask(me, 1); ms(3200);               /* Home's bar; the last file is waited for first, for 2.5 s */
+    if (bar) ask(me, 1); else key();
+    ms(3200);               /* Home's bar; the last file is waited for first, for 2.5 s */
     CHECK(*D.starts == 2 && *D.stops == 1);
-    ask(me, 0); ms(700);
+    if (bar) ask(me, 0); else key();
+    ms(700);
     CHECK(*D.starts == 2 && *D.stops == 2);
     for (int i = 0; i < 40; i++) { key(); ms(i * 7 % 60); }                 /* somebody nervous */
     ms(3500);

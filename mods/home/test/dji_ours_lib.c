@@ -12,6 +12,7 @@ OBJECT(DeviceFlycontrolgOsdBatteryPush, DeviceFlycontrolOsdBatteryPush)
 OBJECT(DeviceMiscgGlassBattery, DeviceMiscGlassBattery)
 OBJECT(DeviceDisplaygBrightness, DeviceDisplayBrightness)
 OBJECT(DeviceFanControlgState, DeviceFanControlState)
+OBJECT(DeviceDisplaygHDRSwitch, DeviceDisplayHDRSwitch)
 
 EXPORT void *EwGetAutoObject(void *o, void *class) { return *(void **)o == class ? o : 0; }
 #define GET(name) EXPORT int name(void *o) { return ((object *)o)->value; }
@@ -22,7 +23,18 @@ GET(DeviceMiscGlassBattery_OnGetPercent)
 GET(DeviceDisplayBrightness_OnGetLevel)
 GET(DeviceFanControlState_OnGetLockToMaxSpeedStatus)
 
+EXPORT unsigned char DeviceDisplayHDRSwitch_OnGetState(void *o) { return (unsigned char)((object *)o)->value; }
+
 EXPORT int dji_refuses, dji_sent;
+#ifndef WITHOUT_ENHANCED      /* a version of DJI's UI that has the switch, but nothing that sets it */
+/* DJI may set the brightness after it */
+EXPORT void DeviceDisplayHDRSwitch_OnSetState(void *o, int v) {
+    dji_sent++;
+    if (dji_refuses) return;
+    ((object *)o)->value = v;
+    DeviceDisplaygBrightness.value = 5;
+}
+#endif
 EXPORT void DeviceDisplayBrightness_OnSetLevel(void *o, int v) { dji_sent++; if (!dji_refuses) ((object *)o)->value = v; }
 EXPORT void DeviceFanControlState_OnSetLockToMaxSpeedStatus(void *o, int v) { dji_sent++; if (!dji_refuses) ((object *)o)->value = v; }
 

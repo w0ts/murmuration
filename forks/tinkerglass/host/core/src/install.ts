@@ -12,7 +12,7 @@
 import type { Bundle } from "./bundle.ts";
 import { failedStarts } from "./bootstart.ts";
 import type { FirmwareInfo } from "./contract.ts";
-import { device } from "./contract.ts";
+import { device, flatLayoutAt } from "./contract.ts";
 import { sleep } from "./device.ts";
 import type { LinkGoggles } from "./goggles.ts";
 import { BootMode as LinkBootMode, Code, LinkError, UsbAction, type OnProgress, type UsbState } from "./link.ts";
@@ -20,7 +20,8 @@ import { isHealthy, suspect, type TgdStatus } from "./tgd.ts";
 import { fitsRamInstall, makePlan, type Plan, type Selection } from "./plan.ts";
 import { assertNoOtherMods } from "./other-mods.ts";
 import { UsbHeld } from "./usb.ts";
-import { sessionView, waitHealthy, type SessionProgress } from "./session.ts";
+import { sessionView, waitHealthy, USB_LOST, type SessionProgress } from "./session.ts";
+import { neverInVendor } from "./txlock.ts";
 
 export type Step = "check" | "prepare" | "upload" | "commit" | "start" | "health" | "finish";
 
@@ -148,9 +149,8 @@ async function runsDir(c: Conn, dir: string): Promise<boolean> {
   }
 }
 
-/** Upload the plan into a new stage; returns its device path. */
-async function upload(g: LinkGoggles, plan: Plan, opts: InstallOpts): Promise<string> {
-  const stage = await g.link.newStage();
+/** Upload the plan into `stage`. */
+async function upload(g: LinkGoggles, plan: Plan, stage: string, opts: InstallOpts): Promise<void> {
   opts.log(`upload stage: ${stage}`);
   const total = plan.files.reduce((s, f) => s + f.data.length, 0);
   const t0 = Date.now();
@@ -171,7 +171,6 @@ async function upload(g: LinkGoggles, plan: Plan, opts: InstallOpts): Promise<st
   }
   const s = (Date.now() - t0) / 1000;
   opts.log(`uploaded ${plan.files.length} files, ${Math.round(total / 1024)} KB in ${s.toFixed(1)} s (${Math.round(total / 1024 / Math.max(s, 0.001))} KB/s over ${g.via})`);
-  return stage;
 }
 
 /** The USB mode as one line (the answers to a switch are logged once each). */
@@ -253,7 +252,7 @@ export async function maybeEnterUsbMode(g: LinkGoggles, o: SessionOpts): Promise
 export const canSwitch = (s: TgdStatus | null, ram: boolean) =>
   !!s?.session.running && !!s.session.info?.tgdVersion && s.ram === ram;
 
-/** The SDK the running session's version was built for, from its own index; null when that cannot be read. */
+/** The SDK an installed version was built for (the running session's, or the current one), from its own index; null when that cannot be read. */
 async function runningSdk(g: LinkGoggles, dir: string | undefined): Promise<string | null> {
   if (!dir) return null;
   const index = await g.readFile(`${device.paths.vendor_root}/${dir}/index`).catch(() => null);
@@ -283,6 +282,7 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
     log(`this firmware has no known boot trigger (${opts.firmware.bootStartNote ?? "untested"}); installing without boot start`);
   if (ram && sel.bootStart) log("a RAM install cannot start at boot; installing without boot start");
   const plan = await makePlan(bundle, { ...sel, bootStart }, opts.firmware.version, opts.firmware.platform);
+  if (!ram) neverInVendor(plan.files);
   if (opts.firmware.version === null && plan.mods.some((mod) => mod.manifest.schema === 3))
     throw new Error("cannot install schema 3 mods without a known firmware version");
   if (ram && !fitsRamInstall(plan))
@@ -307,18 +307,21 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
   const sdk = canSwitch(before, ram) ? await runningSdk(c.g, before?.session.info?.dir) : null;
   const otherSdk = sdk !== null && sdk !== bundle.meta.sdk;
   const switching = canSwitch(before, ram) && !wantUsb && !otherSdk;
+  // The goggles refuse a stage while a drone is surely armed: asked for before the session, and a receiver with it, ends.
+  const stage = await c.g.link.newStage();
   if (before?.session.running && !switching) {
     log(before.ram !== ram ? "the install moves between RAM and /vendor: stopping the running session…"
       : otherSdk ? `the running version is of SDK ${sdk}, the new one of ${bundle.meta.sdk}: stopping the session…`
       : !before.session.info?.tgdVersion ? "the running tgd is from before in-place updates: stopping the session…"
       : "stopping the running session…");
-    await c.stop(log);
+    try { await c.stop(log); }
+    catch (e) { await c.g.link.discard(stage).catch(() => {}); throw e; }   // the stop says why
     opts.stopped?.();
   }
 
   opts.step?.("upload");
   log(`uploading ${plan.files.length} files…`);
-  const stage = await upload(c.g, plan, opts);
+  await upload(c.g, plan, stage, opts);
 
   opts.step?.("commit");
   log(ram ? "installing into RAM…" : "installing: writing /vendor (do not switch the goggles off until this step ends)…");
@@ -363,9 +366,10 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
 
   opts.step?.("health");
   log(`waiting for the health check (${device.limits.health_check_s} s after the UI started)…`);
+  let lost = false;
   const after = await waitHealthy(c.g, {
     log, timeoutMs: opts.healthTimeoutMs, progress: opts.session, running: opts.running,
-    notUi: switched ? oldUi : undefined, dir: plan.dir,
+    notUi: switched ? oldUi : undefined, dir: plan.dir, lost: () => { lost = true; },
     reconnect: opts.reconnect && (() => c.relink("health check")),
   });
 
@@ -401,6 +405,13 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
     }
     log(`${plan.dir} is running and healthy`);
     return { ok: true, plan, status: await c.status(), rolledBack: false };
+  }
+
+  // a healthy version may run there: nothing is taken back, and nobody is suspected
+  if (lost) {
+    const error = `${USB_LOST}. Whether ${plan.dir} is healthy is not known`;
+    log(error);
+    return { ok: false, plan, status: null, rolledBack: false, error };
   }
 
   const who = suspect(after);
@@ -490,16 +501,40 @@ export async function startSession(g: LinkGoggles, o: SessionOpts): Promise<Sess
 }
 
 /** Apply changed settings: a running session reloads its UI (what the goggles' settings app
- * does: no stock UI in between, so no settle wait for it), anything else starts a session.
+ * does: no stock UI in between, so no settle wait for it). When another version is installed than the
+ * one that runs (after a rollback) it switches to that one; anything else starts a session.
  * Waits for health like a start. */
 export async function reloadSession(g: LinkGoggles, o: SessionOpts, starting = startSession): Promise<SessionResult> {
   const s = await g.status();
   const ui = sessionView(s).ui;
   if (!s?.session.running || !ui) return starting(g, o);
   const { log } = o;
+  const c = new Conn(g, o);
+  const runs = s.session.info?.dir;
+  // the flat layout has one set of files: no other version to go to, and its two names for it differ
+  if (s.dir && runs && runs !== s.dir && !flatLayoutAt(s.dir)) {
+    // as in an install: the running tgd answers a switch to another SDK, and goes on with its version
+    // No index of the version that runs: it is on /vendor and a load from memory lies over it (they never switch into each other)
+    const sdk = await runningSdk(g, runs);
+    if (!canSwitch(s, s.ram) || sdk === null || sdk !== await runningSdk(g, s.dir)) return starting(c.g, o);
+    log(`switching the running session to ${s.dir}…`);
+    let switched = false;
+    try {
+      await c.g.link.switchVersion();
+      switched = true;
+    } catch (e) {
+      if (c.g.link.lost) switched = await runsDir(c, s.dir);
+      if (!switched) log(`the running session did not switch (${(e as Error).message}); restarting it`);
+    }
+    if (!switched) return starting(c.g, o);
+    const after = await waitHealthy(c.g, {
+      log, timeoutMs: o.healthTimeoutMs, progress: o.session, running: o.running, notUi: ui, dir: s.dir,
+      reconnect: o.reconnect && (() => c.relink("health check")),
+    });
+    return { ok: isHealthy(after) && after?.session.info?.dir === s.dir, status: after };
+  }
   log("reloading the mods…");
   await g.link.reload();
-  const c = new Conn(g, o);
   const after = await waitHealthy(g, {
     log, timeoutMs: o.healthTimeoutMs, progress: o.session, running: o.running, notUi: ui,
     reconnect: o.reconnect && (() => c.relink("health check")),

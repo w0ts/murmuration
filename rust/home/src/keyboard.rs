@@ -39,6 +39,8 @@ pub struct Typing {
     pub layer: usize,
     /// The key in focus
     pub at: usize,
+    /// Why the last press did nothing
+    pub why: &'static str,
 }
 
 /// The keyboard goes
@@ -110,6 +112,7 @@ impl Typing {
     }
 
     pub fn key(&mut self, key: Key) -> Option<End> {
+        self.why = "";
         let (at, low) = (self.at, self.at >= LETTERS);
         self.at = match key {
             Key::Back => return self.end(if self.setting { End::Leave } else { End::Keep }),
@@ -148,11 +151,12 @@ impl Typing {
             self.draw_key(c, i, Font::Small, word);
         }
         let hint = match self.least {
+            _ if !self.why.is_empty() => self.why,
             0 if self.setting => "Done: save. Back: cancel.",
             0 => "Back: done.",
             _ => &format!("At least {} characters. Done: save. Back: cancel.", self.least),
         };
-        c.text(Font::Small, 330, 980, hint, if self.is_too_short() { WARN } else { DIM });
+        c.text(Font::Small, 330, 980, hint, if self.is_too_short() || !self.why.is_empty() { WARN } else { DIM });
     }
 
     fn draw_key(&self, c: &mut impl Canvas, i: usize, font: Font, word: &str) {

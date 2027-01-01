@@ -4,11 +4,13 @@
  * Only the home screen writes run/radio/want. Every receiver mod (our forks of Analog, Raven, fpvOS and OpenOFDM)
  * reads it and does nothing else on its own:
  *
- *   it names me        run, on that channel
- *   anything else      stop, give the radio back to DJI's firmware, release the lock
+ *   it names me                    run, on that channel
+ *   it names somebody else, none   stop, give the radio back to DJI's firmware, release the lock
+ *   it is not whole                the last whole one stands (radio_wanted_now). Without one: start nothing, stop nothing
  *
- * "Anything else" includes no file, a damaged file and a file from before the last restart (the boot id): after a
- * power-on nothing runs until the home screen asks for it, and in rescue mode nothing runs at all.
+ * Whole: all lines below, of this power-on (the boot id), seq not 0. No file, one that cannot be read or is cut short, and one from
+ * before the last restart are not whole: after a power-on nothing runs until the home screen asks for it. Nobody stops a receiver
+ * by taking the file away.
  *
  *   boot=<boot id>  seq=<n>  source=<name>  up=<0|1>  channel=<label>  mhz=<n>       one per line
  *
@@ -83,7 +85,8 @@ static inline radio_want radio_want_parse(const char *text, const char *boot) {
     if (!radio_field(text, "up", n, sizeof n)) return none;
     w.up = n[0] != '0';
     if (!radio_field(text, "channel", w.channel, sizeof w.channel)) return none;
-    if (!radio_field(text, "mhz", n, sizeof n)) return none;     /* the last line: a file cut short has none */
+    const char *const last = strstr(text, "\nmhz=");
+    if (!last || !strchr(last + 1, '\n') || !radio_field(text, "mhz", n, sizeof n)) return none;       /* the last line: a file cut short has none */
     w.mhz = atoi(n);
     return w;
 }

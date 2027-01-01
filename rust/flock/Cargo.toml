@@ -1,6 +1,6 @@
 [package]
 name = "home-flock"
-description = "The flock behind Home's pages, and the evening it flies in: nothing but arithmetic, so it is made for speed and not for size"
+description = "The evening behind Home's pages, its blur and its grain: nothing but arithmetic, so it is made for speed and not for size"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -63,6 +63,15 @@ static inline uint32_t fpvos_saradc_raw_to_mv(uint16_t raw10)
     return ((uint32_t)(raw10 & 0x3ffu) * FPVOS_SARADC_VREF_MV) >> 10;
 }
 
+/* Factory SARADC trim nibble from Sparrow2 SYSREG (0x48040038 / 0x4804003c), matching
+ * LK 0x611017e0: (sysreg_3c & (1u << 25)) ? ((sysreg_38 >> 12) & 0xfu) : 8u.
+ * Read directly from SYSREG in standalone boots because LK only populates SBHJ+0x402
+ * (0x61001002) when stock modem-sparrow-l1c is flashed. */
+static inline uint8_t fpvos_saradc_sysreg_trim(uint32_t sysreg_38, uint32_t sysreg_3c)
+{
+    return (uint8_t)((sysreg_3c & (1u << 25)) ? ((sysreg_38 >> 12) & 0x0fu) : 8u);
+}
+
 /* Convert ratiometric 10-bit PA NTC ADC count to deg C using piecewise-linear interpolation
  * over 16 physics nodes (10 deg C spacing, -30..+120 deg C; max error <= 1 deg C). */
 static inline int16_t fpvos_ntc_raw_to_c(uint16_t raw10)

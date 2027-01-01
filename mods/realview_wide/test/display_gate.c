@@ -312,6 +312,29 @@ int main(void) {
     close_sink(&gui);                           /* DJI's picture goes first */
     assert(!memcmp(&on_plane[5], &own, sizeof own));
     close_sink(&view);
+
+    /* Home has stopped in the same moment as the cameras and DJI's screen: nobody pushes a picture, and DJI's own is back all the same */
+    open_sink(&gui, &h2, 6, false);
+    open_sink(&view, &h1, 1, false);
+    push(&gui, &small);
+    say_over(word, 1, 0);
+    frame(&view, 1920, 1080);
+    assert(on_plane[5].alpha == 0 && on_plane[5].en_alpha);
+    reject_blend = true;                        /* refused at first: it goes on trying */
+    usleep(2600 * 1000);
+    reject_blend = false;
+    usleep(700 * 1000);
+    pthread_mutex_lock(&g_mu);
+    assert(!memcmp(&on_plane[5], &own, sizeof own) && !g_over);
+    pthread_mutex_unlock(&g_mu);
+    say_over(word, 1, 0);                       /* it lives again; and while its word is young the timer changes nothing */
+    frame(&view, 1920, 1080);
+    usleep(700 * 1000);
+    pthread_mutex_lock(&g_mu);
+    assert(on_plane[5].alpha == 0 && on_plane[5].en_alpha);
+    pthread_mutex_unlock(&g_mu);
+    close_sink(&view);
+    close_sink(&gui);
     assert(unlink(word) == 0);
 
     puts("Drone and UI planes untouched. Real View centred or swapped, and put back on closing.");

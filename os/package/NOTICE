@@ -45,3 +45,16 @@ Licensed under the GNU Affero General Public License v3.0 or later. See LICENSE.
 
 Not affiliated with, authorized, or endorsed by DJI. DJI, Goggles 3, and related
 product names are trademarks of SZ DJI Technology Co., Ltd.
+
+===============================================================================
+
+Linux — https://kernel.org
+The network adapter on USB (tg_ecm.ko) is made of these files of Linux 5.4.123, unchanged:
+f_ecm.c, u_ether.c, u_ether.h (GPL-2.0-or-later), u_ecm.h, u_ether_configfs.h (GPL-2.0)
+Copyright (C) 2003-2005,2008 David Brownell
+Copyright (C) 2003-2004 Robert Schwebel, Benedikt Spranger
+Copyright (C) 2008 Nokia Corporation
+Copyright (c) 2013 Samsung Electronics Co., Ltd.
+
+It is a program of its own, for the kernel. Its source, with the script that builds it: os/plugins/usbnet/kernel.
+Licensed under the GNU General Public License v2.0. See https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt.

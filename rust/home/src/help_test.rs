@@ -77,7 +77,15 @@ fn every_page_of_settings() {
 #[test]
 fn every_manifest_and_service() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mods = ["mods/home", "mods/realview_wide", "mods/aircraft_list", "forks/analog", "forks/fpvos", "forks/tinkerglass/device/core/display"];
+    let mods = [
+        "mods/home",
+        "mods/realview_wide",
+        "mods/aircraft_list",
+        "mods/update_blocker",
+        "forks/analog",
+        "forks/fpvos",
+        "forks/tinkerglass/device/core/display",
+    ];
     let mut files: Vec<_> = mods.iter().map(|m| root.join(m).join("mod.json")).collect();
     files.push(root.join("mods/home/sim/services.json"));
     for plugin in std::fs::read_dir(root.join("os/plugins")).unwrap() {

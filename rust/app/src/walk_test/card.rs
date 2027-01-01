@@ -6,10 +6,12 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use home_pages::cable_card::{Shown, To};
+use home_pages::clips;
 use home_pages::gallery;
 use home_pages::home::Place;
+use home_pages::recorded_by::Who;
 use home_pages::slot::{Is, CARD};
-use home_ui::Key;
+use home_ui::{Key, Screen};
 
 use super::web::ask;
 use super::{later, press, Air, World};
@@ -170,7 +172,7 @@ fn by_itself(w: &World) {
     w.away("data/tinkerglass/state/usb_card");
 }
 
-/// "SD card over USB" and "Give card to computer": what tgd is asked for, with one that only notes it
+/// "SD card on USB plugged" and "Hand SD card to computer now": what tgd is asked for, with one that only notes it
 pub fn over_usb(w: &World) {
     const TGD: &str = "vendor/tinkerglass/current/bin/tgd";
     const TOLD: &str = "run/tgd_told";
@@ -190,10 +192,10 @@ pub fn over_usb(w: &World) {
     let mut app = page(w, "\n");
     w.put("proc/mounts", &format!("x {CARD} exfat rw 0 0\n"));
     on(&mut app, 2000);
-    assert!(app.cable_card() == Shown { lends: false, can_give: true }, "it stays in the goggles unless chosen otherwise");
+    assert!(app.cable_card() == Shown { lends: false, can_give: true, away: false }, "it stays in the goggles unless chosen otherwise");
     w.put("data/tinkerglass/state/usb_card", "computer");
     app.look_at_card();
-    assert!(app.cable_card() == Shown { lends: true, can_give: true }, "what somebody chose before stays");
+    assert!(app.cable_card() == Shown { lends: true, can_give: true, away: false }, "what somebody chose before stays");
     app.card_over_usb(To::Once);
     assert_eq!(told(), "usb card once\n");
     app.card_over_usb(To::Goggles);
@@ -219,4 +221,55 @@ pub fn over_usb(w: &World) {
     app.card_over_usb(To::Computer);
     assert_eq!(told(), "usb card computer\n");
     [NODE, LENT, CABLE, "proc/mounts", TGD].iter().for_each(|f| w.away(f));
+}
+
+/// Whether the web page's warning says that positions go with the recordings: by what is on the card, and never read while something flies
+pub fn positions(w: &World) {
+    const LATER: &str = "own/OpenOFDM/OFDM_0001.srt";
+    const DJIS: &str = "own/DCIM/100MEDIA/DJI_0102.MOV";
+    let mut app = page(w, "\n");
+    // a card with one of Analog's and a lossless one
+    ["own/DCIM/100MEDIA", "own/OpenOFDM"].iter().for_each(|d| fs::create_dir_all(w.0.join(d)).unwrap());
+    let copy = |from: &str, to: &str| fs::copy(w.0.join(from), w.0.join(to)).unwrap();
+    copy("DCIM/100MEDIA/DJI_0101.MOV", "own/DCIM/100MEDIA/DJI_0101.MOV");
+    copy("OpenOFDM/OFDM_0001.cells", "own/OpenOFDM/OFDM_0001.cells");
+    app.places.card = w.0.join("own/DCIM");
+    let list = clips::load(&app.places.card).list;
+    let analog = list.iter().find(|c| !c.is_beside()).unwrap();
+    app.recordings.by.is_made_of(Who { engine: "analog".into(), ..Who::default() }, analog, &analog.movie(&app.places.card)).unwrap();
+    w.put("proc/mounts", &format!("x {CARD} exfat rw 0 0\n"));
+    // the card is listed again and again while Home is seen
+    app.screen = Screen::unseen(c"home");
+    app.place = Place::Home;
+    let says = |app: &mut App| app.with_home(|h| !h.card.no_positions);
+    assert!(says(&mut app), "nobody has looked");
+    on(&mut app, 8000);
+    assert!(!app.recordings.clips.list.is_empty() && !says(&mut app));
+    app.recordings.clips.total += 1;
+    assert!(says(&mut app), "one that is not in the list");
+    app.recordings.clips.total -= 1;
+    // a lossless one keeps its name
+    w.put(LATER, "1\n00:00:00,000 --> 00:00:01,000\n20:14:05  HDZero R1  12.500000, 7.250000\n\n");
+    on(&mut app, 8000);
+    assert!(says(&mut app));
+    app.place = Place::Service;
+    assert!(says(&mut app), "on the page of the warning, too");
+    w.away(LATER);
+    app.recordings.positions.forget();
+    w.air(Air::Armed);
+    on(&mut app, 8000);
+    assert!(says(&mut app) && app.recordings.positions.lacks_some(&app.recordings.clips.list), "not read in the air");
+    w.air(Air::Nothing);
+    on(&mut app, 8000);
+    assert!(!says(&mut app), "without going to Home");
+    // DJI's own, or one that nobody can tell about
+    app.place = Place::Home;
+    copy("DCIM/100MEDIA/DJI_0102.MOV", DJIS);
+    on(&mut app, 8000);
+    assert!(says(&mut app) && !app.recordings.positions.lacks_some(&app.recordings.clips.list));
+    w.away(DJIS);
+    on(&mut app, 8000);
+    assert!(!says(&mut app));
+    fs::remove_dir_all(w.0.join("own")).unwrap();
+    w.away("proc/mounts");
 }

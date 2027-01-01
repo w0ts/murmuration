@@ -1,3 +1,13 @@
+ELRS Backpack, by FLORIANSV35 and LeoArs06 (https://github.com/FLORIANSV35/tinkerglass-mod-backpack, AGPL-3.0-or-later)
+Changed by w0ts in December 2026; what was changed is listed in README.md
+
+src/osd_file.h               a copy of view/osd_file.h of tinkerglass-mod-analog (AGPL-3.0-or-later)
+src/netmod.h                 what it knows of tinkerglass-mod-network 0.3.2 (AGPL-3.0-or-later); no code of it is in here
+
+The notice of tinkerglass follows unchanged.
+
+===============================================================================
+
 tinkerglass — mod platform for DJI Goggles 3
 Copyright (c) 2026 Zuim
 

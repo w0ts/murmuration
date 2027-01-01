@@ -3,9 +3,22 @@
  *
  * Derived from apoorv1in/fpvDROID native/ar8030/osd.h & native/fpvos/reply_make.h
  * (GPL-2.0-or-later).
- * The length of a type-2 message: Benedikt Kleiner (fpvOS 7490ace). One that goes on in the next packet: wdunn001 (g3-ascent edb4dabb).
+ * A message that goes on in the next packet: wdunn001 (g3-ascent edb4dabb).
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later
+ * Parts of this file are ported from kestrel-gnd, the receiver of fpvOS (https://github.com/gehee/kestrel-gnd):
+ * system/air/unit.hpp, radio/ar8030_link_air.cpp.
+ * Copyright (C) 2026 gehee and the kestrel-gnd contributors.
+ * Those parts are free software under the GNU General Public License, version 3, as published by the Free
+ * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
+ * since 2026-12-28.
+ *
+ * Parts of this file are derived from fpvDROID (https://github.com/apoorv1in/fpvDROID): native/ar8030/osd.h.
+ * Copyright (C) 2026 apoorv1in and the fpvDROID contributors.
+ * Those parts are free software under the GNU General Public License, version 2 or (at your option) any later
+ * version, and come WITHOUT ANY WARRANTY. This mod uses them under version 3; see LICENSES/GPL-3.0-only.txt.
+ * Changed for this mod since 2026-12-17.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only AND GPL-2.0-or-later
  */
 #include "ar8030_osd.h"
 #include "fpvos_video.h"
@@ -19,17 +32,6 @@ static uint8_t crc8_dvb_s2(uint8_t crc, uint8_t v) {
         crc = (uint8_t)((crc & 0x80u) ? (v2 ^ 0xd5u) : v2);
     }
     return crc;
-}
-
-int ar8030_osd_says(const ar8030_osd_screen *s, const char *word) {
-    const size_t n = strlen(word);
-    for (size_t r = 0u; r < (size_t)AR8030_OSD_ROWS; r++)
-        for (size_t c = 0u; c + n <= (size_t)AR8030_OSD_COLS; c++) {
-            size_t k = 0u;
-            while (k < n && s->cell[r][c + k] == (uint8_t)word[k] && !(s->attr[r][c + k] & 3u)) k++;
-            if (k == n) return 1;
-        }
-    return 0;
 }
 
 static int apply_osd_frame(ar8030_osd_parser *p, const uint8_t *payload, size_t size) {

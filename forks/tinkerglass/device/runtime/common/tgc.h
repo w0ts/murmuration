@@ -25,6 +25,17 @@ char *tgc_join(char *out, size_t n, const char *dir, const char *name);
 /* The installed version's directory: TG_CURRENT_DIR when set (by tgd on the flat layout),
  * else the contract's TG_PATH_CURRENT (/vendor/tinkerglass/current). Cached after first call. */
 const char *tgc_current_dir(void);
+/* Modules (tgd/modules.h): <TGC_PATH_MODULES>/<name>/<version>/, and run/<TGC_FILE_MODULES> with what runs */
+#define TGC_PATH_MODULES TG_PATH_DATA_ROOT "/modules"
+/* The module that brings the menu, the console, the hub and the whole core.display: its file <x> stands for the version's core/<x> */
+#define TGC_MODULE_CORE "core"
+#define TGC_FILE_MODULES "modules"
+/* Where an installed file or folder is, by its path in the version ("mods/home/bin/home", "mods/home"): in the folder of the
+ * module that runs, else below tgc_current_dir. Like that one without tgc_path. */
+char *tgc_installed(char *out, size_t n, const char *rel);
+/* The menu and the settings of the base and of every module that runs: run/modules.<file>, made by tgd. 1: out is that file, to be
+ * opened as it is. 0: there is none, the version's own is the whole list. */
+int tgc_modules_list(char *out, size_t n, const char *file);
 /* From now on tgc_path maps the data tree (paths.data_root) to the one versions up to 0.3.0 kept
  * (paths.legacy_data_root), if that is the tree in use: it has a state folder, and data_root has
  * none (a commit moves it over) or 0.3.0 or older is installed (a downgrade or a rollback leaves
@@ -115,9 +126,11 @@ int tgc_valid_token(const char *s, size_t max);  /* [A-Za-z0-9._+-] */
  * One implementation for every reader and writer: the loader's cfg_get, the settings app,
  * core.link and `tgd config`. The schema is the installed version's settings file (from each
  * mod.json's config: "<type>\t<mod>\t<key>\t<default>\t<label>[\t<options>]", a field's
- * "live\t<mod>\t<key>" right after it); the values live in config/<mod>.conf as key=value lines,
+ * "live\t<mod>\t<key>" right after it, then its "unsure\t<mod>\t<key>\t<value>"); the values live in config/<mod>.conf as key=value lines,
  * only those set. A value is checked against its field: an unknown enum option, or a bool or
- * number that is not one, becomes the default; numbers are clamped to their range. */
+ * number that is not one, becomes the default; numbers are clamped to their range.
+ * Unsure is a setting whose file is there but cannot be read, is empty or is damaged anywhere, or whose stored value is
+ * none: somebody may have switched it off. It has its unsure value then, if it has one, else the default. */
 #define TGC_CFG_KEY 40
 #define TGC_CFG_VALUE 96
 typedef struct {
@@ -127,6 +140,8 @@ typedef struct {
     char label[64];
     char opts[1024];                     /* enum: "a|b|c" (16 options of 60 characters); int: "min|max|step[|unit]" */
     int live;
+    int has_unsure;
+    char unsure[TGC_CFG_VALUE];
 } tgc_cfg_field;
 
 /* The fields of one mod (of every mod with NULL), in schema order; how many (at most max), -1
@@ -136,16 +151,22 @@ int tgc_cfg_fields(const char *mod, tgc_cfg_field *out, int max);
 int tgc_cfg_field_get(const char *mod, const char *key, tgc_cfg_field *f);
 /* The checked form of value v; returns 1 if it was replaced by the default. */
 int tgc_cfg_normalize(const tgc_cfg_field *f, const char *v, char *out, size_t n);
-/* The effective value: the stored one (checked) or the default; a key that is not in the schema
+/* The effective value: the stored one (checked), the unsure one or the default; a key that is not in the schema
  * but stored comes back as stored. Its length, or -1 if neither. */
 int tgc_cfg_get(const char *mod, const char *key, char *out, size_t n);
 /* Read up to 32 keys from one config-file revision. Each out[i] holds n bytes. 0, or -1. */
 int tgc_cfg_get_many(const char *mod, int count, const char *const *keys, char *const *out, size_t n);
 /* Store some keys of one mod: checked, other lines kept, atomic, under a lock. A key that is not
  * in the schema is refused (bad names it, errno ENOENT). *reload: a changed key is not live.
+ * A file that cannot be read stays as it is: -1. Of a damaged one a copy is made beside it (.broken) first, and every other
+ * setting with an unsure value gets that in the same write: the new file is whole, and nobody could tell later.
+ * A text with a control character, or that is not UTF-8, is refused (EILSEQ): it would damage the file. A writer that hangs is
+ * waited for 3 s, then nothing is written (ETIMEDOUT).
  * 0, or -1 with errno. */
 int tgc_cfg_set(const char *mod, int count, const char *const *keys, const char *const *values,
                 int *reload, char *bad, size_t badn);
+/* Unfinished files that killed writers left beside the settings and Analog's own files: gone, once no process has that number */
+void tgc_cfg_clear_left(void);
 /* The ids of the mods with settings, '\n'-separated; how many. */
 int tgc_cfg_mods(char *out, size_t n);
 

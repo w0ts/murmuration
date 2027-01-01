@@ -79,6 +79,7 @@ enum fpvos_l1c_cmd {
     FPVOS_L1C_CMD_TX_PWR_SET     = 13,/* a0: freq_khz (0=cur), a1: packed query, a2: 0=apply | 1=dry-run solve */
     FPVOS_L1C_CMD_TX_CAL_SET     = 14,/* a0: lane|(flags<<8)|(rx_dcoc_byp<<16), a1: c_phase|(g_q<<16), a2: dc_i|(dc_q<<16) */
     FPVOS_L1C_CMD_TX_LOOPBACK    = 15,/* zero-emission PA-OFF internal RFIC1 TX->RX loopback burst (0x5200c814==0) */
+    FPVOS_L1C_CMD_SET_ANT_SW     = 16,/* a0: Bank 2 RX SPDT byte (bits[5:0]), a1: 0=keep | 1=write HW now, a2: 0 */
 };
 
 enum fpvos_l1c_state {
@@ -103,6 +104,13 @@ enum fpvos_l1c_status {
 #define FPVOS_L1C_GAIN_STAY  0x7ffffffe
 /* Optional bit in CMD_TUNE / CMD_SET_RATE a1: request Door 2 planar 16-bit 4-ant DMA. */
 #define FPVOS_L1C_FLAG_DOOR2 (1u << 16)
+/* With it, at 44.8 MS/s: the long ring (FPVOS_L1C_DOOR2_RING_LONG), which holds a whole burst of 40 MHz. */
+#define FPVOS_L1C_FLAG_LONG  (1u << 17)
+
+/* chip0_41: what DJI's firmware left in register 0x41 of the first RF chip, bank 5 in bits [7:0], bank 6 in [15:8], and whether bank 6 is tuned
+ * like that. The host may change that bit before a tune (bench) */
+#define FPVOS_L1C_CHIP0_AS_DJI (1u << 16)
+#define FPVOS_L1C_CHIP0_READ   (1u << 17)
 
 struct fpvos_l1c_mbox {
     uint32_t magic;            /* +0x00: FPVOS_L1C_MAGIC ('PF1L') */
@@ -140,17 +148,18 @@ struct fpvos_l1c_mbox {
     uint32_t dcoc_valid_mask;  /* +0x9c: bit a = antenna a analog DCOC calibrated */
     uint32_t dcoc_before_rms;  /* +0xa0: pre-cal packed 4x uint8 |DC_I|+|DC_Q| */
     uint32_t dcoc_after_rms;   /* +0xa4: post-cal packed 4x uint8 |DC_I|+|DC_Q| */
-    uint32_t ring_base;        /* +0xa8: active IQ_RING_BASE (default 0x732f0000) */
+    uint32_t ring_base;        /* +0xa8: active IQ_RING_BASE (default 0x732e0000) */
     uint32_t ring_len;         /* +0xac: active IQ ring bytes */
     uint32_t rx_power[4];      /* +0xb0..+0xbf: mean 12-bit I^2+Q^2 from IQ_RING (0 during TX ms) */
     uint32_t door2_en;         /* +0xc0: 1 when Door 2 (0x52110000) 4-ant planar 16-bit DMA is active */
-    uint32_t door2_lane_stride;/* +0xc4: planar byte stride between adjacent antenna rings (179200 B) */
-    uint32_t door2_ring_words; /* +0xc8: planar 32-bit complex samples per antenna ring (44800) */
+    uint32_t door2_lane_stride;/* +0xc4: planar byte stride between adjacent antenna rings (286720 B) */
+    uint32_t door2_ring_words; /* +0xc8: planar 32-bit complex samples per antenna ring (44800, or 71680: FPVOS_L1C_FLAG_LONG) */
     uint32_t hw_power[4];      /* +0xcc..+0xdb: live 24-bit RXDFE_LANE+0x40 MMIO power readbacks */
     uint32_t hw_clip[4];       /* +0xdc..+0xeb: latest RXDFE stat[11] clip flag[31] + sat count[15:0] */
     uint32_t door2_wr0;        /* +0xec: DOOR2_WR_CNT baseline latched at arm (0x521100e4 is free-running) */
     uint32_t lpf_check[2];     /* +0xf0..+0xf7: per port, RX LPF code written | read back from banks 5, 6 << 8, 16 | the ADC's filter bypassed << 24 */
-    uint32_t fem_lna_mask;     /* +0xf8: bits[3:0] external FEM LNA ON mask (0=bypassed), bits[15:8] live Bank 1 RX byte */
+    uint32_t fem_lna_mask;     /* +0xf8: bits[3:0] FEM LNA ON mask, bits[15:8] live Bank 1 RX, bits[23:16] live Bank 2 RX */
+    uint32_t chip0_41;         /* +0xfc: FPVOS_L1C_CHIP0_*. Goggles 3 only */
 };
 
 _Static_assert(offsetof(struct fpvos_l1c_mbox, req_seq)  == 0x10u, "req_seq offset");
@@ -160,7 +169,7 @@ _Static_assert(offsetof(struct fpvos_l1c_mbox, rx_power) == 0xb0u, "rx_power off
 _Static_assert(offsetof(struct fpvos_l1c_mbox, door2_en) == 0xc0u, "door2_en offset");
 _Static_assert(sizeof(struct fpvos_l1c_mbox) <= 0x100u, "mailbox fits 256 B DTCM header");
 
-/* Extended TX power solver, live SCP thermal, calibration, and duty-cycle telemetry
+/* Extended TX power solver, live SARADC thermal, calibration, and duty-cycle telemetry
  * published at L1C DTCM 0x20000100 (AP global 0x71200100). */
 struct fpvos_l1c_tx_tlm {
     uint32_t magic;         /* +0x00: FPVOS_L1C_TX_TLM_MAGIC ('TXP1') */
@@ -361,12 +370,21 @@ static inline uint8_t fpvos_l1c_vstep_to_lut(uint32_t vstep, int32_t trim_steps,
     return (uint8_t)idx;
 }
 
-/* Patch non-PA Bank 1 (opcode 0x29) words in a cold-switching RFC TX descriptor copy so every TX burst
+/* Patch Bank 1 (opcode 0x29) words in a cold-switching RFC TX descriptor copy so every TX burst
  * drops/restores into the live per-antenna FEM LNA bypass state (`fem_b1_rx`) instead of static 0x4b.
- * Leaves any FEM PA-ON word (f0==5 or f1==5) untouched. */
+ * Supports Ch0 (FEM#0 0x14), Ch1 (FEM#1 0xa0), and dual 2T (FEM#0+FEM#1 0xb4) bursts cleanly. */
 static inline void fpvos_l1c_rfc_patch_fem_rx(uint32_t *desc, uint32_t n, uint8_t fem_b1_rx) {
     if (!desc || !fem_b1_rx) return;
-    uint8_t fem1_off = (uint8_t)(fem_b1_rx & ~0x1cu);
+    uint8_t tx_fem_mask = 0u;
+    for (uint32_t i = 0u; i < n; i++) {
+        uint32_t w = desc[i];
+        if ((w >> 24) != 0x29u) continue;
+        uint32_t val = (w >> 16) & 0xffu;
+        if (((val >> 2) & 0x07u) == 5u) tx_fem_mask |= 0x1cu;
+        if (((val >> 5) & 0x07u) == 5u) tx_fem_mask |= 0xe0u;
+    }
+    if (tx_fem_mask == 0u) tx_fem_mask = 0x1cu;
+    uint8_t fem1_off = (uint8_t)(fem_b1_rx & ~tx_fem_mask);
     for (uint32_t i = 0u; i < n; i++) {
         uint32_t w = desc[i];
         if ((w >> 24) != 0x29u) continue;
@@ -374,16 +392,92 @@ static inline void fpvos_l1c_rfc_patch_fem_rx(uint32_t *desc, uint32_t n, uint8_
         uint32_t f0 = (val >> 2) & 0x07u;
         uint32_t f1 = (val >> 5) & 0x07u;
         if (f0 == 5u || f1 == 5u) {
-            /* Keep FEM#0 TX (0x14) and ANT0/1/3 live bypass bits while PA is on */
-            uint8_t tx_v = (f0 == 5u) ? (uint8_t)((fem_b1_rx & ~0x1cu) | 0x14u)
-                                      : (uint8_t)((fem_b1_rx & ~0xe0u) | 0xa0u);
+            uint8_t tx_v = fem_b1_rx;
+            if (f0 == 5u) tx_v = (uint8_t)((tx_v & ~0x1cu) | 0x14u);
+            if (f1 == 5u) tx_v = (uint8_t)((tx_v & ~0xe0u) | 0xa0u);
             desc[i] = (w & 0xff00ffffu) | ((uint32_t)tx_v << 16);
-        } else if (f0 == 0u && (val & 0xe3u) != 0u) {
-            /* Cold-switch intermediate word (FEM#0 off, other chains stay in live RX/bypass state) */
-            desc[i] = (w & 0xff00ffffu) | ((uint32_t)fem1_off << 16);
-        } else if (val != 0u) {
-            /* Post-TX RX restore word */
-            desc[i] = (w & 0xff00ffffu) | ((uint32_t)fem_b1_rx << 16);
+        } else {
+            int is_drop = ((tx_fem_mask == 0x1cu && f0 == 0u && (val & 0xe3u) != 0u) ||
+                           (tx_fem_mask == 0xe0u && f1 == 0u && (val & 0x1fu) != 0u) ||
+                           (tx_fem_mask == 0xfcu && f0 == 0u && f1 == 0u && (val & 0x03u) != 0u));
+            if (is_drop) {
+                desc[i] = (w & 0xff00ffffu) | ((uint32_t)fem1_off << 16);
+            } else if (val != 0u) {
+                desc[i] = (w & 0xff00ffffu) | ((uint32_t)fem_b1_rx << 16);
+            }
+        }
+    }
+}
+
+/* Patch the post-TX Bank 2 SPDT (opcode 0x2a) RX-restore word in a cold-switching RFC TX descriptor
+ * copy so every TX burst returns to L1C's live RX antenna routing (`fem_b2_rx`, bits[5:0] only). */
+static inline void fpvos_l1c_rfc_patch_fem_rx_b2(uint32_t *desc, uint32_t n, uint8_t fem_b2_rx) {
+    if (!desc) return;
+    uint32_t rx_b2 = (uint32_t)(fem_b2_rx & 0x3fu);
+    int seen_pa = 0;
+    for (uint32_t i = 0u; i < n; i++) {
+        uint32_t w = desc[i];
+        uint32_t op = w >> 24;
+        if (op == 0x29u) {
+            uint32_t val = (w >> 16) & 0xffu;
+            if (((val >> 2) & 0x07u) == 5u || ((val >> 5) & 0x07u) == 5u) seen_pa = 1;
+        } else if (op == 0x2au && seen_pa) {
+            desc[i] = (w & 0xff00ffffu) | (rx_b2 << 16);
+        }
+    }
+}
+
+/* Dynamically select TX chain mask (want_cm = 1: Ch0, 2: Ch1, 3: 2T-CDD) and TX SPDT Bank 2
+ * routing (tx_b2 bits [1:0]; the N3 has none) in a 2-chain superset RFC TX program copy.
+ * fem_tx: the amplifier pins for want_cm, FPVOS_FEM_5G_TX_OF().
+ * Must be called BEFORE fpvos_l1c_rfc_patch_fem_rx() and BEFORE the L1C safety gate, which
+ * still independently verifies SPI words, cold-switching, PA/TXDFE match, and gain caps. */
+static inline void fpvos_l1c_rfc_select_tx_route(uint32_t *spi, uint32_t sc,
+                                                 uint32_t *desc, uint32_t dc,
+                                                 uint32_t base_lane,
+                                                 uint32_t want_cm, uint32_t fem_tx, uint8_t tx_b2, uint8_t rx_b2) {
+    if (!spi || !desc || want_cm == 0u || (want_cm & ~3u) != 0u) return;
+    uint32_t bank = 0u, bcast = 0u;
+    for (uint32_t i = 0u; i < sc; i++) {
+        uint32_t w = spi[i];
+        if (w > 0xffffu) { i++; continue; }
+        if (w == 0x0780u) continue;
+        uint32_t reg = w >> 8, val = w & 0xffu;
+        if (reg == 0x7cu) { bank = val; continue; }
+        if (reg == 0x78u) { bcast = val; continue; }
+        if (bank == 0u && bcast == 0u) {
+            if (!(want_cm & 1u)) {
+                if (reg == 0x10u && val == 0x07u) spi[i] = 0x1000u;
+                else if (reg == 0x16u && val == 0x6bu) spi[i] = 0x160fu;
+                else if (reg == 0x17u) spi[i] = 0x1700u;
+            }
+            if (!(want_cm & 2u)) {
+                if (reg == 0x38u && val == 0x07u) spi[i] = 0x3800u;
+                else if (reg == 0x3eu && val == 0x6bu) spi[i] = 0x3e0fu;
+                else if (reg == 0x3fu) spi[i] = 0x3f00u;
+            }
+        }
+    }
+    const uint32_t want_lanes = (want_cm << base_lane) << 18;
+    const uint32_t b2_tx = ((uint32_t)(rx_b2 & 0x3fu) & ~want_cm) | ((uint32_t)tx_b2 & want_cm);
+    int seen_pa = 0;
+    for (uint32_t i = 0u; i < dc; i++) {
+        uint32_t w = desc[i];
+        uint32_t op = w >> 24;
+        if (op == 0x29u) {
+            uint32_t val = (w >> 16) & 0xffu;
+            uint32_t f0 = (val >> 2) & 0x07u;
+            uint32_t f1 = (val >> 5) & 0x07u;
+            if (f0 == 5u || f1 == 5u) {
+                desc[i] = (w & 0xff00ffffu) | ((fem_tx & 0xffu) << 16);
+                seen_pa = 1;
+            }
+        } else if (op == 0x2au && !seen_pa) {
+            desc[i] = (w & 0xff00ffffu) | (b2_tx << 16);
+        } else if ((w & 0xff800000u) == 0x38800000u ||
+                   (w & 0xff030000u) == 0x30010000u ||
+                   (w & 0xff030000u) == 0x30000000u) {
+            desc[i] = (w & ~(0x0fu << 18)) | want_lanes;
         }
     }
 }
@@ -406,29 +500,43 @@ static inline uint32_t fpvos_l1c_lpf_cap(uint32_t rc_code, uint32_t mult) {
     return (uint32_t)c;
 }
 
-/* Parse factory Band-4 per-antenna flatness trims from stripped amt.bin payload (loaded at 0x73005000).
+/* Parse factory Band-4 per-antenna flatness trims from stripped amt.bin payload (loaded at 0x73005000)
+ * for `n_ants` physical antennas (up to 6 on Goggles 3: ANT0..5).
+ * Each bin holds a pair of bytes: LNA on (bypassed==0), then LNA bypassed (bypassed!=0).
  * Returns 1 if payload looks valid, 0 if blank/unloaded (trims set to 0). */
-static inline int fpvos_l1c_parse_amt_trims(const volatile uint8_t *amt_payload, uint32_t freq_mhz,
-                                            int8_t trim_out[4]) {
-    for (unsigned a = 0u; a < 4u; a++) trim_out[a] = 0;
+static inline int fpvos_l1c_parse_amt_trims_n(const volatile uint8_t *amt_payload, uint32_t freq_mhz,
+                                              int bypassed, unsigned n_ants, int8_t *trim_out) {
+    if (!trim_out || n_ants == 0u) return 0;
+    if (n_ants > 6u) n_ants = 6u;
+    for (unsigned a = 0u; a < n_ants; a++) trim_out[a] = 0;
     if (!amt_payload) return 0;
     uint32_t nonzero = 0u;
-    for (unsigned i = 0u; i < 4u; i++) nonzero |= amt_payload[0x7cu + i];
+    for (unsigned i = 0u; i < n_ants; i++) nonzero |= amt_payload[0x7cu + i];
     if (nonzero == 0u) return 0;
     int32_t df = (int32_t)freq_mhz - 5725;
     if (df < 0) df = 0;
-    for (unsigned a = 0u; a < 4u; a++) {
+    for (unsigned a = 0u; a < n_ants; a++) {
         uint8_t step = amt_payload[0x7cu + a];
         if (step == 0u) step = 20u;
         int32_t idx = (step == 10u) ? (df / 10) : ((df / (int32_t)step) * ((int32_t)step / 10) + 1);
         if (idx < 0)  idx = 0;
         if (idx > 14) idx = 14;
-        int8_t t = (int8_t)amt_payload[0x608u + a * 30u + (uint32_t)idx * 2u];
+        int8_t t = (int8_t)amt_payload[0x608u + a * 30u + (uint32_t)idx * 2u + (bypassed ? 1u : 0u)];
         if (t < -12) t = -12;
         if (t >  12) t =  12;
         trim_out[a] = t;
     }
     return 1;
+}
+
+/* The trims with the external amplifier on: the first byte of each pair. The second is for the bypassed state. */
+static inline int fpvos_l1c_parse_amt_trims_lna(const volatile uint8_t *amt_payload, uint32_t freq_mhz,
+                                                int bypassed, int8_t trim_out[4]) {
+    return fpvos_l1c_parse_amt_trims_n(amt_payload, freq_mhz, bypassed, 4u, trim_out);
+}
+static inline int fpvos_l1c_parse_amt_trims(const volatile uint8_t *amt_payload, uint32_t freq_mhz,
+                                            int8_t trim_out[4]) {
+    return fpvos_l1c_parse_amt_trims_lna(amt_payload, freq_mhz, 0, trim_out);
 }
 
 struct fpvos_l1c_rxdfe_cfg {
@@ -547,23 +655,15 @@ static inline uint32_t fpvos_l1c_rxdfe_d34(uint32_t shift_6db) {
 #define FPVOS_L1C_DOOR2_D28_NCO_CONT   (1u << 29)
 #define FPVOS_L1C_DOOR2_BURST_5M       0x0100u
 #define FPVOS_L1C_DOOR2_BURST_20M      0x0400u
-#define FPVOS_L1C_DOOR2_LANE_STRIDE    179200u /* 4 x 11,200 x 4 B = 0x2bc00 B per antenna */
+#define FPVOS_L1C_DOOR2_LANE_STRIDE    286720u /* from one antenna's ring to the next: room for the long one */
 #define FPVOS_L1C_DOOR2_RING_WORDS     44800u  /* 4 x 11,200 32-bit complex samples per antenna */
+#define FPVOS_L1C_DOOR2_RING_LONG      71680u  /* 1.6 ms at 44.8 MS/s: more than a burst of 40 MHz (Door 2 takes it: goggles, 2026-12-29) */
 
 /* The rates it runs at. An antenna's ring holds 4 ms at 11.2 MS/s, 2 at 22.4 and 1 at 44.8; the latter two are for the bench's
- * recorder only so far (S2_WIDE_QUAD), and were not run before 2026-12-25. */
+ * recorder only so far (S2_WIDE_QUAD), and were not run before 2026-12-25. With FPVOS_L1C_FLAG_LONG the ring at 44.8 MS/s is
+ * FPVOS_L1C_DOOR2_RING_LONG samples, 1.6 ms: the link's, at 40 MHz. */
 static inline int fpvos_l1c_door2_rate(uint32_t rate_mode) {
     return rate_mode == FPVOS_L1C_RATE_11M2 || rate_mode == FPVOS_L1C_RATE_22M4 || rate_mode == FPVOS_L1C_RATE_44M8;
-}
-
-/* What the main loop does about the receive rate the AP asks for. Nothing during a burst: the start sequence takes the
- * sequencer from the TX program and puts FEM#0 to RX, while RFIC1 still transmits and nothing is left to switch it off. */
-enum fpvos_l1c_rate_step { FPVOS_L1C_RATE_KEEP = 0, FPVOS_L1C_RATE_TO_FAST, FPVOS_L1C_RATE_TO_SLOW };
-static inline enum fpvos_l1c_rate_step fpvos_l1c_rate_switch(uint32_t tx_active, uint32_t want_fast, uint32_t rate_mode) {
-    if (tx_active) return FPVOS_L1C_RATE_KEEP;
-    if (want_fast && rate_mode == FPVOS_L1C_RATE_15M36) return FPVOS_L1C_RATE_TO_FAST;
-    if (!want_fast && rate_mode == FPVOS_L1C_RATE_11M2) return FPVOS_L1C_RATE_TO_SLOW;
-    return FPVOS_L1C_RATE_KEEP;
 }
 
 static inline uint32_t fpvos_l1c_door2_ctl(uint32_t ant_mask, uint32_t burst_code) {
@@ -687,14 +787,21 @@ static inline uint32_t fpvos_l1c_tx_ramp_tap(uint32_t i) {
  *     unconditional both-chain TX-off & RX-restore at end of SPI program
  *   - fpvos_sched_desc_safe(): cold-switching invariant (no SPDT switch while PA ON),
  *     no simultaneous TX+RX on same FEM, unconditional PA-OFF & TXDFE-STOP. */
+static inline int fpvos_l1c_tx_safety_check_pair(const uint32_t *spi, uint32_t sc,
+                                                 const uint32_t *desc, uint32_t dc,
+                                                 uint32_t burst_ticks,
+                                                 uint8_t max_ch0, uint8_t max_ch1) {
+    if (sc < 2u || sc > 64u || dc < 5u || dc > 32u) return 0;
+    if (burst_ticks == 0u || burst_ticks > FPVOS_L1C_MAX_BURST_TICKS) return 0;
+    if (!fpvos_sched_spi_safe_pair(spi, sc, max_ch0, max_ch1)) return 0;
+    if (desc && !fpvos_sched_desc_safe(desc, dc, FPVOS_L1C_MAX_BURST_TICKS)) return 0;
+    return 1;
+}
+
 static inline int fpvos_l1c_tx_safety_check_ex(const uint32_t *spi, uint32_t sc,
                                                const uint32_t *desc, uint32_t dc,
                                                uint32_t burst_ticks, uint8_t max_gain) {
-    if (sc < 2u || sc > 64u || dc < 5u || dc > 32u) return 0;
-    if (burst_ticks == 0u || burst_ticks > FPVOS_L1C_MAX_BURST_TICKS) return 0;
-    if (!fpvos_sched_spi_safe_ex(spi, sc, max_gain)) return 0;
-    if (desc && !fpvos_sched_desc_safe(desc, dc, FPVOS_L1C_MAX_BURST_TICKS)) return 0;
-    return 1;
+    return fpvos_l1c_tx_safety_check_pair(spi, sc, desc, dc, burst_ticks, max_gain, max_gain);
 }
 
 static inline int fpvos_l1c_tx_safety_check(const uint32_t *spi, uint32_t sc,

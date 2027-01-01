@@ -95,6 +95,12 @@ pub struct Info {
     /// See [`Info::before_network`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub before_network: bool,
+    /// See [`Info::guards_network`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guards_network: bool,
+    /// See [`Info::uses_network`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uses_network: bool,
     /// See [`Info::follows`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub follows: Vec<String>,
@@ -118,6 +124,8 @@ impl Info {
             reads_card: false,
             sends_screen: false,
             before_network: false,
+            guards_network: false,
+            uses_network: false,
             follows: vec![],
         }
     }
@@ -152,6 +160,19 @@ impl Info {
     /// status, and again when this is switched on later. A status that does not come holds it up for a while only.
     pub fn before_network(mut self) -> Self {
         self.before_network = true;
+        self
+    }
+    /// It watches over the network. Whoever starts the network, and whenever: when the user wants this one (switched on, or Auto-start
+    /// and not switched off by hand) and it does not run, it is started first, and the network waits for it. One that fails or does
+    /// not come holds the network up for a while only; it is `failed` then, and each start of the network tries it once more.
+    pub fn guards_network(mut self) -> Self {
+        self.guards_network = true;
+        self
+    }
+    /// It serves the network while there is one, and also runs without. Switched on, it brings the network up, too; it neither waits for it nor
+    /// ends with it.
+    pub fn uses_network(mut self) -> Self {
+        self.uses_network = true;
         self
     }
     /// It works for these others: it is on while one of them is, and has no switch and no start at power-on of its own. When it ends by
@@ -197,6 +218,9 @@ pub struct Setting {
     /// When that setting is emptied, this one is forgotten too.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub goes_with: String,
+    /// See [`Setting::unsure`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsure: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -246,6 +270,7 @@ impl Setting {
             help: String::new(),
             only_with: vec![],
             goes_with: String::new(),
+            unsure: None,
         }
     }
     pub fn help(mut self, text: &str) -> Self {
@@ -259,6 +284,12 @@ impl Setting {
     /// For the password of a name: nothing of it stays when the user empties the name.
     pub fn goes_with(mut self, key: &str) -> Self {
         self.goes_with = key.into();
+        self
+    }
+    /// Its value while nobody can tell what the user chose, because that is damaged or cannot be read. For one whose default opens, sends
+    /// or records something: the user may have closed it. Goggles where nothing was chosen yet have the default.
+    pub fn unsure(mut self, value: &str) -> Self {
+        self.unsure = Some(value.into());
         self
     }
     /// Whether the core may store this value.
@@ -343,6 +374,9 @@ pub struct Trusted {
 
 pub type Settings = BTreeMap<String, String>;
 
+/// See [`Core::is_network_off`].
+pub const NETWORK_OFF_KEY: &str = "network.off";
+
 /// What a plugin can ask of the core.
 pub struct Core {
     out: wire::Out,
@@ -390,6 +424,11 @@ impl Core {
     /// `None`: there is no network now.
     pub fn network(&self) -> Option<&Network> {
         self.network.as_ref()
+    }
+    /// With [`Info::uses_network`]: it is off, not only out of reach. Of a change [`Plugin::setting`] hears, as
+    /// [`NETWORK_OFF_KEY`].
+    pub fn is_network_off(&self) -> bool {
+        self.is_on(NETWORK_OFF_KEY)
     }
     /// For the plugin that makes the network ([`Info::gives`]): everyone else learns about it from the core.
     pub fn give_network(&mut self, network: Option<Network>) {

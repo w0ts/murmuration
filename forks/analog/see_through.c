@@ -14,7 +14,8 @@
  * the service starts, the view is turned off with the tap's own toggle, and analog waits until VstManager
  * tells the UI that it is off. A view that stays on refuses analog. A tap that was let through shortly before is not
  * seen in that state yet: DJI says "on" only 0.9 s later (2026-12-28), and it works off taps one after the other. So
- * analog waits TAP_MS after the last one, and after each change that comes of them, before it believes the state.
+ * analog waits TAP_MS after the last one, and after each change that comes of them, before it believes the state. Not after one tap
+ * alone that closed an open view, core.display's when Home makes way: the view is off then, and nothing else is on its way.
  *
  * A view that DJI opens by itself over analog's picture has no plane (cv_bare): no tap closes it while analog runs, and
  * analog does not close it either, but asks the User to.
@@ -118,6 +119,7 @@ static int64_t mono_ms(void)
 static int g_state, g_type = -1;        /* as last pushed; -1: not yet */
 static int64_t g_off_at;
 static int64_t g_tap_at;                /* the last tap that was let through */
+static int64_t g_shuts;                 /* the same, when the view was open and no other tap on its way: it only closes. 0: not so */
 static void *g_vlv;                     /* its manager, from a tap */
 static int g_ready;                     /* DJI's own code has begun: before that its getInstance() is not ours to call */
 static gate_t g_gate;                   /* entry worker */
@@ -175,7 +177,9 @@ static void pushed_state(int state, int result, const char *what, int decides)
     const int was = __atomic_exchange_n(&g_state, state, __ATOMIC_RELAXED);
     const int64_t now = mono_ms();
     const int64_t tap_at = __atomic_load_n(&g_tap_at, __ATOMIC_RELAXED);
-    if (!state != !was && tap_at && now - tap_at < TAP_MS) __atomic_store_n(&g_tap_at, now, __ATOMIC_RELAXED);   /* another may still wait in DJI's hands */
+    const int shut = !state && was && tap_at && __atomic_exchange_n(&g_shuts, 0, __ATOMIC_RELAXED) == tap_at;
+    if (shut) __atomic_store_n(&g_tap_at, 0, __ATOMIC_RELAXED);
+    else if (!state != !was && tap_at && now - tap_at < TAP_MS) __atomic_store_n(&g_tap_at, now, __ATOMIC_RELAXED);   /* another may still wait in DJI's hands */
     if (!state && was) __atomic_store_n(&g_off_at, now, __ATOMIC_RELAXED);
     cam_pushed(state != 0, now);
 }
@@ -223,12 +227,17 @@ long _ZN10VstManager15pushVstTypeToEWE19LIVEVIEW_VST_TYPE_t(void *self, int type
 
 /* ---- the tap ---- */
 
+static int vst_open(void);
+
 static int dropped(const char *what)
 {
     if (!H) return 0;
     const int analog = stock_ui_analog();
-    if (!analog && !gate_busy(&g_gate, mono_ms())) {
-        __atomic_store_n(&g_tap_at, mono_ms(), __ATOMIC_RELAXED);
+    const int64_t now = mono_ms(), before = __atomic_load_n(&g_tap_at, __ATOMIC_RELAXED);
+    if (!analog && !gate_busy(&g_gate, now)) {
+        const int alone = !before || now - before >= TAP_MS;
+        __atomic_store_n(&g_shuts, alone && vst_open() ? now : 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_tap_at, now, __ATOMIC_RELAXED);
         return 0;
     }
     TG_LOG(H, TG_INFO, "a tap for DJI's %s ignored: %s", what, analog ? "analog has the video plane" : "analog is starting");

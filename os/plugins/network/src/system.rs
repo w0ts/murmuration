@@ -2,6 +2,7 @@
 
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Write};
+use std::net::Ipv4Addr;
 use std::os::unix::fs::{chown, fchown, DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -105,14 +106,18 @@ impl System {
         file.is_ok_and(|f| flock(f, FlockOperation::NonBlockingLockExclusive).is_err())
     }
 
-    /// For the hotspot: `channel`, or the radio's while ELRS Backpack runs. 5 GHz stays as it was chosen.
-    pub fn channel_beside_backpack(&self, channel: i32) -> i32 {
+    /// ELRS Backpack runs on the same chip.
+    pub fn is_beside_backpack(&self) -> bool {
         let said = fs::read_to_string(self.folder.with_file_name(BESIDE)).unwrap_or_default();
         let pid = said.lines().find_map(|l| l.strip_prefix("pid="));
-        let runs = pid.is_some_and(|p| {
+        pid.is_some_and(|p| {
             p.bytes().all(|b| b.is_ascii_digit()) && !p.is_empty() && self.proc().join(p).exists()
-        });
-        if runs && channel <= LAST_ON_2_4 {
+        })
+    }
+
+    /// For the hotspot: `channel`, or the radio's while ELRS Backpack runs. 5 GHz stays as it was chosen.
+    pub fn channel_beside_backpack(&self, channel: i32) -> i32 {
+        if channel <= LAST_ON_2_4 && self.is_beside_backpack() {
             BESIDE_CHANNEL
         } else {
             channel
@@ -170,6 +175,11 @@ impl System {
         None
     }
 
+    /// Else a driver is loaded for it.
+    pub fn has_interface(&self) -> bool {
+        self.interface().is_some()
+    }
+
     /// The Wi-Fi interface with the lowest number.
     fn interface(&self) -> Option<String> {
         let all = fs::read_dir(self.root.join("sys/class/net"))
@@ -211,12 +221,13 @@ impl System {
     }
 
     /// The interface, with its driver loaded when it is not there yet. From here on it is ours.
-    pub fn take_interface(&self) -> Done<String> {
+    /// `may_load` is asked before each driver, and may take its time.
+    pub fn take_interface(&self, may_load: impl Fn() -> Done<()>) -> Done<String> {
         let name = match self.interface() {
             Some(name) => name,
             None => {
                 self.board_file()?;
-                self.load_driver()?;
+                self.load_driver(may_load)?;
                 self.wait_for_interface()?
             }
         };
@@ -237,11 +248,16 @@ impl System {
         }
     }
 
-    fn load_driver(&self) -> Done<()> {
+    fn load_driver(&self, may_load: impl Fn() -> Done<()>) -> Done<()> {
         let modules = self.root.join("system/lib/modules");
         for (name, longest) in [(DRIVER_NEEDS, STEP), (DRIVER, APPEARS)] {
             let loaded = |name| self.root.join("sys/module").join(name).exists();
-            if !loaded(DRIVER) && !loaded(name) {
+            let is_needed = || !self.has_interface() && !loaded(DRIVER) && !loaded(name);
+            if is_needed() {
+                may_load()?;
+            }
+            // DJI's software may have loaded it meanwhile
+            if is_needed() {
                 self.step(
                     self.program("insmod")
                         .arg(modules.join(name).with_extension("ko")),
@@ -294,6 +310,29 @@ impl System {
         ))
     }
 
+    /// While `work` runs, `to` alone is reached through this router. The way is taken back also when this was stopped.
+    pub fn with_route<T>(
+        &self,
+        to: Ipv4Addr,
+        router: Ipv4Addr,
+        interface: &str,
+        work: impl FnOnce() -> Done<T>,
+    ) -> Done<T> {
+        let (to, router) = (format!("{to}/32"), router.to_string());
+        let route = |what| ["route", what, &to, "via", &router, "dev", interface];
+        // its own words name the router's address
+        self.ip(&route("replace")).map_err(|fault| match fault {
+            Fault::Stopped => Fault::Stopped,
+            _ => Fault::new(CANNOT, "no way to the time server"),
+        })?;
+        let done = work();
+        let mut back = self.program("ip");
+        if let Ok(Err(_)) = run(back.args(route("del")), RESET, &Stop::default()) {
+            eprintln!("the way to the time server stays");
+        }
+        done
+    }
+
     /// `Err`: why the driver did not take it.
     pub fn roaming_off(&self, interface: &str) -> Done<Result<(), String>> {
         let mut iw = self.program("iw");
@@ -303,6 +342,11 @@ impl System {
 
     pub fn switch_on(&self, interface: &str) -> Done<()> {
         self.ip(&["link", "set", interface, "up"]).map(drop)
+    }
+
+    /// Ends a scan, too.
+    pub fn switch_off(&self, interface: &str) -> Done<()> {
+        self.ip(&["link", "set", interface, "down"]).map(drop)
     }
 
     /// Leaves nothing of ours, also of a run that was ended by force. The interface is only touched when it was ours and
@@ -454,4 +498,29 @@ fn create_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .create_new(true)
         .open(path)?
         .write_all(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_way_that_fails_leaves_no_address_in_the_log() {
+        let root = std::env::temp_dir().join(format!("tg-way-{}", std::process::id()));
+        fs::create_dir_all(root.join("system/bin")).unwrap();
+        let system = System {
+            root: root.clone(),
+            folder: root.join("run/network"),
+            name: String::new(),
+            stop: Stop::default(),
+        };
+        // no `ip` is there
+        let (to, router) = (Ipv4Addr::new(192, 0, 2, 1), Ipv4Addr::new(192, 0, 2, 2));
+        let done = system.with_route(to, router, "wlan0", || Ok(()));
+        fs::remove_dir_all(&root).unwrap();
+        let Err(Fault::Failed(_, log)) = done else {
+            panic!("it cannot work")
+        };
+        assert_eq!(log, "no way to the time server");
+    }
 }

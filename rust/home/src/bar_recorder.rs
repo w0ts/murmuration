@@ -1,10 +1,12 @@
-//! Up over the picture: the recorder. No card in it, but it says why nothing can be recorded on that.
+//! Up over the picture: the recorder, and behind it the goggles' own tiles. No card in it, but it says why nothing can be recorded on
+//! that.
 
 use home_ui::Key;
 
 use crate::auto_record;
 use crate::bar::{Bar, Flight, Row, DIM, NOT_SAVED};
 use crate::channels::Source;
+use crate::display_tiles;
 use crate::field::Field;
 use crate::fleet::Fleet;
 use crate::home::Wish;
@@ -49,7 +51,7 @@ fn record_tile(f: &Flight, b: &Bar) -> Tile {
 pub fn row(f: &Flight, b: &Bar) -> Row {
     let mut tiles = vec![record_tile(f, b)];
     if let Some(fleet) = f.fleet {
-        let value = fleet.record.of(f.craft.source).said();
+        let value = fleet.record.of(f.craft.source, f.backpack).said();
         tiles.push(Tile { id: BY_ITSELF, label: "Auto-record".into(), value: value.into(), steps: true, ..Tile::default() });
     }
     let format = setting(f, "recording");
@@ -57,6 +59,7 @@ pub fn row(f: &Flight, b: &Bar) -> Row {
         let value = if format.value == LOSSLESS { "Best quality".into() } else { format.word().into() };
         tiles.push(Tile { id: FORMAT, label: "DVR format".into(), value, steps: true, ..Tile::default() });
     }
+    tiles.extend(f.display.into_iter().flat_map(display_tiles::tiles));
     let keys = match tiles.get(b.at) {
         _ if b.at == 0 && b.recorder.on => "OK: stop. Back: close",
         _ if b.at == 0 => "OK: start. Back: close",
@@ -67,9 +70,12 @@ pub fn row(f: &Flight, b: &Bar) -> Row {
 }
 
 pub fn step(f: &Flight, t: &Tile, up: bool) -> Vec<Wish> {
+    if let Some(wish) = display_tiles::step(t, up) {
+        return vec![wish];
+    }
     if t.id == BY_ITSELF {
         let next = |fleet: &Fleet| {
-            let record = auto_record::turn_flying(fleet.record, f.craft.source, if up { Key::Right } else { Key::Left });
+            let record = auto_record::turn_flying(fleet.record, f.craft.source, if up { Key::Right } else { Key::Left }, f.backpack);
             Wish::Keep(Box::new(Fleet { record, ..fleet.clone() }))
         };
         return f.fleet.map(next).into_iter().collect();
@@ -117,8 +123,8 @@ fn record(f: &Flight, b: &mut Bar) {
 pub fn ok(f: &Flight, b: &mut Bar, t: &Tile) -> Vec<Wish> {
     match t.id {
         RECORD => record(f, b),
-        _ if t.steps => return step(f, t, true),
-        _ => {}
+        BY_ITSELF | FORMAT if t.steps => return step(f, t, true),
+        _ => return display_tiles::ok(t).into_iter().collect(),
     }
     vec![]
 }
@@ -150,7 +156,7 @@ pub fn tick(f: &Flight, b: &mut Bar) -> (bool, Vec<Wish>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auto_record::When;
+    use crate::auto_record::{Backpack, When};
     use crate::bar::tests::on;
     use crate::field::tests::choice;
     use crate::parts::Part;
@@ -174,6 +180,29 @@ mod tests {
         (b.recorder.on, b.card) = (true, None);
         let r = row(&Flight { now: 3_723_000, ..hdzero("DJI (30 fps)") }, &b);
         assert_eq!((&*values(&r), r.tiles[0].color, r.keys), ("Recording=1:02:03 DVR format=Normal video", Some(BUSY), "OK: stop. Back: close"));
+    }
+
+    /// Behind its own, always at the same place
+    #[test]
+    fn the_goggles_own_tiles() {
+        let d = crate::testing::Folder::new("bar-display");
+        let set = display_tiles::tests::set(&d, "brightness=4\nenhanced=0\ndefog=1\n");
+        let f = Flight { display: Some(&set), armed: true, ..hdzero(LOSSLESS) };
+        let mut b = Bar { at: 2, ..Bar::default() };
+        let r = row(&f, &b);
+        assert_eq!(values(&r), "Record=Not ready DVR format=Best quality Brightness=5 Enhanced display=Off Defog=On");
+        // armed, too
+        assert_eq!((step(&f, &r.tiles[3], true), ok(&f, &mut b, &r.tiles[3])), (vec![Wish::Display(1, true)], vec![Wish::Display(1, true)]));
+        assert_eq!(
+            (step(&f, &r.tiles[2], false), ok(&f, &mut b, &r.tiles[2]), r.keys),
+            (vec![Wish::Display(0, false)], vec![], "Up, Down: change. Back: close")
+        );
+        // DJI's part does not answer
+        let none = crate::dji_set::DjiSet::default();
+        let f = Flight { display: Some(&none), ..on(Source::Analog, "R5") };
+        let r = row(&f, &Bar { at: 1, ..Bar::default() });
+        assert_eq!(values(&r), "Record=Not ready Brightness=Not available Enhanced display=Not available Defog=Not available");
+        assert_eq!((step(&f, &r.tiles[1], true), r.keys), (vec![], "Left, Right: choose. Back: close"));
     }
 
     #[test]
@@ -216,7 +245,15 @@ mod tests {
         let t = &row(&f, &Bar::default()).tiles[1];
         assert_eq!((&*t.label, &*t.value), ("Auto-record", "Off"));
         let [Wish::Keep(next)] = &step(&f, t, true)[..] else { panic!() };
-        assert_eq!((next.record.of(Source::Analog), next.record.all, next.record.of(Source::Hdzero)), (When::Video, When::Off, When::Off));
+        let of = |s| next.record.of(s, Backpack::Off);
+        assert_eq!((of(Source::Analog), next.record.all, of(Source::Hdzero)), (When::Video, When::Off, When::Off));
+        // the Backpack is on: as that does it, and "With video" is still to be had
+        let f = Flight { fleet: Some(next), backpack: Backpack::On(None), ..on(Source::Analog, "R5") };
+        let t = &row(&f, &Bar::default()).tiles[1];
+        assert_eq!(&*t.value, "While armed");
+        let [Wish::Keep(next)] = &step(&f, t, false)[..] else { panic!() };
+        let f = Flight { fleet: Some(next), ..f };
+        assert_eq!(&*row(&f, &Bar::default()).tiles[1].value, "With video");
     }
 
     #[test]

@@ -13,16 +13,22 @@
 #include <assert.h>
 #include <sys/mman.h>
 
+#include "fpvos_ant_sel.h"
 #include "fpvos_combine.h"
 #include "fpvos_goggles_heat.h"
+#include "fpvos_heat_log.h"
 #include "fpvos_l1c_lite.h"
 #include "fpvos_reply_loop.h"
 
 /* ---- What the bridge's function takes the other words from ---- */
 static fpvos_reply_loop g_loop;
 static fpvos_comb g_comb;
-static uint32_t g_comb_tlm, g_comb_tlm2, g_rxg_tlm[4], g_correct_bb, g_correct_passes, g_correct_jobs, g_hops;
+static struct { uint32_t looks, asked, guessed, spoilt, short_of, us; } g_early;
+static struct fpvos_ant_sel g_ant_sel;
+static uint8_t g_ant_inited;
+static uint32_t g_ant_levels, g_comb_tlm, g_comb_tlm2, g_rxg_tlm[4], g_correct_bb, g_correct_passes, g_correct_jobs, g_hops;
 static struct { uint32_t tried[2], came[2], took[2]; } g_hurt;
+static struct fpvos_heat_log g_heat_log;
 static void sched_tlm(volatile uint32_t *tw) { for (int i = 0; i < 16; i++) tw[i] = 0xa0u + (uint32_t)i; }
 static uint32_t hop_link_mhz(void) { return 0u; }
 
@@ -55,6 +61,7 @@ int main(void) {
         /* amplifiers 71 and 88 C, the chip 93.4 C; valid, throttled, cut off; refused for heat; 0x1234 replies left out */
         g_core = (struct fpvos_l1c_tx_tlm){ .magic = FPVOS_L1C_TX_TLM_MAGIC, .temps_word = 71u | 88u << 8 | 934u << 16, .temp_flags = 7u | 0x1234u << 8,
                                             .reject_mask = FPVOS_TX_REJ_THERMAL_TRIP };
+        g_heat_log = (struct fpvos_heat_log){ .seen = 0x7fu, .next = 6u, .fails[6] = 3u, .fail_why[6] = FPVOS_HEAT_STILL, .fail_raw[6] = 512u, .fail_still[6] = 600u, .longest[6] = 601u };
         memset(slot, 0x5a, S2_FIQ_SLOT_BYTES);
         memset(copy, 0xa5, sizeof copy);
         memcpy(slot + 28u, &KIND[i].payload, 4u);
@@ -69,6 +76,7 @@ int main(void) {
                 fprintf(stderr, "%s, %s: temps 0x%08x flags 0x%08x\n", KIND[i].name, k ? "copied" : "unfolded", temps, flags);
                 return 1;
             }
+            assert(word(way[k], S2_FIQ_HEAT_OFF) == (6u | FPVOS_HEAT_STILL << 3 | 512u << 6 | 3u << 16 | FPVOS_HEAT_LOG_VALID) && word(way[k], S2_FIQ_HEAT_OFF + 4u) == (600u | 601u << 16));
             fpvos_goggles_heat h = { 0, 0 };
             assert(fpvos_goggles_heat_step(&h, temps, flags) == FPVOS_AIR_SAY_OWN_STOP && fpvos_goggles_heat_stopped(&h));
         }

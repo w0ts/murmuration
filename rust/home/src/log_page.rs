@@ -1,5 +1,7 @@
 //! The logs, as tinkerglass's console has them: which log, from which level on, by whom, and a line in full.
 
+use std::borrow::Cow;
+
 use home_ui::Key;
 
 use crate::days::here;
@@ -33,6 +35,15 @@ fn color(level: Level) -> Option<u32> {
     }
 }
 
+/// The colour in a word
+fn said(e: &Line) -> Cow<'_, str> {
+    match e.level {
+        Level::Info => (&e.text).into(),
+        Level::Warning => format!("Warning: {}", e.text).into(),
+        Level::Error => format!("Error: {}", e.text).into(),
+    }
+}
+
 pub fn page<'a>(h: &'a Home) -> Page<'a> {
     let note = if h.logs.lines.is_empty() { "No entries" } else { "Newest first. Press a line: full text." };
     let mut page = Page::new("Logs", note);
@@ -45,7 +56,7 @@ pub fn page<'a>(h: &'a Home) -> Page<'a> {
     page.rows.extend((LINE..).zip(&h.logs.lines).map(|(id, e)| {
         let gap = if e.time.is_empty() || e.who.is_empty() { "" } else { " " };
         let [_, time] = here(&e.day, &e.time);
-        Row { color: color(e.level), is_log: true, ..Row::new(id, format!("{time}{gap}{}", e.who)).state(&e.text) }
+        Row { color: color(e.level), is_log: true, ..Row::new(id, format!("{time}{gap}{}", e.who)).state(said(e)) }
     }));
     page
 }
@@ -116,6 +127,16 @@ mod tests {
         assert_eq!(p.join(" ").trim_end(), words.trim_end());
         let whole = "°".repeat(100);
         assert_eq!((pieces(&whole).concat(), pieces("")), (whole.clone(), Vec::<&str>::new()));
+    }
+
+    /// Not by the colour alone
+    #[test]
+    fn a_line_says_what_it_is() {
+        let line = |level| Line { level, text: "made up".into(), ..Line::default() };
+        let logs = Logs { lines: LEVELS.map(line).into(), names: vec![] };
+        let h = Home { logs, ..Home::default() };
+        let said: Vec<_> = page(&h).rows.into_iter().filter(|r| r.is_log).map(|r| (r.state.into_owned(), r.color)).collect();
+        assert_eq!(said, [("made up".into(), None), ("Warning: made up".into(), Some(WARN)), ("Error: made up".into(), Some(BAD))]);
     }
 
     #[test]

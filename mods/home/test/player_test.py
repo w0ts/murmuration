@@ -142,7 +142,7 @@ class Run:
 
 def state(linked=0, lost=0, free_mb=80):
     open(folder + "/boot", "w").write("abc\n")
-    open(folder + "/run/radio/dji", "w").write(f"boot=abc\npid=1\nlinked={linked}\narmed=0\nlost={lost}\naircraft=Avata 2\n")
+    open(folder + "/run/radio/dji", "w").write(f"boot=abc\npid=1\nlinked={linked}\narmed=0\nlost={lost}\naloft={lost}\naircraft=Avata 2\n")
     open(folder + "/meminfo", "w").write(f"MemTotal: 1000000 kB\nMemAvailable: {free_mb * 1024} kB\n")
 
 

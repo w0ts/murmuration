@@ -4,13 +4,14 @@
 use home_ui::{Canvas, Edge, Font, Key};
 
 use crate::bar::{Bar, Flight, ARMED};
+use crate::channel_tile::{self, words, Of, APPROX, DARK};
 use crate::channels::{Channel, Source};
 use crate::fleet::Craft;
-use crate::grid::{color, word, PAIRS_ON};
+use crate::grid::PAIRS_ON;
 use crate::home::Wish;
-use crate::kit::{self, area, Area, ACCENT, SCAN as SCANS, TEXT, WARN};
-use crate::levels::{HIGH, LOW};
-use crate::panel::{self, Focus, Side, DIM_OVER, FOOT, TRACK};
+use crate::kit::{self, area, Area, ACCENT, TEXT, WARN};
+use crate::levels::Trail;
+use crate::panel::{self, Focus, Side, DIM_OVER, FOOT};
 
 /// Behind the channels, as `Bar::at` counts it
 const PAIR: usize = 1000;
@@ -22,6 +23,8 @@ const TILE_H: i32 = 96;
 const MORE_H: i32 = 64;
 /// The receivers do not listen on what lies nearer to their picture, MHz
 const NEAR: i32 = 20;
+/// None of them does on what lies nearer than this
+const NEVER: i32 = 10;
 
 type Bands = &'static [&'static [Channel]];
 
@@ -63,11 +66,6 @@ fn longest(all: Bands) -> i32 {
     all.iter().map(|b| b.len()).max().unwrap_or(0) as i32
 }
 
-/// The scan starts by itself: nobody has moved in the panel, nor holds the push that opened it
-pub fn may_scan(f: &Flight, b: &Bar) -> bool {
-    !b.scanned && f.can_scan && !listens(f) && !f.changes && !f.armed && b.at == now(f) && f.now >= b.held_until
-}
-
 /// A receiver that listens on the other channels beside its picture
 fn listens(f: &Flight) -> bool {
     !f.levels.live.is_empty() && f.levels.live == f.engine
@@ -75,6 +73,20 @@ fn listens(f: &Flight) -> bool {
 
 fn near(f: &Flight, c: Channel) -> bool {
     channel(f, now(f)).is_some_and(|on| on.mhz.abs_diff(c.mhz) < NEAR as u32)
+}
+
+/// It was on these just now
+fn trail(f: &Flight) -> Trail {
+    if !listens(f) {
+        return Trail::default();
+    }
+    let shown: Vec<i32> = channels(f).map(|c| c.mhz).collect();
+    f.levels.trail(&shown)
+}
+
+/// It leaves this one out, beside its picture. What it hears there is the picture itself
+fn left_out(f: &Flight, c: Channel) -> bool {
+    near(f, c) && (f.levels.at(c.mhz).is_none() || channel(f, now(f)).is_some_and(|on| on.mhz.abs_diff(c.mhz) < NEVER as u32))
 }
 
 /// Behind the channels
@@ -127,44 +139,49 @@ fn note(f: &Flight, at: usize) -> String {
         Some(false) => ", no video",
         None => ", on now",
     };
-    let heard = match f.levels.at(c.mhz) {
-        Some((heard, dbm)) => format!(". Signal: {}, {dbm} dBm", word(heard)),
+    let heard = match f.levels.level(c.mhz) {
+        Some((heard, level)) => format!(". Signal: {}", words(heard, level)),
         None if listens(f) && near(f, c) => ". Too close to the current channel".into(),
-        None if f.can_scan => ". Not scanned yet".into(),
+        None if listens(f) => ". Not scanned yet".into(),
         None => String::new(),
     };
-    format!("{}: {} MHz{is}{heard}", c.label, c.mhz)
+    let limit = f.part.as_ref().and_then(|p| p.region.as_ref()).map_or("", |r| r.note(c.mhz));
+    let limit = if limit.is_empty() { String::new() } else { format!(". {limit}") };
+    format!("{}: {} MHz{is}{limit}{heard}", c.label, c.mhz)
 }
 
-/// The name large at the left, the frequency at the right: to be read at a glance
-fn draw_channel(c: &mut impl Canvas, f: &Flight, b: Area, channel: &Channel, focus: Focus) {
-    const IN: i32 = 18;
-    let up = area(b.x, b.y + 6, b.w, 66);
-    panel::plate(c, b, 16, focus);
-    if focus == Focus::No && listens(f) && f.levels.is_at(channel.mhz) {
-        c.outline(b.x, b.y, b.w, b.h, Edge { radius: 16, width: 2 }, SCANS);
+fn draw_channel(c: &mut impl Canvas, f: &Flight, b: Area, channel: &Channel, focus: Focus, trail: &Trail) {
+    let is_heard = listens(f) && f.levels.is_at(channel.mhz);
+    let ground = match focus {
+        Focus::No | Focus::Yes if is_heard => Focus::Listens,
+        Focus::No if !left_out(f, *channel) => trail.step(channel.mhz).map_or(Focus::No, Focus::Passed),
+        _ => focus,
+    };
+    panel::plate(c, b, 16, ground);
+    // the joystick is there, too: its border, on the scan's ground
+    if focus == Focus::Yes && is_heard {
+        c.outline(b.x, b.y, b.w, b.h, Edge { radius: 16, width: 4 }, ACCENT);
     }
-    kit::left(c, Font::Title, up, IN, channel.label, if channel.label == f.craft.channel { ACCENT } else { TEXT });
-    kit::right(c, Font::Body, up, IN, &channel.mhz.to_string(), DIM_OVER);
-    if let Some((heard, dbm)) = f.levels.at(channel.mhz) {
-        let (w, y) = (b.w - 2 * IN, b.y + b.h - 20);
-        c.rect(b.x + IN, y, w, 12, 6, TRACK);
-        c.rect(b.x + IN, y, ((dbm - LOW) * w / (HIGH - LOW)).clamp(12, w), 12, 6, color(heard, DIM_OVER));
-    }
+    // beside a picture nobody listens long enough to say which one is the quietest
+    let of = Of { is_now: channel.label == f.craft.channel, is_quietest: false };
+    channel_tile::draw(c, b, channel, of, ground, f.levels.level(channel.mhz));
 }
 
 /// How the scan goes, and its color
 fn scan(f: &Flight) -> (String, u32) {
     match () {
-        () if listens(f) && !f.levels.say.is_empty() => (f.levels.say.clone(), WARN),
-        () if listens(f) => ("Background scan".into(), DIM_OVER),
-        () if !f.can_scan => (String::new(), DIM_OVER),
-        () if f.armed => ("Paused: armed".into(), WARN),
-        () if f.lost_picture => ("Paused: video lost".into(), WARN),
-        () if !channels(f).any(|c| f.levels.at(c.mhz).is_some()) => ("Not scanned yet".into(), DIM_OVER),
+        () if !f.levels.say.is_empty() && (listens(f) || f.levels.live.is_empty()) => (f.levels.say.clone(), WARN),
+        () if listens(f) => ("Scanning".into(), DIM_OVER),
+        () if f.engine == Source::Fpvos.about().id => ("No scan".into(), DIM_OVER),
+        () if f.heard_at == 0 || !channels(f).any(|c| !near(f, *c) && f.levels.at(c.mhz).is_some()) => {
+            (if f.craft.source == Source::Analog { NO_LEVELS.into() } else { String::new() }, DIM_OVER)
+        }
         () => (format!("Scanned {}", ago(f)), DIM_OVER),
     }
 }
+
+/// Analog does not scan beside its picture
+const NO_LEVELS: &str = "Levels not available";
 
 fn focus(f: &Flight, b: &Bar, at: usize) -> Focus {
     match b.at == at {
@@ -174,12 +191,24 @@ fn focus(f: &Flight, b: &Bar, at: usize) -> Focus {
     }
 }
 
+/// Below the lines under the tiles, as below the numbers on them: small letters are lost in noise. `b`: the letters' room
+fn dark(c: &mut impl Canvas, b: Area) {
+    c.rect(b.x - 8, b.y - 2, b.w + 16, b.h + 4, 8, DARK);
+}
+
 /// The scan and Pair, below the bands
 fn draw_buttons(c: &mut impl Canvas, f: &Flight, b: &Bar, all: Area) {
     let more = more(f);
     let wide = (all.w + GAP) / (more.len() as i32 + 1) - GAP;
     let place = |i: i32| area(all.x + i * (wide + GAP), all.y, wide, all.h);
-    let (say, color) = scan(f);
+    let (mut say, color) = scan(f);
+    if channels(f).any(|c| f.levels.at(c.mhz).is_some()) {
+        say = if say.is_empty() { APPROX.into() } else { format!("{say}. {APPROX}") };
+    }
+    if !say.is_empty() {
+        let (b, w) = (place(0), c.text_width(Font::Body, &say).min(wide - 16));
+        dark(c, area(b.x + (b.w - w) / 2, b.y + 10, w, b.h - 20));
+    }
     kit::center(c, Font::Body, place(0), &say, color);
     for (i, id) in (1..).zip(more) {
         panel::plate(c, place(i), 16, focus(f, b, id));
@@ -192,10 +221,11 @@ pub fn draw(c: &mut impl Canvas, f: &Flight, b: &Bar, all: Area) {
     let own = bands(f.craft.source);
     let inner = all.w - 2 * PAD;
     let w = (inner + GAP) / own.len().max(1) as i32 - GAP;
+    let trail = trail(f);
     for (i, channel) in channels(f).enumerate() {
         let Some((band, nth)) = cell(own, i) else { continue };
         let place = area(all.x + PAD + band as i32 * (w + GAP), all.y + PAD + nth as i32 * (TILE_H + GAP), w, TILE_H);
-        draw_channel(c, f, place, channel, focus(f, b, i));
+        draw_channel(c, f, place, channel, focus(f, b, i), &trail);
         kit::spot(c, place, 0, i, channel.label);
     }
     let y = all.y + PAD + longest(own) * (TILE_H + GAP);
@@ -204,6 +234,7 @@ pub fn draw(c: &mut impl Canvas, f: &Flight, b: &Bar, all: Area) {
     let keys = if b.at >= PAIR { "OK: apply. Back: close" } else { "OK: change. Back: close" };
     let about = note(f, b.at);
     let say = b.says(f).unwrap_or((&about, TEXT));
+    dark(c, foot);
     panel::foot(c, foot, lines(own), say, keys, b.signs(f));
 }
 
@@ -265,6 +296,8 @@ mod tests {
     use super::*;
     use crate::bar::tests::on;
     use crate::levels::parse;
+    use crate::panel::{head, LIT_OVER, OUTLINE, SCANNED_FOOT, TILE_OVER, TRAIL};
+    use crate::testing::Shapes;
 
     fn walk(f: &Flight, from: usize, keys: &[Key]) -> usize {
         let mut b = Bar { at: from, ..Bar::default() };
@@ -285,7 +318,15 @@ mod tests {
         assert_eq!(walk(&f, 3, &[Key::Down, Key::Down, Key::Up]), 3);
     }
 
-    /// Of Analog's five bands. There is no line for a scan: it scans by itself
+    #[test]
+    fn what_the_region_leaves_of_a_channel() {
+        use crate::parts::{tests::part, Part};
+        let region = Some(crate::region::tests::here("DE", None));
+        let f = Flight { part: Some(Part { region, ..part("fpvos", vec![]) }), ..on(Source::Fpvos, "CH 15") };
+        assert_eq!((&*note(&f, 0), &*note(&f, 3)), ("CH 23: 5740 MHz. Region limit: 20 MHz wide", "CH 15: 5839 MHz, current"));
+    }
+
+    /// Of Analog's five bands. There is no line for a scan
     #[test]
     fn between_the_bands() {
         let f = on(Source::Analog, "R5");
@@ -331,43 +372,117 @@ mod tests {
         let mut f = on(Source::Analog, "R5");
         f.levels = parse("live fpvos\n5880 -66 0\n");
         assert!(!listens(&f));
-        f.levels = parse("live analog\n5880 -66 0\n");
-        assert_eq!((scan(&f).0.as_str(), more(&f)), ("Background scan", vec![]));
+        f.levels = parse("");
+        assert_eq!(scan(&f).0, NO_LEVELS);
+        // from the first moment on
+        f.levels = parse("live analog\nnow 5865\n5806 -66 1\n");
+        assert_eq!((scan(&f).0.as_str(), more(&f)), ("Scanning", vec![]));
+        f.levels = parse("live analog\nnow 5865\n5806 -66 1\n5845 -90 0\n");
+        assert_eq!((scan(&f).0.as_str(), more(&f)), ("Scanning", vec![]));
+        // home for a moment, between two turns
+        f.levels = parse("live analog\n5806 -66 1\n5845 -90 0\n");
+        assert_eq!(scan(&f).0, "Scanning");
         f.levels.say = "Paused: weak signal".into();
         assert_eq!(scan(&f), ("Paused: weak signal".into(), WARN));
+        // fpvOS has none, whatever another receiver heard before; short enough beside "Pair"
+        let mut other = on(Source::Fpvos, "R1");
+        (other.engine, other.heard_at) = (Source::Fpvos.about().id, 1);
+        assert_eq!(scan(&other).0, "No scan");
+        // it cannot, and says why
+        f.levels = parse("say No scan: Antennas not on All four\n5806 -50 1\n");
+        assert_eq!((scan(&f), listens(&f)), (("No scan: Antennas not on All four".into(), WARN), false));
         // another receiver than when it was opened
         let mut b = Bar { at: PAIR, ..Bar::default() };
         follow(&f, &mut b);
         assert_eq!(b.at, 36);
     }
 
+    /// A border says where the joystick is, and nothing else
     #[test]
-    fn it_scans_by_itself() {
-        let (mut f, b) = (on(Source::Analog, "R5"), Bar { at: 36, held_until: 750, ..Bar::default() });
-        f.now = 749;
-        assert!(!may_scan(&f, &b)); // the push may still be held
-        f.now = 750;
-        assert!(may_scan(&f, &b));
-        assert!(!may_scan(&f, &Bar { at: 37, ..b.clone() })); // somebody chooses
-        assert!(!may_scan(&f, &Bar { scanned: true, ..b.clone() })); // it was refused, and says why
-        f.levels = parse("live analog\n5880 -66 0\n");
-        assert!(!may_scan(&f, &b));
-        f.levels = Default::default();
-        f.armed = true;
-        assert_eq!((may_scan(&f, &b), scan(&f).0.as_str()), (false, "Paused: armed"));
-        (f.armed, f.lost_picture) = (false, true);
-        assert_eq!(scan(&f).0, "Paused: video lost");
-        f.changes = true;
-        assert!(!may_scan(&f, &b));
-        (f.changes, f.can_scan) = (false, false);
-        assert_eq!((may_scan(&f, &b), scan(&f).0.as_str()), (false, ""));
+    fn where_it_listens_only_the_ground_is_lit() {
+        for (source, on_now, heard, other) in
+            [(Source::Analog, "R5", "F2", "A1"), (Source::Hdzero, "R1", "R7", "R3"), (Source::Fpvos, "CH 15", "CH 23", "CH 24")]
+        {
+            let mut f = on(source, on_now);
+            let of = |label: &str| channels(&f).position(|c| c.label == label);
+            let (cursor, at) = (now(&f), of(heard).unwrap());
+            let mhz = channel(&f, at).unwrap().mhz;
+            f.levels = parse(&format!("live {}\nnow {mhz}\n", source.about().id));
+            let drawn = |at: usize| {
+                let mut c = Shapes::default();
+                draw(&mut c, &f, &Bar { at, ..Bar::default() }, frame(source));
+                c
+            };
+            let c = drawn(cursor);
+            assert_eq!(c.of(c.spot_of(heard)), (Some(SCANNED_FOOT), vec![]), "{source:?}: scanned");
+            assert_eq!(c.of(c.spot_of(other)), (Some(TILE_OVER), vec![(1, OUTLINE)]), "{source:?}: another one");
+            assert_eq!(c.of(c.spot_of(on_now)), (Some(LIT_OVER), vec![(4, ACCENT)]), "{source:?}: the joystick");
+            assert_eq!(c.thick(), 1, "{source:?}");
+            // the joystick is where it listens: its border, on the scan's ground
+            let c = drawn(at);
+            assert_eq!((c.of(c.spot_of(heard)), c.thick()), ((Some(SCANNED_FOOT), vec![(4, ACCENT)]), 1), "{source:?}");
+        }
+    }
+
+    /// Over noise, at any transparency
+    #[test]
+    fn the_lines_below_the_tiles_have_a_dark_ground() {
+        for (source, channel) in [(Source::Analog, "R5"), (Source::Hdzero, "R1"), (Source::Fpvos, "CH 15")] {
+            let mut f = on(source, channel);
+            let all = frame(source);
+            let grounds = |f: &Flight| {
+                let mut c = Shapes::default();
+                draw(&mut c, f, &Bar { at: now(f), ..Bar::default() }, all);
+                let below = all.y + PAD + longest(bands(source)) * (TILE_H + GAP);
+                c.grounds.into_iter().filter(|(b, color)| *color == DARK && b.y >= below).map(|(b, _)| b).collect::<Vec<_>>()
+            };
+            // no word of a scan: no ground for it. Analog and fpvOS always have one
+            assert_eq!(grounds(&f).len(), if source == Source::Hdzero { 1 } else { 2 }, "{source:?}");
+            f.levels = parse(&format!("live {}\nsay No scan: Antennas not on All four\n5658 -90 0\n5740 -90 0\n", source.about().id));
+            let both = grounds(&f);
+            assert_eq!(both.len(), 2, "{source:?}");
+            assert!(both[0].y + both[0].h <= both[1].y, "{source:?}: {both:?}");
+            assert!(both.iter().all(|b| b.x > all.x && b.x + b.w < all.x + all.w && b.y + b.h < all.y + all.h), "{source:?}: {both:?}");
+        }
+    }
+
+    /// Home looks less often than it moves on: the end of its way is lit, too, and fades
+    #[test]
+    fn where_it_has_just_been() {
+        let mut f = on(Source::Analog, "R5");
+        let at = |mhz: i32| parse(&format!("live analog\nnow {mhz}\n"));
+        f.levels = at(5752).after(&at(5785)); // A5 to B2
+        let mut c = Shapes::default();
+        draw(&mut c, &f, &Bar { at: now(&f), ..Bar::default() }, frame(Source::Analog));
+        let grounds = |labels: &[&str]| labels.iter().map(|l| c.of(c.spot_of(l)).0.unwrap()).collect::<Vec<_>>();
+        let heads = ["B1", "R3", "A8", "A7"].map(|l| c.of(head(c.spot_of(l))).0.unwrap());
+        assert_eq!(heads, [0, 0, 1, 2].map(|ago| TRAIL[ago][0])); // R3 is B1
+        assert_eq!(grounds(&["A6", "A5"]), [TILE_OVER, TILE_OVER]);
+        assert_eq!(grounds(&["B2", "A4", "B3", "F1"]), [SCANNED_FOOT, TILE_OVER, TILE_OVER, TILE_OVER]);
+        // A3 is near the picture and was listened to all the same; A4 is the picture's own signal
+        f.levels = parse("live analog\nnow 5785\n5806 -50 1\n5825 -90 0\n").after(&at(5825));
+        let mut c = Shapes::default();
+        draw(&mut c, &f, &Bar { at: now(&f), ..Bar::default() }, frame(Source::Analog));
+        assert_eq!((c.of(c.spot_of("A4")).0, c.of(head(c.spot_of("A3"))).0), (Some(TILE_OVER), Some(TRAIL[1][0])));
+    }
+
+    /// Without the scan beside the picture none starts in the panel. It says that there are no levels, not that a scan waits
+    #[test]
+    fn it_never_says_that_a_scan_waits() {
+        let mut f = on(Source::Analog, "R5");
+        for (armed, picture) in [(false, Some(false)), (true, Some(false)), (true, Some(true)), (false, None)] {
+            (f.armed, f.picture) = (armed, picture);
+            assert_eq!(scan(&f), (NO_LEVELS.into(), DIM_OVER));
+        }
+        // of the others it says nothing
+        assert_eq!(scan(&on(Source::Hdzero, "R4")).0, "");
     }
 
     #[test]
     fn beside_the_picture_not_every_channel_can_be_heard() {
         let mut f = on(Source::Hdzero, "R4");
         let f2 = 10; // 5760, 9 beside R4
-        assert_eq!(note(&f, f2), "F2: 5760 MHz. Not scanned yet");
+        assert_eq!(note(&f, f2), "F2: 5760 MHz");
         f.levels = parse("live open_ofdm\n5769 -60 1\n");
         assert_eq!((note(&f, f2), note(&f, 0)), ("F2: 5760 MHz. Too close to the current channel".into(), "R1: 5658 MHz. Not scanned yet".into()));
         assert_eq!(note(&f, 3), "R4: 5769 MHz, current. Signal: in use, video, -60 dBm");
@@ -376,14 +491,20 @@ mod tests {
     #[test]
     fn what_was_heard() {
         let mut f = on(Source::Analog, "R5");
-        f.levels = parse("5658 -96 0\n5695 -95 0\n5732 -97 0\n5880 -66 0\n");
-        (f.heard_at, f.now) = (1, 180_001);
+        f.levels = parse("5658 -96 0\n5695 -95 0\n5732 -97 0\n5880 -66 0\nby analog 1\n");
+        (f.heard_at, f.now) = (f.levels.heard, 180_001);
         assert_eq!((note(&f, 38), scan(&f).0), ("R7: 5880 MHz. Signal: in use, -66 dBm".into(), "Scanned 3 min ago".into()));
-        assert_eq!((note(&f, 36), note(&f, 34)), ("R5: 5806 MHz, current. Not scanned yet".into(), "R3: 5732 MHz. Signal: free, -97 dBm".into()));
-        // what another receiver heard, on none of these channels
-        f.levels = parse("5473 -90 0\n");
-        assert_eq!(scan(&f).0, "Not scanned yet");
+        assert_eq!((note(&f, 36), note(&f, 34)), ("R5: 5806 MHz, current".into(), "R3: 5732 MHz. Signal: free, -97 dBm".into()));
+        // nobody knows when, or it is only the picture's own
+        f.heard_at = 0;
+        assert_eq!(scan(&f).0, NO_LEVELS);
+        f.heard_at = 1;
+        f.levels = parse("5806 -50 1\nby analog 1\n");
+        assert_eq!(scan(&f).0, NO_LEVELS);
+        // on none of these channels
+        f.levels = parse("5473 -90 0\nby analog 1\n");
+        assert_eq!(scan(&f).0, NO_LEVELS);
         f.changes = true;
-        assert_eq!(note(&f, 36), "R5: 5806 MHz, switching. Not scanned yet");
+        assert_eq!(note(&f, 36), "R5: 5806 MHz, switching");
     }
 }

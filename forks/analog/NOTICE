@@ -21,6 +21,22 @@ Copyright (c) 2026 grom-labs
 Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
 -------------------------------------------------------------------------------
 
+Taken over before it was merged: a sleeping 2.4 GHz module is never reset, by Dmitrii Galantsev (tinkerglass-mod-analog PR 83).
+DJI's menu opens after a start straight into Analog, by koorya (tinkerglass-mod-analog PR 76), changed for the home screen.
+By mishanw: the cross-colour filter (tinkerglass-mod-analog PR 87); the burst filter (PR 96), taken over before it was merged and put behind a switch.
+
+From other projects, changed here:
+
+view/camera_view.h           from OpenOFDM (https://github.com/fpvdangy/dji-goggles-3-dangy-ofdm, AGPL-3.0-or-later), by fpvdangy
+view/g3_analog_hud.h         from AnalG3N (https://codeberg.org/yi5/AnalG3N), by yi5, under the AGPL with the author's permission
+view/chip_tune.h, side.h, side_scan.h
+                             the radio chip's registers, tables and their order are from fpvOS (tinkerglass-mod-fpvos,
+                             https://github.com/bkleiner/tinkerglass-mod-fpvos), MIT: see THIRD-PARTY-NOTICES
+view/fm_cvbs_demod.c         from OpenDJI, see THIRD-PARTY-NOTICES; the click filter's threshold is from OpenDJI PR 15, by 0x796935
+
+Ideas from fpvDROID (https://github.com/Auburn/fpvDROID), by Auburn, written anew: view/follow.h, view/grain.c;
+in view/fm_cvbs_demod.c the colour reference, the fields and cross colour; in view/picture.c the averaging of weak colour.
+
 Licensed under the GNU Affero General Public License v3.0 or later. See LICENSE.
 
 Not affiliated with, authorized, or endorsed by DJI. DJI, Goggles 3, and related

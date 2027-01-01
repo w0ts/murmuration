@@ -22,6 +22,7 @@ pub fn goggles(dir: &Path) {
     for program in [
         "bin/ip",
         "bin/iw",
+        "bin/getprop",
         "bin/insmod",
         "bin/hostapd",
         "bin/dnsmasq",

@@ -17,7 +17,7 @@ mod device {
     use std::fs::{File, OpenOptions};
     use std::io;
     use std::mem::{size_of, MaybeUninit};
-    use std::os::fd::AsRawFd;
+    use std::os::fd::{AsRawFd, RawFd};
     use std::os::unix::fs::OpenOptionsExt;
     use std::thread::sleep;
     use std::time::Duration;
@@ -100,8 +100,9 @@ mod device {
             }
         }
 
-        /// The next press, waited for as long as `ms`. `ours`: whether this one is for Home now
-        pub fn wait(&mut self, ms: i32, now: i64, ours: &dyn Fn(u16) -> bool) -> Option<Key> {
+        /// The next press, waited for as long as `ms`, or until there is something to read from `bell`. `ours`: whether this one is for
+        /// Home now
+        pub fn wait(&mut self, ms: i32, now: i64, ours: &dyn Fn(u16) -> bool, bell: Option<RawFd>) -> Option<Key> {
             self.find(now);
             if self.forgets {
                 self.next_key(ours);
@@ -110,12 +111,13 @@ mod device {
                 sleep(Duration::from_millis(u64::try_from(ms).unwrap_or(0)));
                 return None;
             };
-            let mut p = libc::pollfd { fd: device.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            // SAFETY: one living pollfd
-            if unsafe { libc::poll(&mut p, 1, ms) } <= 0 {
+            // one that is less than 0 is not looked at
+            let mut all = [device.as_raw_fd(), bell.unwrap_or(-1)].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+            // SAFETY: two living pollfds
+            if unsafe { libc::poll(all.as_mut_ptr(), 2, ms) } <= 0 || all[0].revents == 0 {
                 return None;
             }
-            if p.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            if all[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
                 self.device = None;
                 return None;
             }
@@ -126,6 +128,7 @@ mod device {
 
 #[cfg(not(target_os = "android"))]
 mod simulator {
+    use std::os::fd::RawFd;
     use std::path::PathBuf;
     use std::thread::sleep;
     use std::time::Duration;
@@ -157,7 +160,7 @@ mod simulator {
             pressed();
         }
 
-        pub fn wait(&mut self, ms: i32, _: i64, _: &dyn Fn(u16) -> bool) -> Option<Key> {
+        pub fn wait(&mut self, ms: i32, _: i64, _: &dyn Fn(u16) -> bool, _: Option<RawFd>) -> Option<Key> {
             pressed().or_else(|| {
                 sleep(Duration::from_millis(u64::try_from(ms).unwrap_or(0)));
                 None

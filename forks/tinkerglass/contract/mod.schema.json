@@ -133,7 +133,7 @@
               ]
             }
           },
-          "requires": { "$ref": "#/$defs/constraints" },
+          "requires": { "$ref": "#/$defs/requirements" },
           "conflicts": { "$ref": "#/$defs/constraints" },
           "web": { "required": ["panel"] }
         }
@@ -153,6 +153,22 @@
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/modId" },
       "additionalProperties": { "$ref": "#/$defs/semverRange" }
+    },
+    "requirements": {
+      "description": "Mod IDs to SemVer ranges. In a mod's source a range may instead map platform IDs to ranges: only those platforms require the mod. The build resolves it for its platform; bundles and archives carry plain ranges.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/modId" },
+      "additionalProperties": {
+        "oneOf": [
+          { "$ref": "#/$defs/semverRange" },
+          {
+            "type": "object",
+            "minProperties": 1,
+            "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+            "additionalProperties": { "$ref": "#/$defs/semverRange" }
+          }
+        ]
+      }
     },
     "relativePath": {
       "type": "string",
@@ -273,6 +289,7 @@
         "step": { "type": "integer", "minimum": 1, "default": 1 },
         "unit": { "type": "string", "pattern": "^[^\\t\\r\\n|\\u0000]{1,8}$" },
         "live": { "type": "boolean" },
+        "unsure": { "type": ["boolean", "string"], "description": "The value while nobody can tell what was stored: the settings file cannot be read or is damaged, or the stored value is none. Written with the next change. Only for a bool or an enum. Without it the default counts." },
         "secret": { "type": "boolean", "description": "A password: tg config and the app's form hide it. Strings only; checked at runtime." },
         "help": { "type": "string" },
         "when": {

@@ -1,7 +1,8 @@
 /*
- * fpvos_unit.h — settings that belong to one air unit: its video mode, its camera's settings and its power, as with fpvOS's own receiver.
+ * fpvos_unit.h — settings that belong to one air unit: its video mode and its camera's settings, as with fpvOS's own receiver. Its
+ * power is kept elsewhere: fpvos_power_held.h.
  *
- * The settings page has one value for each, and so have the lists "Air unit power" and "Video mode" (a file each). They are those of the air
+ * The settings page has one value for each, and so has the list "Video mode" (a file). They are those of the air
  * unit that was linked last. When another one links, they are put away under that one's address, and replaced by the new one's: what was put
  * away for it, or the defaults. Never the other unit's: one of them may be mounted upside down.
  *
@@ -31,8 +32,8 @@ static const struct { const char *key, *usual; } k_fpvos_unit[] = {
     { TG_FPVOS_DNR_KEY, "Auto" },       { TG_FPVOS_FOCUS_KEY, "Auto" },
 };
 #define FPVOS_UNIT_KEYS (sizeof k_fpvos_unit / sizeof k_fpvos_unit[0])
-/* The lists' files */
-static const char *const k_fpvos_unit_file[] = { TG_FPVOS_POWER_FILE, TG_FPVOS_VIDEO_FILE };
+/* The list's file */
+static const char *const k_fpvos_unit_file[] = { TG_FPVOS_VIDEO_FILE };
 #define FPVOS_UNIT_FILES (sizeof k_fpvos_unit_file / sizeof k_fpvos_unit_file[0])
 
 typedef struct {

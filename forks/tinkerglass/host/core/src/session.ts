@@ -108,11 +108,27 @@ export interface WatchOpts {
   /** a new link after this one went (the mods restarted under a USB link, a dropped ADB
    *  connection); without it a lost link ends the wait */
   reconnect?: () => Promise<LinkGoggles>;
+  /** the wait ended and the goggles gave no answer any more: nothing is known, which is not "did not become healthy" */
+  lost?: () => void;
 }
 
 /** How long a session that was never seen running may take to appear before it counts as
  *  failed to start (the old fixed 3 s wait before the first look, plus margin). */
 const START_GRACE_MS = 5000;
+/** The same after lost USB: the goggles may have started anew, and tgd comes about 14 s after power-on, maybe later than ADB. */
+const NEW_START_GRACE_MS = 20_000;
+
+/** So long in a row nothing runs before the session counts as ended: when tgd hands it over to the tgd of another version, the session's
+ *  lock is free for a moment (session.c, --handover), and one look into that gap is no end. An install would take a good version back. */
+const ENDED_MS = 3000;
+
+/** So long without an answer and the USB cable is what helps: a switch of the USB mode takes the link for some seconds only. */
+const SILENT_MS = 10_000;
+/** A start of the goggles, up to the healthy check. */
+const START_MS = 90_000;
+/** DJI's software switches goggles off that see no computer (measured 2026-12-31: 4 minutes after USB was lost): so long is waited for the cable. */
+const REPLUG_MS = 240_000;
+export const USB_LOST = "USB lost: replug the cable within 4 minutes. Only the cable: do not switch the goggles off";
 
 /** The poll interval of `waitHealthy`. Host tests, whose fake tgd checks health within about a
  *  second, poll faster. */
@@ -121,9 +137,11 @@ export const watchTiming = { pollMs: 1000 };
 /** Poll until tgd's health check passed or the session ended (or the timeout). Polls once a
  *  second (`watchTiming`); the first look comes right away (a start returns after tgd detached). */
 export async function waitHealthy(g: LinkGoggles, o: WatchOpts): Promise<TgdStatus | null> {
-  const t0 = Date.now(), end = t0 + (o.timeoutMs ?? 90_000);
-  let last: TgdStatus | null = null, toldRunning = false, seen = false;
-  for (let first = true; Date.now() < end; first = false) {
+  const t0 = Date.now();
+  let end = t0 + (o.timeoutMs ?? START_MS), silent: number | null = null, toldLost = false;
+  let last: TgdStatus | null = null, toldRunning = false, seen = false, gone: number | null = null, graceEnd = t0 + START_GRACE_MS;
+  // one missed look at the very end is no lost USB, and no answer either
+  for (let first = true; Date.now() < end || (silent !== null && !toldLost); first = false) {
     if (!first) await sleep(watchTiming.pollMs);
     try {
       const view: SessionView | null = last ? sessionView(last) : null;
@@ -132,6 +150,13 @@ export async function waitHealthy(g: LinkGoggles, o: WatchOpts): Promise<TgdStat
         g = await o.reconnect();
       }
       const r: Polled = await poll(g, !view?.ui || view.ui === o.notUi);
+      if (toldLost) {
+        o.log("USB is back");
+        [seen, graceEnd] = [false, Date.now() + NEW_START_GRACE_MS];
+        // they may have started anew meanwhile: "not healthy" is said only after the time a start has
+        if (o.timeoutMs === undefined) end = Math.max(end, Date.now() + START_MS);
+      }
+      [silent, toldLost] = [null, false];
       let s: TgdStatus | null = r.status;
       const v = sessionView(s);
       // a reload: the old UI's report still stands until tgd swapped it
@@ -153,11 +178,25 @@ export async function waitHealthy(g: LinkGoggles, o: WatchOpts): Promise<TgdStat
       if (isHealthy(s)) return s;
       // the session ended: failed. A detached tgd takes the session lock a moment after
       // `start` returned, so "not running" counts only once it ran, or after a grace period.
-      if (s?.session.running) seen = true;
-      else if (seen || Date.now() - t0 >= START_GRACE_MS) return s;
+      if (s?.session.running) [seen, gone] = [true, null];
+      else {
+        const now = Date.now();
+        gone ??= now;
+        if (now - gone >= ENDED_MS && (seen || now >= graceEnd)) return s;
+      }
     } catch (e) {
-      o.log(`waiting: ${e instanceof Error ? e.message : e}`);
+      // nobody has looked: what was seen before is not "in a row" with what comes
+      gone = null;
+      silent ??= Date.now();
+      if (!toldLost && Date.now() - silent >= SILENT_MS) {
+        toldLost = true;
+        o.log(USB_LOST);
+        // an explicit time stays what it is
+        if (o.timeoutMs === undefined) end = Math.max(end, silent + REPLUG_MS);
+      }
+      if (!toldLost) o.log(`waiting: ${e instanceof Error ? e.message : e}`);
     }
   }
+  if (toldLost) o.lost?.();
   return last;
 }

@@ -52,10 +52,11 @@ static void core_setup(tgd_core *c, const char *name, const char *file, int imu_
     c->enabled = idx_find(x, flat) != NULL;
     tgc_path(c->path, sizeof c->path, flat);
 #else
-    c->enabled = idx_find(x, file) != NULL;
+    const int of_module = modules_path(file, c->path, sizeof c->path);
+    c->enabled = of_module || idx_find(x, file) != NULL;
     /* from the resolved version dir, like LD_PRELOAD: an install during the session doesn't
      * change what a restart runs */
-    snprintf(c->path, sizeof c->path, "%s/%s", version_dir, file);
+    if (!of_module) snprintf(c->path, sizeof c->path, "%s/%s", version_dir, file);
 #endif
     if (pass_dir) snprintf(c->arg, sizeof c->arg, "%s", version_dir);
     snprintf(c->argv0, sizeof c->argv0, "%s", base ? base + 1 : file);

@@ -10,13 +10,6 @@ aircraft_list	show_120	bool
 aircraft_list	show_126	bool
 home	dji_receiver	bool
 home	dji_strip	bool
-home	dji_settings	bool
-home	dji_camera	bool
-home	dji_link	bool
-home	up_down	enum	Normal
-home	up_down	enum	Swapped in menus
-home	up_down	enum	Swapped over the picture
-home	up_down	enum	Swapped everywhere
 home	sound	enum	Original
 home	sound	enum	Soft click
 home	sound	enum	Chime
@@ -53,8 +46,6 @@ home	goggles_font	enum	dji
 home	goggles_font	enum	inav
 home	goggles_font	enum	atkinson
 home	goggles_font	enum	uploaded
-realview_wide	mode	enum	stock
-realview_wide	mode	enum	wide
 analog	bandwidth	enum	10 MHz
 analog	bandwidth	enum	20 MHz
 analog	antennas	enum	Best one
@@ -87,14 +78,6 @@ analog	hold_lost_lines	bool
 analog	temporal_filter	bool
 analog	search_on_open	bool
 analog	cp_offload	bool
-fpvos	max_bandwidth	enum	5 MHz
-fpvos	max_bandwidth	enum	10 MHz
-fpvos	max_bandwidth	enum	20 MHz
-fpvos	max_bandwidth	enum	40 MHz
-fpvos	air_power	enum	25 mW
-fpvos	air_power	enum	Up to 100 mW
-fpvos	air_power	enum	Up to 200 mW
-fpvos	air_power	enum	Up to 500 mW
 fpvos	low_power	bool
 open_ofdm	ui_mode	enum	Simple
 open_ofdm	ui_mode	enum	Advanced

@@ -17,7 +17,7 @@ const page = `${file("head.html")}<div class="tabs">${button("feed")}${button("k
 ${["icons", "film", "screen"].map((name) => `<script src="/${name}.js"></script>`).join("")}</main></body></html>`;
 
 /** What the page has asked for, and what Home says to it. */
-const goggles = { words: [], off: "", first: 0, slow: 0, watcher: null, isDark: false, asked: [], runs: false };
+const goggles = { words: [], heard: [], last: {}, slows: [], loses: 0, breaks: 0, most: 0, off: "", first: 0, slow: 0, watcher: null, isDark: false, asked: [], runs: false, asking: 0, slowAll: false, ahead: 5e6, says: [], no: "", token: "1", slowPage: 0 };
 const record = (kind, text) => {
   const body = Buffer.concat([Buffer.from(kind), Buffer.from(text)]), long = Buffer.alloc(4);
   long.writeUInt32LE(body.length);
@@ -35,7 +35,10 @@ function video(ms) {
 }
 const shows = (number) => goggles.watcher.write(record("N", String(number)));
 const server = http.createServer(async (req, res) => {
-  if (req.url === "/screen") return res.setHeader("Content-Type", "text/html").end(page);
+  // as the goggles do it. On a line that it has used before, the browser says a lost word again by itself
+  res.setHeader("Connection", "close");
+  if (req.url === "/screen") await sleep(goggles.slowPage);
+  if (req.url === "/screen") return res.setHeader("Content-Type", "text/html").end(page.replace(/data-token="[^"]*"/, `data-token="${goggles.token}"`));
   if (req.url.endsWith(".js")) return res.setHeader("Content-Type", "text/javascript").end(file(req.url.slice(1)));
   if (["/screen/film", "/screen/feed", "/screen/live"].includes(req.url)) {
     goggles.watcher = res;
@@ -50,18 +53,32 @@ const server = http.createServer(async (req, res) => {
       return shows(100);
     }
     if (!goggles.isDark) res.write(record("P", PICTURE));
-    return shows(100);
+    return goggles.isMute || shows(100);
   }
   if (req.url !== "/settings/ask") return res.writeHead(404).end();
   let body = "";
   for await (const part of req) body += part;
-  const word = body.split("\n")[4];
-  if (word) {
-    goggles.words.push(word);
-    await sleep(goggles.slow);
+  const [, , who, n, word, ...earlier] = body.split("\n"), came = Date.now(), answer = goggles.says.shift();
+  goggles.most = Math.max(goggles.most, ++goggles.asking);
+  res.once("close", () => { goggles.asking--; });
+  if (req.headers["x-goggles"] !== goggles.token) return res.writeHead(409).end("Page expired. Reload");
+  if (goggles.breaks) { goggles.breaks--; return void res.destroy(); }
+  if (goggles.loses) { goggles.loses--; return void setTimeout(() => res.destroy(), 400); }
+  const late = goggles.slows.shift();
+  if (late) await sleep(late);
+  // as Home does it: a word that was overtaken does not count
+  for (const line of [...earlier, `${n} ${word}`]) {
+    const at = line.indexOf(" "), said = line.slice(at + 1);
+    const [number, pressed] = line.slice(0, at).split(",").map(Number);
+    if (goggles.last.who === who && number <= goggles.last.n) continue;
+    goggles.last = { who, n: number };
+    goggles.heard.push({ said, at: Date.now(), pressed });
+    if (said) goggles.words.push(said);
   }
-  const point = word.split("@")[1]?.split(",");
-  res.end(JSON.stringify({ why: "", home: { off: goggles.off, ...(point && Number(point[2]) < goggles.first ? { late: true } : {}) } }));
+  if (word || goggles.slowAll) await sleep(goggles.slow);
+  if (answer) await sleep(answer.wait);
+  const point = word.split("@")[1]?.split(","), seen = point ? point[2] : word.split("#")[1];
+  res.end(JSON.stringify({ why: "", home: { off: answer?.off ?? goggles.off, at: came + goggles.ahead, ...((seen && Number(seen) < goggles.first) || answer?.late ? { late: true } : {}), ...(goggles.no ? { no: goggles.no } : {}) } }));
 });
 
 const folder = mkdtempSync(join(tmpdir(), "scroll-test-"));
@@ -113,7 +130,7 @@ async function open() {
   await sleep(300);
 }
 beforeEach(async () => {
-  Object.assign(goggles, { words: [], off: "", first: 0, slow: 0, watcher: null, isDark: false, asked: [], runs: false });
+  Object.assign(goggles, { words: [], heard: [], slows: [], loses: 0, breaks: 0, most: 0, slowAll: false, ahead: 5e6, says: [], token: "1", slowPage: 0, off: "", no: "", first: 0, slow: 0, watcher: null, isDark: false, asked: [], runs: false });
   // a row is 41 points high
   await large(960, 540);
   await ask("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
@@ -136,7 +153,7 @@ async function drag(...points) {
   await sleep(150);
 }
 const mouse = (type, x, y) => ask("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
-const names = () => goggles.words.map((w) => w.split("@")[0]);
+const names = () => goggles.words.map((w) => w.split(/[@#]/)[0]);
 
 test("the wheel: a row down, a row up", async () => {
   await ask("Input.dispatchMouseEvent", { type: "mouseWheel", x: 480, y: 270, deltaX: 0, deltaY: 100 });
@@ -355,6 +372,21 @@ test("while the buttons do not count, nor does this", async () => {
   assert.deepEqual(goggles.words, []);
 });
 
+test("one button does nothing: the page says why, and the others still count", async () => {
+  goggles.no = "Log in to change";
+  const says = () => run(`document.getElementById("late").hidden ? "" : document.getElementById("late").textContent`);
+  const press = async (key) => { for (const type of ["keydown", "keyup"]) await run(`dispatchEvent(new KeyboardEvent("${type}", { key: "${key}", bubbles: true, cancelable: true }))`); };
+  await press("ArrowUp");
+  await sleep(300);
+  assert.equal(await says(), "Log in to change");
+  goggles.no = "";
+  goggles.words = [];
+  await press("Escape");
+  await sleep(300);
+  assert.ok(goggles.words.some((w) => w.startsWith("back")), goggles.words.join());
+  assert.equal(await run(`document.getElementById("off").classList.contains("hit")`), false);
+});
+
 // ---- the keys beside the picture ----
 
 const boxesOf = () => run(`[...document.querySelectorAll("#pad button")].map((b) => { const { left, top, right, bottom, width, height } = b.getBoundingClientRect(); return { key: b.dataset.key, left, top, right, bottom, width, height }; })`);
@@ -378,14 +410,14 @@ test("six keys, each pressed and held, and never what is below", async () => {
   for (const b of all) {
     goggles.words = [];
     await drag(middle(b));
-    assert.deepEqual(goggles.words, [b.key]);
+    assert.deepEqual(names(), [b.key]);
   }
   goggles.words = [];
   await mouse("mousePressed", ...middle(all[5]));
   await sleep(700);
   await mouse("mouseReleased", ...middle(all[5]));
   await sleep(100);
-  assert.ok(goggles.words.length >= 3 && goggles.words.every((w) => w === "back"), "held");
+  assert.ok(goggles.words.length >= 3 && names().every((w) => w === "back"), "held");
   const { length } = goggles.words;
   await sleep(400);
   assert.equal(goggles.words.length, length, "let go");
@@ -625,7 +657,7 @@ test("turned, the keys are at the right for whoever holds it across, and nothing
     for (const b of [all[0], all[5]]) {
       goggles.words = [];
       await drag(middle(b));
-      assert.deepEqual(goggles.words, [b.key]);
+      assert.deepEqual(names(), [b.key]);
     }
   }
 });
@@ -751,11 +783,358 @@ test("the feed alone on a press, where a click means nothing, and the page says 
     await drag(at(1500, 200));
     assert.ok(goggles.words.some((w) => w.includes("@")), `${goggles.words}`);
     const note = () => run(`document.getElementById("small").hidden || document.getElementById("small").textContent`);
-    goggles.watcher.write(record("W", "Not tested beside Analog yet"));
+    goggles.watcher.write(record("W", "Paused: high temperature"));
     await sleep(200);
-    assert.equal(await note(), "Not tested beside Analog yet");
+    assert.equal(await note(), "Paused: high temperature");
     goggles.watcher.write(record("W", ""));
     await sleep(200);
     assert.equal(await note(), true);
   });
+});
+
+test("a button says which page it is for, and hears when that one has gone", async () => {
+  await tapKey("ArrowDown");
+  assert.deepEqual(goggles.words, ["down#100"]);
+  goggles.first = 200;
+  await tapKey("Enter");
+  assert.deepEqual([goggles.words[1], await run(`document.getElementById("late").textContent`), await run(`document.getElementById("late").hidden`)], ["ok#100", "Page changed", false]);
+  // held on, it stays the word that it was
+  Object.assign(goggles, { first: 0, words: [] });
+  await ask("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowUp", code: "ArrowUp" });
+  shows(300);
+  await sleep(700);
+  await ask("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowUp", code: "ArrowUp" });
+  assert.ok(goggles.words.length > 1 && goggles.words.every((w) => w === "up#100"), `${goggles.words}`);
+});
+async function tapKey(key) {
+  for (const type of ["keyDown", "keyUp"]) await ask("Input.dispatchKeyEvent", { type, key, code: key });
+  await sleep(200);
+}
+
+/** What is held, each time that it changed, without the page that it was for. */
+const changes = () => goggles.heard.map((h) => h.said.split("#")[0]).filter((said, i, all) => said !== (all[i - 1] ?? ""));
+const stroke = (type, key) => ask("Input.dispatchKeyEvent", { type, key, code: key });
+async function tap(key) { await stroke("keyDown", key); await stroke("keyUp", key); }
+
+test("a press goes out at once, and letting go does not wait for the answer", async () => {
+  Object.assign(goggles, { slow: 500, slowAll: true, heard: [] });
+  await sleep(1200);
+  goggles.heard = [];
+  await tap("ArrowRight");
+  await sleep(150);
+  assert.deepEqual(changes(), ["right", ""]);
+});
+
+test("quick presses are all heard, once and in order, also when the answers are slow", async () => {
+  Object.assign(goggles, { slow: 200, slowAll: true, heard: [], most: 0 });
+  const all = ["ArrowRight", "ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "ArrowUp"];
+  for (const key of all) await tap(key);
+  await sleep(1500);
+  assert.deepEqual(changes(), all.flatMap((key) => [key.slice(5).toLowerCase(), ""]));
+  assert.ok(goggles.most <= 4, `${goggles.most} at the same time`);
+});
+
+test("a word that is overtaken or lost comes with the next one", async () => {
+  goggles.heard = [];
+  goggles.slows = [120, 0, 60, 0];
+  await tap("ArrowRight");
+  await tap("ArrowDown");
+  await sleep(500);
+  assert.deepEqual(changes(), ["right", "", "down", ""]);
+  goggles.heard = [];
+  goggles.loses = 1;
+  await stroke("keyDown", "ArrowLeft");
+  await sleep(60);
+  await stroke("keyUp", "ArrowLeft");
+  await sleep(300);
+  assert.deepEqual(changes(), ["left", ""]);
+});
+
+test("one request that breaks off ends no press, neither the newer ones nor what is held", async () => {
+  await sleep(1100);
+  goggles.heard = [];
+  goggles.breaks = 1;
+  await stroke("keyDown", "ArrowDown");
+  await sleep(700);
+  await stroke("keyUp", "ArrowDown");
+  await sleep(200);
+  assert.deepEqual(changes(), ["down", ""]);
+  // the older one of two
+  Object.assign(goggles, { heard: [], loses: 1, slows: [600] });
+  await stroke("keyDown", "ArrowUp");
+  await sleep(50);
+  await stroke("keyUp", "ArrowUp");
+  await tap("ArrowLeft");
+  await sleep(1200);
+  assert.deepEqual(changes(), ["up", "", "left", ""]);
+});
+
+test("when nothing comes through it says so, and no press is done much later", async () => {
+  // the browser tries some of them twice by itself
+  goggles.breaks = 8;
+  goggles.heard = [];
+  await tap("ArrowRight");
+  await sleep(300);
+  assert.equal(await run(`document.getElementById("off").textContent`), "Goggles not responding");
+  goggles.breaks = 0;
+  await sleep(1500);
+  assert.equal(await run(`document.getElementById("off").hidden`), true);
+  assert.deepEqual(changes(), []);
+});
+
+test("a held key is said again and again, and its end once", async () => {
+  goggles.heard = [];
+  await stroke("keyDown", "ArrowDown");
+  await sleep(900);
+  await stroke("keyUp", "ArrowDown");
+  await sleep(200);
+  assert.deepEqual(changes(), ["down", ""]);
+  const held = goggles.heard.filter((h) => h.said === "down#100");
+  assert.ok(held.length >= 4 && held.length <= 7, `${held.length}`);
+  assert.ok(held.every((h, i) => !i || h.at - held[i - 1].at < 400), "more often than the goggles need it");
+});
+
+test("an answer that was overtaken does not count", async () => {
+  goggles.off = "Drone armed";
+  await sleep(1200);
+  assert.equal(await run(`document.getElementById("off").hidden`), false);
+  goggles.heard = [];
+  await tap("ArrowRight");
+  await sleep(100);
+  assert.deepEqual(changes(), [], "nothing is pressed");
+});
+
+test("an answer that is overtaken by a newer one says nothing", async () => {
+  goggles.says = [{ wait: 400, off: "Drone armed" }, { wait: 0, off: "" }];
+  await tap("ArrowRight");
+  await sleep(550);
+  assert.equal(await run(`document.getElementById("off").hidden`), true);
+});
+
+test("a press that finds no free line for too long is not done", async () => {
+  goggles.slows = [1500, 1500, 1500, 1500];
+  goggles.heard = [];
+  for (const key of ["ArrowRight", "ArrowDown", "ArrowLeft"]) await tap(key);
+  await sleep(2200);
+  assert.deepEqual(changes(), ["right", "", "down", ""]);
+});
+
+test("after a press that got no answer nothing is pressed, until the goggles answer again", async () => {
+  await sleep(100);
+  // OK would do what Down was to lead away from
+  goggles.slows = [1500, 1500, 1500, 1500];
+  goggles.heard = [];
+  await tap("ArrowDown");
+  await sleep(1050);
+  await tap("Enter");
+  assert.equal(await run(`document.getElementById("off").textContent`), "Goggles not responding");
+  await sleep(900);
+  assert.deepEqual(changes(), ["down", ""]);
+  assert.equal(await run(`document.getElementById("off").hidden`), true);
+  await tap("Enter");
+  await sleep(100);
+  assert.deepEqual(changes(), ["down", "", "ok", ""]);
+});
+
+test("a held key is said again with the time when that began", async () => {
+  await sleep(100);
+  goggles.heard = [];
+  await stroke("keyDown", "ArrowDown");
+  await sleep(900);
+  await stroke("keyUp", "ArrowDown");
+  await sleep(100);
+  const all = goggles.heard.filter((h) => h.said.split("#")[0] === "down").map((h) => h.pressed);
+  assert.ok(all.length >= 4 && Math.max(...all) - Math.min(...all) < 60, `${all.map((at) => at - all[0])}`);
+});
+
+test("a key whose press came late is not held on", async () => {
+  goggles.heard = [];
+  goggles.says = [{ wait: 300, off: "", late: true }];
+  await stroke("keyDown", "ArrowDown");
+  await sleep(1500);
+  assert.deepEqual(changes(), ["down", ""]);
+  assert.equal(await run(`document.querySelector("#pad .down") === null`), true);
+  await stroke("keyUp", "ArrowDown");
+});
+
+test("while the page is renewed nothing is pressed, nor before the new clock is known", async () => {
+  await run(`Object.defineProperty(document, "fullscreenElement", { get: () => document.body })`);
+  Object.assign(goggles, { token: "2", ahead: 0, slowPage: 500, slows: [600, 600, 600, 600], heard: [] });
+  await tap("ArrowRight");
+  await sleep(200);
+  await tap("ArrowDown");
+  await sleep(500);
+  await tap("ArrowLeft");
+  await sleep(900);
+  assert.ok(goggles.slows.length < 4, "it asked with the new one");
+  assert.deepEqual(changes(), []);
+});
+
+test("what was pressed before the goggles started again is not pressed after it", async () => {
+  await run(`Object.defineProperty(document, "fullscreenElement", { get: () => document.body }); self.isSame = true`);
+  await sleep(100);
+  Object.assign(goggles, { token: "2", ahead: 0, heard: [] });
+  await tap("ArrowRight");
+  await stroke("keyDown", "ArrowDown");
+  await sleep(1300);
+  await stroke("keyUp", "ArrowDown");
+  assert.deepEqual(changes(), []);
+  assert.equal(await run("self.isSame"), true, "the page was loaded again");
+  const now = Date.now();
+  await tap("ArrowLeft");
+  await sleep(100);
+  assert.deepEqual(changes(), ["left", ""]);
+  assert.ok(Math.abs(goggles.heard.find((h) => h.said.split("#")[0] === "left").pressed - now) < 100);
+});
+
+test("a row that was lost is not scrolled later", async () => {
+  await sleep(100);
+  goggles.heard = [];
+  goggles.loses = 1;
+  await wheel(100);
+  await sleep(700);
+  assert.equal(goggles.loses, 0);
+  assert.ok(goggles.heard.length > 0, "it goes on asking");
+  assert.deepEqual(goggles.words, []);
+});
+
+test("each press says when it was, by the goggles' clock, however long it is on its way", async () => {
+  goggles.heard = [];
+  goggles.loses = 1;
+  const now = Date.now() + goggles.ahead;
+  await stroke("keyDown", "ArrowLeft");
+  await sleep(500);
+  await stroke("keyUp", "ArrowLeft");
+  await sleep(100);
+  const press = goggles.heard.find((h) => h.said === "left#100");
+  assert.ok(press.at - now + goggles.ahead > 150, "it came late");
+  assert.ok(press.pressed > now - 60 && press.pressed < now + 100, `${press.pressed - now}`);
+  // the goggles have started again
+  goggles.ahead = 0;
+  await sleep(1200);
+  goggles.heard = [];
+  const then = Date.now();
+  await tap("ArrowRight");
+  await sleep(100);
+  assert.ok(Math.abs(goggles.heard.find((h) => h.said === "right#100").pressed - then) < 100);
+});
+
+test("nothing is pressed before the goggles have said how late it is there", async () => {
+  goggles.says = [{ wait: 700, off: "" }];
+  await open();
+  goggles.heard = [];
+  await tap("ArrowRight");
+  await sleep(100);
+  assert.deepEqual(changes(), []);
+  await sleep(600);
+  await tap("ArrowRight");
+  await sleep(100);
+  assert.deepEqual(changes(), ["right", ""]);
+});
+
+/** A strip of what lies over the picture: red and solid at the left, half as strong in the middle, and nothing at the right. */
+async function panel(top) {
+  const url = await run(`(() => {
+    const c = Object.assign(document.createElement("canvas"), { width: 960, height: 96 }), pen = c.getContext("2d");
+    pen.fillStyle = "#000"; pen.fillRect(0, 0, 960, 96);
+    pen.fillStyle = "#f00"; pen.fillRect(0, 0, 320, 48); pen.fillStyle = "#800000"; pen.fillRect(320, 0, 320, 48);
+    pen.fillStyle = "#fff"; pen.fillRect(0, 48, 320, 48); pen.fillStyle = "#808080"; pen.fillRect(320, 48, 320, 48);
+    return c.toDataURL("image/jpeg", 0.95);
+  })()`);
+  return record("O", Buffer.concat([rowOf(top), Buffer.from(url.split(",")[1], "base64")]));
+}
+const rowOf = (top) => Buffer.from(Uint16Array.from([960, 540, top]).buffer);
+const colourAt = (x, y) => run(`[...document.getElementById("panels").getContext("2d").getImageData(${x}, ${y}, 1, 1).data].join()`).then((c) => c.split(",").map(Number));
+const alike = (got, wanted) => got.every((n, i) => Math.abs(n - wanted[i]) <= 12);
+
+test("what lies over the picture has its opacity, and goes again", async () => {
+  goggles.watcher.write(await panel(48));
+  await sleep(200);
+  for (const [x, y, wanted] of [[100, 70, [255, 0, 0, 255]], [480, 70, [255, 0, 0, 128]], [800, 70, [0, 0, 0, 0]], [100, 20, [0, 0, 0, 0]]]) {
+    const got = await colourAt(x, y);
+    assert.ok(alike(got, wanted), `${x}, ${y}: ${got}`);
+  }
+  goggles.watcher.write(record("O", rowOf(48)));
+  await sleep(100);
+  assert.deepEqual(await colourAt(100, 70), [0, 0, 0, 0]);
+});
+
+test("over the receiver's video the panels are seen and clicked", async () => {
+  const size = (kind) => record("S", Buffer.from([64, 0, 64, 0, kind]));
+  let ms = 0;
+  const timer = setInterval(() => goggles.watcher.write(video(ms += 33)), 33);
+  try {
+    goggles.watcher.write(size(2));
+    goggles.watcher.write(await panel(0));
+    shows(7);
+    await sleep(900);
+    assert.equal(await run(`document.querySelector("video").hidden`), false);
+    assert.ok(alike(await colourAt(100, 20), [255, 0, 0, 255]));
+    goggles.words = [];
+    await ask("Input.dispatchMouseEvent", { type: "mousePressed", x: 100, y: 100, button: "left", clickCount: 1 });
+    await ask("Input.dispatchMouseEvent", { type: "mouseReleased", x: 100, y: 100, button: "left", clickCount: 1 });
+    await sleep(300);
+    assert.match(goggles.words[0] ?? "", /^ok@\d+,\d+,7$/);
+    // the receiver's picture alone, or the whole view: nothing is left over it
+    goggles.watcher.write(size(1));
+    await sleep(300);
+    assert.deepEqual(await colourAt(100, 20), [0, 0, 0, 0]);
+  } finally { clearInterval(timer); }
+});
+
+test("panels and a page that come before the first small picture stay, and are clicked", async () => {
+  const size = record("S", Buffer.from([64, 0, 64, 0, 2])), click = async () => {
+    goggles.words = [];
+    for (const type of ["mousePressed", "mouseReleased"]) await ask("Input.dispatchMouseEvent", { type, x: 100, y: 100, button: "left", clickCount: 1 });
+    await sleep(300);
+    return goggles.words[0] ?? "";
+  };
+  let ms = 0;
+  const plays = async () => { for (let i = 0; i < 30; i++) { goggles.watcher.write(video(ms += 33)); await sleep(30); } };
+  goggles.watcher.write(size);
+  goggles.watcher.write(await panel(0));
+  shows(7);
+  await plays();
+  goggles.watcher.write(await panel(48));
+  shows(8);
+  goggles.watcher.write(record("P", PICTURE));
+  await sleep(200);
+  assert.ok(alike(await colourAt(100, 70), [255, 0, 0, 255]), "the panel is there");
+  assert.match(await click(), /^ok@\d+,\d+,8$/);
+  // the number from before the connection was lost does not count on the next one
+  goggles.watcher.write(size);
+  shows(9);
+  await plays();
+  goggles.isDark = true;
+  goggles.isMute = true;
+  goggles.watcher.destroy();
+  await sleep(2600);
+  goggles.watcher.write(record("P", PICTURE));
+  await sleep(200);
+  assert.doesNotMatch(await click(), /,9$/);
+  goggles.isMute = false;
+});
+
+test("without the video, and without the goggles, no panels are left", async () => {
+  const size = record("S", Buffer.from([64, 0, 64, 0, 2])), solid = [255, 0, 0, 255], nothing = [0, 0, 0, 0];
+  let ms = 0;
+  const start = async () => {
+    goggles.watcher.write(size);
+    goggles.watcher.write(await panel(0));
+    shows(7);
+    for (let i = 0; i < 30; i++) { goggles.watcher.write(video(ms += 33)); await sleep(30); }
+    assert.ok(alike(await colourAt(100, 20), solid));
+  };
+  // the video stops: small pictures come, and new panels after them
+  await start();
+  goggles.watcher.write(record("P", PICTURE));
+  await sleep(200);
+  assert.deepEqual(await colourAt(100, 20), nothing);
+  goggles.watcher.write(await panel(0));
+  await sleep(200);
+  assert.ok(alike(await colourAt(100, 20), solid));
+  // the connection is lost
+  goggles.watcher.destroy();
+  await sleep(300);
+  assert.deepEqual(await colourAt(100, 20), nothing);
 });

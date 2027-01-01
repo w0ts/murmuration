@@ -1,4 +1,4 @@
-//! The known networks from a computer: `network --add <name> [24|5low|5|both]`, `--forget <name>` and `--list`. The band
+//! The known networks from a computer: `network --add <name> [24|both]`, `--forget <name>` and `--list`. The band
 //! counts for all of them; without one it stays as it is. It asks the
 //! core, as Home does; Network may be on or off. The password comes from the input, never from the command line: that can
 //! be seen by every program. Nothing here says a password.
@@ -23,7 +23,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// More than a password can have, and its line end.
 const INPUT_MAX: u64 = 256;
 const USAGE: &str =
-    "network --add <name> [24|5low|5|both], with the password as input; --forget <name>; --list";
+    "network --add <name> [24|both], with the password as input; --forget <name>; --list";
 
 /// Whether these arguments, behind the plugin's id, are for [`main`].
 pub fn is_for(args: &[String]) -> bool {
@@ -245,10 +245,13 @@ mod tests {
             ("ssid", ""),
             ("ssid_2", "Barn"),
             ("psk_2", "set"),
-            ("band", "5 GHz"),
+            ("band", "2.4 + 5 GHz"),
             ("ssid_3", "Attic"),
         ]);
-        assert_eq!(list(&all), "2  Barn\n3  Attic, open\nAll networks: 5 GHz");
+        assert_eq!(
+            list(&all),
+            "2  Barn\n3  Attic, open\nAll networks: 2.4 + 5 GHz"
+        );
         assert_eq!(
             (slot_of(&all, "Attic"), slot_of(&all, "")),
             (Some(3), Some(1))

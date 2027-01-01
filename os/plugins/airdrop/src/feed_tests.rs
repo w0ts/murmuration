@@ -26,6 +26,8 @@ pub struct Goggles {
     status: Arc<Mutex<String>>,
     over: Arc<AtomicBool>,
     shown: Arc<Mutex<u64>>,
+    /// Home has drawn so often.
+    count: Arc<Mutex<u32>>,
     /// The receiver goes on drawing.
     pub draws: Arc<AtomicBool>,
     heart: Option<JoinHandle<()>>,
@@ -55,6 +57,7 @@ impl Goggles {
             status: Arc::new(Mutex::new(status)),
             over: Arc::default(),
             shown: Arc::new(Mutex::new(PICTURE)),
+            count: Arc::default(),
             draws: Arc::new(AtomicBool::new(true)),
             heart: None,
             all,
@@ -80,6 +83,7 @@ impl Goggles {
     fn beats(mut self) -> Self {
         let (all, status, over) = (self.all.clone(), self.status.clone(), self.over.clone());
         let (shown, draws) = (self.shown.clone(), self.draws.clone());
+        let count = self.count.clone();
         say(&all, &status.lock().unwrap());
         self.heart = Some(std::thread::spawn(move || {
             let mut twin = 0;
@@ -87,7 +91,8 @@ impl Goggles {
                 say(&all, &status.lock().unwrap());
                 if draws.load(Ordering::Relaxed) {
                     twin = TWIN - twin;
-                    plane(&all, *shown.lock().unwrap() + twin);
+                    let count = *count.lock().unwrap();
+                    plane(&all, *shown.lock().unwrap() + twin, count);
                 }
                 sleep(Duration::from_millis(20));
             }
@@ -105,6 +110,10 @@ impl Goggles {
         let file = fs::File::options().write(true).open(file).unwrap();
         file.write_all_at(bytes, at).unwrap();
     }
+    /// The display says that there is something new in Home's layer.
+    pub fn draws_menus(&self) {
+        *self.count.lock().unwrap() += 1;
+    }
     pub fn menus(&self, light: u8) {
         self.memory(MENUS, &vec![light; 1280 * 4 * 720]);
     }
@@ -120,7 +129,7 @@ impl Goggles {
     pub fn shows(&self, at: u64) {
         let mut shown = self.shown.lock().unwrap();
         *shown = at;
-        plane(&self.all, at);
+        plane(&self.all, at, *self.count.lock().unwrap());
     }
     pub fn program(&self, number: u32, name: &str) {
         let link = self.all.path(&format!("proc/{number}/exe"));
@@ -184,10 +193,23 @@ impl Drop for Goggles {
     }
 }
 
-fn plane(all: &Folder, at: u64) {
+fn plane(all: &Folder, at: u64, count: u32) {
     let text = PLANES.replacen(&format!("{PICTURE:#x}"), &format!("{at:#x}"), 1);
+    let menus = format!("{MENUS:#x}");
+    let text = text.replacen(
+        &menus,
+        &format!("{menus}\n\t\tframe cnt: {count}, in queue: 0"),
+        1,
+    );
+    // the video over the menus: they cannot be told apart
+    let text = if all.path(MIXED).exists() {
+        text.replacen("order: 0", "order: 2", 1)
+    } else {
+        text
+    };
     put(all, "proc/display/plane", &text);
 }
+pub const MIXED: &str = "mixed";
 
 fn say(all: &Folder, status: &str) {
     put(
@@ -358,4 +380,16 @@ fn over_is_over() {
     assert_eq!(feed.look(), Is::Over);
     g.layer(VIEW);
     assert_eq!(feed.look(), Is::Over);
+}
+
+#[test]
+fn a_layer_that_goes_while_its_picture_is_read_is_not_the_receivers() {
+    let g = Goggles::new("while");
+    let mut feed = Feed::find(&g.all.path("")).unwrap();
+    until_sure(&mut feed);
+    let taken = || {
+        g.layer(OTHER);
+        Some((PICTURE, "of the other one"))
+    };
+    assert_eq!(feed.look_while(taken), (Is::Over, None));
 }

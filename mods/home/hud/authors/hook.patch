@@ -1,0 +1,103 @@
+--- fpvos_ui_hud.h
++++ fpvos_ui_hud.h
+@@ -26,6 +26,14 @@
+ #define FPVOS_UI_HUD_H      1080
+ #define FPVOS_UI_HUD_THEMES 5
+ 
++/* What each spot shows, said by a program that draws this HUD for other receivers. An empty text: the spot is left out */
++typedef struct {
++    struct { char value[12], unit[12]; } figure[2][3];              /* [side]: the big one, two small ones */
++    struct { char label[12]; float level; int warn, thin; } bar[2][2]; /* level 0..1; warn 1 amber, 2 red */
++    char row[2][2][56];
++    const void *arena[2];                                           /* fpvos_arena_panel of each side */
++} fpvos_ui_hud_spots;
++
+ /* A negative value (AR8030_NO_TEMP for a temperature) is not known and shown as "--" or left out. */
+ typedef struct {
+     int link_pct, kbps, latency_ms, fps;
+@@ -60,6 +68,7 @@
+     int frozen;                      /* 1: no picture for 400 ms on a link that was delivering them */
+     /* what the menu has switched */
+     int pack_volts;                  /* 1: the large voltage is the whole pack's */
++    const fpvos_ui_hud_spots *spots; /* NULL: by the layout */
+     int quiet_alert, quiet_rec, quiet_edge; /* 1: no battery warning, no REC, no edge glow */
+ } fpvos_ui_hud_data;
+ 
+--- fpvos_ui_hud.c
++++ fpvos_ui_hud.c
+@@ -70,7 +70,9 @@
+     fpvos_ui_hud_data held;                           /* the last readings while linked */
+ } anim_t;
+ 
++#ifndef MAP_Y0
+ #define MAP_Y0  (FPVOS_UI_HUD_H / 6) /* as high as the panels can be moved and scaled */
++#endif
+ #define MAP_W   FPVOS_PAN_STRIDE /* wider and taller than the screen (fpvos_layers.h): column MX is its column 0 */
+ #define MAP_MX  FPVOS_PAN_MX
+ #define MAP_H   FPVOS_PAN_ROWS(MAP_Y0)
+@@ -666,7 +668,9 @@
+ static void project_wing(fpvos_ui_hud *h, uint32_t *screen, int right) {
+     const uint32_t *wing = h->wing;
+     if (!h->have[right] || memcmp(h->drawn[right], wing, sizeof h->wing)) {
++#ifndef HUD_PANEL_DONE
+         memcpy(h->drawn[right], wing, sizeof h->wing);
++#endif
+         h->have[right] = 1;
+         for (int Y = 0; Y < MAP_H; Y++)
+         {
+@@ -705,6 +709,9 @@
+         }
+     }
+     h->live[right] = 1;
++#ifdef HUD_PANEL_DONE
++    HUD_PANEL_DONE(h, right);
++#endif
+     if (h->layered) return;
+     /* the screen is clear here and the two panels do not overlap */
+     for (int Y = 0; Y < FPVOS_UI_HUD_H - MAP_Y0; Y++) {
+@@ -1091,6 +1098,11 @@
+         figure_t *o = &f[i];
+         t[0] = 0;
+         o->value = t, o->fc = 1;
++        if (d->spots) {
++            o->value = d->spots->figure[side][i].value, o->unit = d->spots->figure[side][i].unit, o->fc = 0, o->known = 1;
++            if (!o->value[0]) o->value = NULL;
++            continue;
++        }
+         switch (h->layout.at[side][FPVOS_SLOT_BIG + i]) {
+         case FPVOS_FIELD_VOLTAGE:
+             o->unit = "V", o->known = shown_mv > 0, o->alert = o->known && v->alert;
+@@ -1137,6 +1149,12 @@
+     const uint32_t video = warn == 2 ? RED : warn ? AMBER : t->accent;
+     track_t list[2] = { { 0 } };
+     for (int i = 0; i < 2; i++) {
++        if (d->spots) {
++            const uint32_t c = d->spots->bar[side][i].warn == 2 ? RED : d->spots->bar[side][i].warn ? AMBER : i ? t->accent : t->data;
++            if (d->spots->bar[side][i].label[0])
++                list[i] = (track_t){ d->spots->bar[side][i].label, clamp01(d->spots->bar[side][i].level), c, i ? c : t->text, v->content, d->spots->bar[side][i].thin };
++            continue;
++        }
+         switch (h->layout.at[side][FPVOS_SLOT_BAR1 + i]) {
+         case FPVOS_FIELD_CELL:
+             list[i] = (track_t){ "CELL", v->alert ? fmaxf(0.12f, cell_level) : cell_level, v->alert ? batt : t->data,
+@@ -1165,6 +1183,11 @@
+         const float y = k ? 584.0f : 560.0f;
+         part_t p[5];
+         int n = 0;
++        if (d.spots) {
++            p[0] = (part_t){ 0, d.spots->row[side][k], white, 10 };
++            if (d.spots->row[side][k][0]) row(s, v, side, k ? ICON_GOGGLES : ICON_DRONE, y, p, 1);
++            continue;
++        }
+         switch (h->layout.at[side][FPVOS_SLOT_ROW1 + k]) {
+         case FPVOS_FIELD_FLIGHT: {
+             char home[24] = "";
+@@ -1406,7 +1429,7 @@
+         for (int i = 0; i < 2; i++) {
+             wing_ground(h, i, t->ground, 0.0f, 1);
+             (i ? fpvos_arena_right : fpvos_arena_left)(&in, &panel);
+-            arena_draw(wing, h, i, &panel);
++            arena_draw(wing, h, i, d.spots && d.spots->arena[i] ? d.spots->arena[i] : &panel);
+             pick_names(h, wing, t, &d, i);
+             project_wing(h, px, i);
+         }

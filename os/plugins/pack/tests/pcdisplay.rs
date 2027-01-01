@@ -196,7 +196,7 @@ fn it_has_no_process_while_nothing_is_shown_and_nothing_is_in_the_way() {
     assert!(calls(&b).is_empty());
 
     // the user's answer is not forgotten
-    dji(&b.dir, "linked=0\nlost=7");
+    dji(&b.dir, "linked=0\nlost=7\naloft=7");
     b.until("asked", |b| rows(b) == ["landed"]);
     b.core.press("pcdisplay", "landed");
     b.until("ready", |b| says(b, "Ready"));

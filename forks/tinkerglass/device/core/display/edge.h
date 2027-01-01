@@ -1,18 +1,20 @@
 /*
- * edge.h: our panels at the edge of DJI's picture. When is a direction ours, what follows from it, and when does DJI get the
+ * edge.h: our panel at the left edge of DJI's picture. When is Left ours, what follows from it, and when does DJI get the
  * screen and the buttons back? Off unless the setting says so (core.display, dji_panels).
  *
- *  - A direction is ours only while Home shows a sign of life (EDGE_BEAT_MS), DJI's flight view has the focus, and nothing of
+ *  - Up, Down and Right are always DJI's, whose own panels they open: nothing here takes them,
+ *    but for the moment after a warning of DJI's below, in which no button counts.
+ *  - Left is ours only while Home shows a sign of life (EDGE_BEAT_MS), DJI's flight view has the focus, and nothing of
  *    DJI's (a dialog, a menu) and no card of ours is on the screen. Else it is DJI's, as ever.
  *  - A press that was taken is never given back later: it opens a panel, or it is lost. So a button does nothing it was not
  *    pressed for. After Home has died that is at most what is pressed in EDGE_BEAT_MS.
- *  - A panel that was asked for has EDGE_COMES_MS to come. Meanwhile further directions do nothing; OK and Back are DJI's, and
- *    take the wish back. A card that comes later is not shown.
- *  - None came in that time, though Home gives signs of life: the directions are DJI's for EDGE_FAILED_MS, then they are tried
- *    again. So a Home that lives and never draws costs one press now and then, not DJI's menus.
+ *  - A panel that was asked for has EDGE_COMES_MS to come. Meanwhile Left once more does nothing; every other button is DJI's,
+ *    and takes the wish back. A card that comes later is not shown.
+ *  - None came in that time, though Home gives signs of life: Left is DJI's for EDGE_FAILED_MS, then it is tried
+ *    again. So a Home that lives and never draws costs one press now and then.
  *  - A card without its first picture holds no buttons and is not shown, however long its program takes: none that was asked
  *    for here, and none at all over an armed aircraft.
- *  - A panel can send the user to DJI's own menu: then the directions are DJI's for a while (edge_theirs).
+ *  - Home can leave Left to DJI for a while (edge_theirs): DJI legacy.
  *  - DJI's dialog or a new notification: the panel goes at once and does not come back. For EDGE_CALM_MS no button counts, so
  *    that an OK meant for the panel does not answer DJI's question. A notification without a panel changes nothing.
  *  - Without a sign of life for EDGE_HANGS_MS an open panel goes.
@@ -40,7 +42,7 @@
 
 #define EDGE_JOYSTICK  "omc_keys"
 #define EDGE_WISH      TG_PATH_RAM_TMP "/tinkerglass-panel"      /* read by Home: edge_text() */
-#define EDGE_THEIRS    TG_PATH_RAM_TMP "/tinkerglass-panel-dji"  /* Home's: until=<ms>, the directions are DJI's */
+#define EDGE_THEIRS    TG_PATH_RAM_TMP "/tinkerglass-panel-dji"  /* Home's: until=<ms>, Left is DJI's */
 #define EDGE_THEIRS_MS 5000            /* and never for longer */
 /* DJI's notification object, fw 01.00.1600 (as forks/fpvos reads it) */
 #define EDGE_NOTE_KIND 128
@@ -52,9 +54,9 @@
 #define EDGE_FOOT      160
 #define EDGE_MOST      40              /* a panel's part of the screen, in percent */
 
-typedef enum { EDGE_NONE, EDGE_UP, EDGE_DOWN, EDGE_LEFT, EDGE_RIGHT } edge_side;
+typedef enum { EDGE_NONE, EDGE_LEFT } edge_side;
 typedef enum { EDGE_REST, EDGE_ASKED, EDGE_OPEN, EDGE_SENT_OFF } edge_phase;
-enum { EDGE_OURS = 1 /* a direction opens a panel */, EDGE_DEAF = 2 /* directions do nothing */, EDGE_CALM = 4 /* no button counts */ };
+enum { EDGE_OURS = 1 /* Left opens the panel */, EDGE_DEAF = 2 /* Left does nothing */, EDGE_CALM = 4 /* no button counts */ };
 typedef enum { EDGE_NOTHING, EDGE_ASK, EDGE_TAKE_BACK /* the wish, or the panel */ } edge_does;
 
 typedef struct {
@@ -92,7 +94,7 @@ static inline edge_does edge_rest(edge_state *e, edge_phase to) {
     return EDGE_TAKE_BACK;
 }
 
-/* A direction that the reader took. The world may have changed since: then it is lost */
+/* Left, that the reader took. The world may have changed since: then it is lost */
 static inline edge_does edge_press(edge_state *e, edge_side side, const edge_sees *s, long now) {
     if (e->phase != EDGE_REST || !edge_may(e, s, now)) return EDGE_NOTHING;
     e->phase = EDGE_ASKED;
@@ -102,7 +104,7 @@ static inline edge_does edge_press(edge_state *e, edge_side side, const edge_see
     return EDGE_ASK;
 }
 
-/* DJI got OK or Back */
+/* DJI got another button */
 static inline edge_does edge_other(edge_state *e, const edge_sees *s) {
     return e->phase == EDGE_ASKED ? edge_rest(e, s->held ? EDGE_SENT_OFF : EDGE_REST) : EDGE_NOTHING;
 }
@@ -149,7 +151,7 @@ static inline int edge_shows(const edge_state *e, int on, int armed, int drawn, 
 
 /* The wish, for Home. until: CLOCK_MONOTONIC, ms */
 static inline int edge_text(const edge_state *e, char *out, size_t n) {
-    static const char *const SAYS[] = { "none", "up", "down", "left", "right" };
+    static const char *const SAYS[] = { "none", "left" };
     return snprintf(out, n, "seq=%u\nside=%s\nuntil=%ld\n", e->seq, SAYS[e->side], e->side ? e->until : 0);
 }
 

@@ -1,5 +1,5 @@
 /*
- * trial.c with a made-up UI of DJI's that ends, hangs or goes on with the user's own picture, and jpeg_ok.h with damaged
+ * trial.c with a made-up UI of DJI's that ends, hangs or goes on with the user's own picture or one of our looks, and jpeg_ok.h with damaged
  * tables. Each start of the UI is a process. On Linux only (given.sh).   trial_test <empty folder> <Home's assets>
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -24,10 +24,15 @@ static int bad, all_checks;
 #define CHECK(x) do { all_checks++; if (!(x)) { bad++; printf("line %d: %s\n", __LINE__, #x); } } while (0)
 #define DJIS "/system/etc/extern_bitmap/background_disconnect.jpg"
 #define NOTE "data-home/tried/background"
+#define LAST_LIGHT NOTE "-last-light"
+#define DUSK NOTE "-dusk"
+#define AURORA NOTE "-aurora"
+#define STARS NOTE "-stars"
 enum { DIES = 1, HANGS, LIVES, SHORT /* ends in order, before it is known to be good */, LATER /* never opens it */, AWAY /* the user picks another meanwhile */ };
 enum { GOT_PLAIN, GOT_OWN, WRONG_ORDER, SAYS_NOTHING, NOT_GOOD, GOT_NONE, DIED };
 
 static char dir[200], g_choice[64] = "My picture";
+static const char *g_note = NOTE;               /* of the picture that is chosen */
 static int g_hangs, g_syncs, g_sync_fails;
 static unsigned char pic[600000];
 static size_t pic_n;
@@ -60,7 +65,7 @@ static const tg_display_api display = { .ui_post = ui_post };
 static const void *service(const char *name, int version) { (void)version; return strcmp(name, TG_SERVICE_DISPLAY) ? NULL : &display; }
 
 static int wait_good(void) {
-    for (int i = 0; i < 60; i++) { if (has(NOTE, "state=good")) return 1; usleep(50000); }
+    for (int i = 0; i < 60; i++) { if (has(g_note, "state=good")) return 1; usleep(50000); }
     return 0;
 }
 static void ui(int how) {
@@ -71,16 +76,16 @@ static void ui(int how) {
     if (given_write(at("given"), "abc") != 0) _exit(SAYS_NOTHING);
     if (how == LATER) _exit(GOT_PLAIN);
     (void)stat(DJIS, &st);                      /* as the picture loader does first */
-    const int was_good = has(NOTE, "state=good"), before = g_syncs, fd = open(DJIS, O_RDONLY);
+    const int was_good = has(g_note, "state=good"), before = g_syncs, fd = open(DJIS, O_RDONLY);
     struct stat got, plain;
     if (fd < 0) _exit(GOT_NONE);
     if (fstat(fd, &got) == 0 && stat(at("files-home/assets/plain.jpg"), &plain) == 0 && got.st_ino == plain.st_ino) _exit(GOT_PLAIN);
-    if (!was_good && (!has(NOTE, "state=trying") || g_syncs < before + 2)) _exit(WRONG_ORDER);      /* the note and its folder */
+    if (!was_good && (!has(g_note, "state=trying") || g_syncs < before + 2)) _exit(WRONG_ORDER);      /* the note and its folder */
     if (how == DIES) abort();
     if (how == HANGS) { usleep(3 * TRIAL_HEALTHY_MS * 1000); abort(); }
     if (how == SHORT) _exit(GOT_OWN);
     background_changed();                       /* some other setting, while it is being tried */
-    if (how == AWAY) { snprintf(g_choice, sizeof g_choice, "Stars"); background_changed(); }
+    if (how == AWAY) { snprintf(g_choice, sizeof g_choice, "Dusk"); background_changed(); }
     _exit(wait_good() ? GOT_OWN : NOT_GOOD);
 }
 static int start(int how) {
@@ -100,7 +105,7 @@ static void tries(void) {
     CHECK(start(DIES) == DIED && has(NOTE, "state=trying"));
     CHECK(start(DIES) == GOT_PLAIN && has("given", FAILED));             /* it starts, with the plain one */
     CHECK(start(LIVES) == GOT_PLAIN && has("given", FAILED));            /* and stays so */
-    choose("DJI picture");
+    choose("Plain");
     CHECK(start(LIVES) == GOT_PLAIN && has("given", "background=ok\n"));
     choose("My picture");
     CHECK(start(DIES) == DIED);                                         /* the user wanted to try again */
@@ -112,12 +117,106 @@ static void tries(void) {
     own(3);
     CHECK(start(HANGS) == DIED && start(LIVES) == GOT_PLAIN);            /* its thread goes on, the UI does not */
     own(4);
-    CHECK(start(SHORT) == GOT_OWN && start(LIVES) == GOT_PLAIN);         /* switched off at once: nobody knows */
+    CHECK(start(SHORT) == GOT_OWN && start(LIVES) == GOT_PLAIN);         /* its UI ended at once, in the same boot: nobody knows */
     own(5);
     CHECK(start(LATER) == GOT_PLAIN && has(NOTE, "state=chosen") && start(LIVES) == GOT_OWN);    /* it was never opened: no failure */
     own(6);
     CHECK(start(AWAY) == GOT_OWN && has(NOTE, "state=good"));
     choose("My picture");
+}
+
+/* The goggles were off and on again since the note was written */
+static void other_boot(const char *name) {
+    char b[1000] = "";
+    FILE *f = fopen(at(name), "r");
+    if (!f) { perror(name); exit(2); }
+    b[fread(b, 1, sizeof b - 1, f)] = 0;
+    fclose(f);
+    char *boot = strstr(b, "boot=");
+    CHECK(boot != NULL);
+    if (boot) { boot[5] = boot[5] == 'x' ? 'y' : 'x'; put(name, b, strlen(b)); }
+}
+static void look(const char *name, const char *note, const char *slug, int last) {      /* another version of its file each */
+    static unsigned char b[600000];
+    char p[100];
+    snprintf(p, sizeof p, "files-home/assets/%s.jpg", slug);
+    FILE *f = fopen(at(p), "r");
+    const size_t n = f ? fread(b, 1, sizeof b, f) : 0;
+    if (!n || fclose(f) != 0) exit(2);
+    b[n - 3] = (unsigned char)last;
+    put(p, b, n);
+    choose(name);
+    g_note = note;
+}
+static void last_light(int last) { look("Last light", LAST_LIGHT, "last-light", last); }
+
+/* The looks that are ours: a note for each, and the user's own is left as it is */
+static void looks(void) {
+    own(20);
+    CHECK(start(LIVES) == GOT_OWN && has(NOTE, "state=good"));
+    last_light(1);
+    choose("");                                                         /* nobody has chosen */
+    CHECK(start(DIES) == DIED && has(LAST_LIGHT, "state=trying"));
+    CHECK(start(DIES) == GOT_PLAIN && has("given", FAILED));             /* one restart, and it starts */
+    CHECK(start(LIVES) == GOT_PLAIN && has(LAST_LIGHT, "state=failed"));
+    other_boot(LAST_LIGHT);
+    CHECK(start(DIES) == DIED && start(LIVES) == GOT_PLAIN && has(LAST_LIGHT, "tries=2\n"));     /* once more after the goggles were off */
+    other_boot(LAST_LIGHT);
+    CHECK(start(DIES) == DIED && start(LIVES) == GOT_PLAIN && has(LAST_LIGHT, "tries=3\n"));
+    other_boot(LAST_LIGHT);
+    CHECK(start(LIVES) == GOT_PLAIN && has("given", "background=" TRIAL_NEVER_GOOD "\n"));        /* and then no more */
+    CHECK(has(NOTE, "state=good"));
+    last_light(2);
+    CHECK(start(LIVES) == GOT_OWN && has(LAST_LIGHT, "state=good") && has("given", "background=ok\n"));   /* another file is another try */
+    CHECK(start(DIES) == DIED && start(LIVES) == GOT_OWN);               /* it was good: something else ended the UI */
+    last_light(3);
+    CHECK(start(HANGS) == DIED && start(LIVES) == GOT_PLAIN);
+    look("Dusk", DUSK, "dusk", 1);
+    CHECK(start(LIVES) == GOT_OWN && has(DUSK, "state=good") && !has(LAST_LIGHT, "state="));
+    last_light(3);
+    CHECK(start(LIVES) == GOT_OWN && has(LAST_LIGHT, "state=good") && has(DUSK, "state=good"));  /* picked another, then it */
+    /* Aurora and Stars have a grain, too, since 31 Dec 2026, and are as fine as the others */
+    look("Aurora", AURORA, "aurora", 1);
+    CHECK(start(DIES) == DIED && has(AURORA, "state=trying") && start(LIVES) == GOT_PLAIN && has("given", FAILED));
+    look("Stars", STARS, "stars", 1);
+    CHECK(start(LIVES) == GOT_OWN && has(STARS, "state=good") && !has(AURORA, "state="));
+    choose("My picture"); g_note = NOTE;
+    CHECK(start(DIES) == DIED && start(LIVES) == GOT_OWN);               /* its own note is still there */
+    CHECK(truncate(at("files-home/assets/dusk.jpg"), 40000) == 0);
+    choose("Dusk"); g_note = DUSK;
+    CHECK(start(LIVES) == GOT_PLAIN && has("given", "background=it is cut off"));
+}
+
+/* Switched off, or without power, before it is known to be good: that is no failure, but it is not tried for ever */
+static void short_starts(void) {
+    for (int mine = 0; mine < 2; mine++) {
+        for (int version = 30; version < 32; version++) {
+            if (mine) { own(version); choose("My picture"); g_note = NOTE; } else last_light(version);
+            CHECK(start(SHORT) == GOT_OWN && has(g_note, "state=trying"));
+            other_boot(g_note);
+            CHECK(start(SHORT) == GOT_OWN && has(g_note, "tries=2\n"));
+            other_boot(g_note);
+            if (version == 30) { CHECK(start(LIVES) == GOT_OWN && has(g_note, "state=good")); continue; }
+            CHECK(start(DIES) == DIED);
+            other_boot(g_note);                                         /* and the goggles started anew with it */
+            CHECK(start(LIVES) == GOT_PLAIN && has("given", "background=" TRIAL_NEVER_GOOD "\n"));
+            CHECK(start(LIVES) == GOT_PLAIN);
+            choose("Plain"); CHECK(start(LIVES) == GOT_PLAIN);
+            choose(mine ? "My picture" : "Last light"); CHECK(start(LIVES) == GOT_OWN);
+        }
+        /* a note of a version before this one, which did not know the boot */
+        if (mine) own(33); else last_light(33);
+        CHECK(start(SHORT) == GOT_OWN);
+        char b[1000] = "";
+        FILE *f = fopen(at(g_note), "r");
+        if (!f) exit(2);
+        b[fread(b, 1, sizeof b - 1, f)] = 0;
+        fclose(f);
+        char *boot = strstr(b, "boot=");
+        CHECK(boot != NULL);
+        if (boot) put(g_note, b, (size_t)(boot - b));
+        CHECK(start(LIVES) == GOT_PLAIN && has("given", FAILED));
+    }
 }
 
 /* Whatever the note is, DJI's UI starts */
@@ -129,7 +228,7 @@ static void odd_notes(void) {
     put(NOTE, large, sizeof large); CHECK(start(SHORT) == GOT_OWN);
     CHECK(unlink(at(NOTE)) == 0 && mkfifo(at(NOTE), 0600) == 0 && start(SHORT) == GOT_OWN);
     CHECK(unlink(at(NOTE)) == 0 && mkdir(at(NOTE), 0700) == 0 && start(DIES) == GOT_PLAIN && has("given", "background=" TRIAL_NO_NOTE));
-    CHECK(rmdir(at(NOTE)) == 0 && rmdir(at("data-home/tried")) == 0);
+    CHECK(rmdir(at(NOTE)) == 0 && unlink(at(DUSK)) == 0 && rmdir(at("data-home/tried")) == 0);
     put("data-home/tried", "x", 1); CHECK(start(DIES) == GOT_PLAIN);
     CHECK(unlink(at("data-home/tried")) == 0);
     g_sync_fails = 1; CHECK(start(DIES) == GOT_PLAIN && has("given", "background=" TRIAL_NO_NOTE)); g_sync_fails = 0;
@@ -178,6 +277,8 @@ int main(int argc, char **argv) {
     tables();
     tries();
     odd_notes();
+    looks();
+    short_starts();
     printf("trial: %d checks, %d failed\n", all_checks, bad);
     return bad != 0;
 }

@@ -19,11 +19,17 @@
 
 int main(void)
 {
-    /* 1. 10-bit SARADC mV scaling (0..1023 -> 0..1800 mV) */
+    /* 1. 10-bit SARADC mV scaling (0..1023 -> 0..1800 mV) and SYSREG trim decode */
     CHECK(fpvos_saradc_raw_to_mv(0u) == 0u);
     CHECK(fpvos_saradc_raw_to_mv(512u) == 900u);
     CHECK(fpvos_saradc_raw_to_mv(1023u) == 1798u);
     CHECK(fpvos_saradc_raw_to_mv(0xfc00u | 512u) == 900u); /* upper garbage bits masked */
+    CHECK(fpvos_saradc_sysreg_trim(0xffffffffu, 0x00000000u) == 8u);
+    CHECK(fpvos_saradc_sysreg_trim(0x00000000u, ~(1u << 25)) == 8u);
+    for (uint32_t nibble = 0u; nibble < 16u; nibble++) {
+        uint32_t r38 = 0xa5a505a5u | (nibble << 12);
+        CHECK(fpvos_saradc_sysreg_trim(r38, 1u << 25) == nibble);
+    }
 
     /* 2. PA NTC ratiometric curve: monotonic across operating span, accurate at key points */
     int16_t prev = -100;

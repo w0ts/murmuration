@@ -2,7 +2,7 @@
 /* The channel is kept in analog.conf as the analog mod's list keeps one. A tune command is appended only while
  * analog is on: a command waiting for no service would start analog (mods/analog/entry.c), which a radio
  * switch must not do in the middle of an O4 flight. Recording asks the analog mod's UI, which owns DJI's
- * recorder. The lock is the one of mods/analog/files_lock.h. */
+ * recorder. The lock is the one of mods/analog/files_lock.h, conf_lines.h, beside.h and mode_now.h are Analog's own. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -13,6 +13,8 @@
 #include <unistd.h>
 
 #include "act.h"
+#include "conf_lines.h"
+#include "mode_now.h"
 #include "tg_backpack_contract.h"
 
 #define CONF_MAX 8192
@@ -30,16 +32,6 @@ static int lock_dir(const char *dir) {
     }
     close(fd);
     return -1;
-}
-
-static long slurp(const char *path, char *out, size_t cap) {
-    out[0] = 0;
-    const int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return errno == ENOENT ? 0 : -1;
-    const long n = read(fd, out, cap - 1);
-    close(fd);
-    out[n > 0 ? n : 0] = 0;
-    return n;
 }
 
 static int replace(const char *path, const char *data, size_t n) {
@@ -60,6 +52,12 @@ static int replace(const char *path, const char *data, size_t n) {
     return -1;
 }
 
+static int is_on(const char *dir) {
+    char p[256];
+    path_of(p, sizeof p, dir, TG_BACKPACK_ANALOG_ON_FILE);
+    return mode_is_on(p);
+}
+
 static int has_line(const char *text, const char *line) {
     const size_t n = strlen(line);
     for (const char *p = text; *p; ) {
@@ -72,17 +70,20 @@ static int has_line(const char *text, const char *line) {
 
 void act_channel(const char *dir, const msg_t_ *m, char *said, size_t n) {
     static const char *const keys[] = { "band=", "channel=", "freq_mhz=", "locked=" };
-    char conf[256], cmd[256], flying[256], cur[CONF_MAX], out[CONF_MAX + 128];
+    char conf[256], cmd[256], flying[256], home[256], copy[280], cur[CONF_MAX], out[CONF_MAX + 128];
     if (!m->band || m->mhz < TG_BACKPACK_ANALOG_MIN_MHZ || m->mhz > TG_BACKPACK_ANALOG_MAX_MHZ) {
         snprintf(said, n, "%d MHz: analog cannot tune there", m->mhz);
         return;
     }
     path_of(conf, sizeof conf, dir, TG_BACKPACK_ANALOG_CONF_FILE);
     path_of(cmd, sizeof cmd, dir, TG_BACKPACK_ANALOG_CMD_FILE);
+    path_of(home, sizeof home, dir, HOME_NOW_FILE);
     path_of(flying, sizeof flying, dir, TG_BACKPACK_ANALOG_FLYING_FILE);
-    const int lock = lock_dir(dir);
-    const long got = lock < 0 ? -1 : slurp(conf, cur, sizeof cur);
-    if (got < 0 || got >= CONF_MAX - 1) {
+    /* of a damaged one there is a copy first, before the lock: the picture's program waits for that, and not for the flash */
+    const int read = conf_lines(conf, cur, sizeof cur, copy, sizeof copy) >= 0;
+    const int lock = read ? lock_dir(dir) : -1;
+    const int damaged = lock < 0 ? -1 : conf_lines(conf, cur, sizeof cur, copy, sizeof copy);
+    if (damaged < 0) {
         snprintf(said, n, "%c%d: analog's settings cannot be read", m->band, m->channel + 1);
         if (lock >= 0) close(lock);
         return;
@@ -92,7 +93,7 @@ void act_channel(const char *dir, const msg_t_ *m, char *said, size_t n) {
     snprintf(want[1], sizeof want[1], "channel=%d", m->channel);
     snprintf(want[2], sizeof want[2], "freq_mhz=%d", m->mhz);
     static int unsent;                  /* saved, but the viewer was not told: the same again is not "there" */
-    if (!unsent && has_line(cur, want[0]) && has_line(cur, want[1]) && has_line(cur, want[2])) {
+    if (!unsent && !damaged && !home_was_last(home) && has_line(cur, want[0]) && has_line(cur, want[1]) && has_line(cur, want[2])) {
         snprintf(said, n, "%c%d: already there", m->band, m->channel + 1);
         close(lock);
         return;
@@ -111,7 +112,8 @@ void act_channel(const char *dir, const msg_t_ *m, char *said, size_t n) {
         close(lock);
         return;
     }
-    const int on = has_line(cur, "mode=1") && access(flying, F_OK) != 0;
+    home_not_last(home);                /* this choice is the last one now */
+    const int on = is_on(dir) && access(flying, F_OK) != 0;
     int sent = 0;
     if (on) {
         char line[96];
@@ -131,10 +133,9 @@ void act_channel(const char *dir, const msg_t_ *m, char *said, size_t n) {
 }
 
 int act_record(const char *dir, int start, char *said, size_t n) {
-    char conf[256], rec[256], cur[CONF_MAX];
-    path_of(conf, sizeof conf, dir, TG_BACKPACK_ANALOG_CONF_FILE);
+    char rec[256];
     path_of(rec, sizeof rec, dir, TG_BACKPACK_ANALOG_REC_FILE);
-    if (slurp(conf, cur, sizeof cur) <= 0 || !has_line(cur, "mode=1")) {
+    if (!is_on(dir)) {
         snprintf(said, n, "REC %s: analog is off", start ? "start" : "stop");
         return 0;
     }

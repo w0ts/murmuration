@@ -21,6 +21,9 @@ const ANSWER_MAX: u64 = 65536;
 /// Its owner was asked for it, and it did not come. The services say the same
 pub const STAYS_AWAY: &str = "SD card not available. Unplug USB";
 
+/// While a computer has it. The services say the same
+pub const EJECT: &str = "Eject on computer";
+
 /// On these goggles
 pub fn open() -> Slot {
     Slot::new(tg::path)
@@ -74,6 +77,9 @@ mod tests {
     fn the_services_say_the_same() {
         let (said, to_do) = tg_sys::card::STAYS_AWAY;
         assert_eq!(STAYS_AWAY, format!("{said}. {to_do}"));
+        let mut lent = State::default();
+        lent.is = Is::AtTheComputer;
+        assert_eq!(EJECT, lent.to_do());
     }
 
     #[test]

@@ -53,6 +53,9 @@ static inline int stock_ui_type_ready(int looked_up, int can_tell, int known)
 {
     return looked_up && (!can_tell || known);
 }
+/* aircraft_switch.c, once the firmware is known: while Analog has the radio or is about to, the UI is given the last aircraft type
+ * in place of none */
+void stock_ui_code_start(const tg_host *host);
 /* aircraft_switch.c: the UI's symbols will never be looked up */
 void stock_ui_no_lookup(void);
 /* aircraft_switch.c: an aircraft was chosen. 1 = the entry worker will see it */

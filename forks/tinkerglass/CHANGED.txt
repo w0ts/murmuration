@@ -3,8 +3,11 @@ based on commit 9d63e05f0ed42d35115d751b2e99ebe08896dc22 of 2026-12-28.
 Changed by w0ts in December 2026. New files and changes: Copyright (c) 2026 w0ts, under the licence of this folder,
 or that of the file where it names another one.
 
+  changed  .github/workflows/mod-build.yaml
+  changed  .github/workflows/mod-release.yml
   changed  AGENTS.md
   changed  CHANGELOG.md
+  changed  NOTICE
   changed  README.md
   changed  contract/device.json
   changed  contract/mod.schema.json
@@ -16,12 +19,17 @@ or that of the file where it names another one.
   new      device/core/display/cameras.h
   changed  device/core/display/cull.h
   changed  device/core/display/display.c
+  new      device/core/display/djinote.c
+  new      device/core/display/djinote.h
+  new      device/core/display/djinote_in.h
   new      device/core/display/edge.h
   changed  device/core/display/keyfilter.h
   changed  device/core/display/layers.h
   new      device/core/display/lens.h
   changed  device/core/display/mod.json
+  new      device/core/display/otgset.h
   new      device/core/display/quiet.h
+  new      device/core/display/refused.h
   changed  device/core/display/slide.h
   new      device/core/display/test/air.test.ts
   new      device/core/display/test/air_driver.c
@@ -33,6 +41,9 @@ or that of the file where it names another one.
   new      device/core/display/test/cameras.test.ts
   new      device/core/display/test/cameras_driver.c
   changed  device/core/display/test/cull_driver.c
+  new      device/core/display/test/djinote.test.ts
+  new      device/core/display/test/djinote_driver.c
+  new      device/core/display/test/djinote_lib.c
   new      device/core/display/test/edge.test.ts
   new      device/core/display/test/edge_driver.c
   new      device/core/display/test/gap.test.ts
@@ -43,26 +54,37 @@ or that of the file where it names another one.
   changed  device/core/display/test/keyfilter_driver.c
   changed  device/core/display/test/layers.test.ts
   changed  device/core/display/test/layers_driver.c
+  new      device/core/display/test/left_file.test.ts
+  new      device/core/display/test/left_file_driver.c
   new      device/core/display/test/lens.test.ts
   new      device/core/display/test/lens_driver.c
   new      device/core/display/test/life.test.ts
   new      device/core/display/test/life_driver.c
   new      device/core/display/test/lock_held.test.ts
   new      device/core/display/test/lock_held_driver.c
+  new      device/core/display/test/otgset.test.ts
+  new      device/core/display/test/otgset_call_driver.c
+  new      device/core/display/test/otgset_driver.c
   new      device/core/display/test/popvideo.test.ts
   new      device/core/display/test/popvideo_driver.c
   new      device/core/display/test/quiet.test.ts
   new      device/core/display/test/quiet_driver.c
+  new      device/core/display/test/refused.test.ts
+  new      device/core/display/test/refused_driver.c
   changed  device/core/display/test/slide.test.ts
   changed  device/core/display/test/slide_driver.c
   changed  device/core/display/uisound.h
+  new      device/core/link/armed.h
   changed  device/core/link/changes.c
+  changed  device/core/link/conn.c
   changed  device/core/link/events.c
   changed  device/core/link/gen/tinkerglass-control.pb.c
   changed  device/core/link/gen/tinkerglass-control.pb.h
   changed  device/core/link/link.c
   changed  device/core/link/link_internal.h
+  changed  device/core/link/streams.c
   changed  device/core/link/test/link.test.ts
+  changed  device/core/link/test/mod_stream.c
   changed  device/core/menu/menu.c
   changed  device/core/menu/mod.json
   changed  device/core/menu/test/launch.test.ts
@@ -81,21 +103,38 @@ or that of the file where it names another one.
   new      device/lib/ui/canvas.h
   changed  device/lib/ui/draw.c
   changed  device/lib/ui/test/canvas.test.ts
+  changed  device/lib/ui/test/canvas_test.c
   new      device/lib/ui/test/lines_driver.c
   changed  device/lib/ui/test/pane.test.ts
+  new      device/lib/ui/test/targets.test.ts
+  new      device/lib/ui/test/targets_driver.c
   new      device/lib/ui/test/video_test.c
   changed  device/lib/ui/tg_ui.h
   changed  device/lib/ui/ui.c
   changed  device/lib/ui/ui_internal.h
+  new      device/runtime/common/test/cfg-set.test.ts
+  new      device/runtime/common/test/cfg_set.c
+  new      device/runtime/common/test/installed.c
+  new      device/runtime/common/test/installed.test.ts
   changed  device/runtime/common/tgc.c
   changed  device/runtime/common/tgc.h
+  changed  device/runtime/loader/loader.c
+  new      device/runtime/loader/test/crash.test.ts
+  new      device/runtime/loader/test/crash_driver.c
+  new      device/runtime/loader/test/init.test.ts
+  changed  device/runtime/loader/test/watch.test.ts
+  changed  device/runtime/loader/test/watch_driver.c
   new      device/runtime/tgd/bypass.h
   changed  device/runtime/tgd/cores.c
   new      device/runtime/tgd/faststart.h
   changed  device/runtime/tgd/index.c
+  changed  device/runtime/tgd/index.h
   changed  device/runtime/tgd/install.c
+  new      device/runtime/tgd/modules.c
+  new      device/runtime/tgd/modules.h
   changed  device/runtime/tgd/plat.c
   changed  device/runtime/tgd/plat.h
+  new      device/runtime/tgd/pressed.h
   new      device/runtime/tgd/radioback.c
   new      device/runtime/tgd/rescue.c
   new      device/runtime/tgd/runram.c
@@ -105,11 +144,13 @@ or that of the file where it names another one.
   new      device/runtime/tgd/test/bypass.test.ts
   new      device/runtime/tgd/test/bypass_driver.c
   changed  device/runtime/tgd/test/hostbuild.ts
+  new      device/runtime/tgd/test/tgd-back.test.ts
   changed  device/runtime/tgd/test/tgd-boot.test.ts
   changed  device/runtime/tgd/test/tgd-commit.test.ts
   new      device/runtime/tgd/test/tgd-faststart.test.ts
   changed  device/runtime/tgd/test/tgd-flat.test.ts
   new      device/runtime/tgd/test/tgd-keep.test.ts
+  new      device/runtime/tgd/test/tgd-modules.test.ts
   new      device/runtime/tgd/test/tgd-radioback.test.ts
   new      device/runtime/tgd/test/tgd-ram.test.ts
   new      device/runtime/tgd/test/tgd-rescue.test.ts
@@ -126,14 +167,18 @@ or that of the file where it names another one.
   new      device/sdk/test/icon_driver.c
   new      device/sdk/test/oom.test.ts
   new      device/sdk/test/oom_driver.c
+  new      device/sdk/test/theme.ts
   changed  device/sdk/tg.h
+  changed  device/sdk/tg_clock.h
   changed  device/sdk/tg_contract.h
   new      device/sdk/tg_dji.h
   new      device/sdk/tg_icon.h
   new      device/sdk/tg_life.h
+  new      device/sdk/tg_module.h
   new      device/sdk/tg_oom.h
   changed  device/sdk/tg_popup.h
   new      device/sdk/tg_popvideo.h
+  new      device/sdk/tg_theme.h
   changed  docs/architecture.md
   changed  docs/dev.md
   changed  docs/mods.md
@@ -141,19 +186,29 @@ or that of the file where it names another one.
   changed  host/cli/src/build.ts
   changed  host/cli/src/cli.ts
   changed  host/cli/src/commands.ts
+  changed  host/cli/src/dev.ts
+  changed  host/cli/src/gen.ts
+  changed  host/cli/src/genproto.ts
   new      host/cli/src/pack-all.ts
+  changed  host/cli/src/panel-build.ts
   changed  host/cli/src/registry.ts
   changed  host/cli/src/status.ts
+  new      host/cli/src/txlock.ts
   new      host/cli/src/update.ts
+  changed  host/cli/src/usblink.ts
   changed  host/cli/test/build.test.ts
   changed  host/cli/test/mod-download.test.ts
+  changed  host/cli/test/mod-release-workflow.test.ts
   new      host/cli/test/pack-all.test.ts
   changed  host/cli/test/status.test.ts
+  changed  host/cli/test/usblink.test.ts
+  changed  host/core/src/adblink.ts
   changed  host/core/src/backend.ts
   changed  host/core/src/bootstart.ts
   changed  host/core/src/bundle.ts
   changed  host/core/src/diagnostics.ts
   changed  host/core/src/flatbackend.ts
+  changed  host/core/src/flatinstall.ts
   changed  host/core/src/gen/tinkerglass-control.ts
   changed  host/core/src/gen/validators.js
   new      host/core/src/icon.ts
@@ -168,14 +223,18 @@ or that of the file where it names another one.
   new      host/core/src/private-lines.ts
   changed  host/core/src/report.ts
   changed  host/core/src/screen.ts
+  changed  host/core/src/session.ts
   changed  host/core/src/tgd.ts
   new      host/core/src/together.ts
+  new      host/core/src/txlock.ts
   new      host/core/src/update.ts
   new      host/core/src/whole.ts
+  changed  host/core/test/adblink.test.ts
   changed  host/core/test/backend.test.ts
   changed  host/core/test/bundle-platform.test.ts
   changed  host/core/test/compat.test.ts
   changed  host/core/test/diagnostics.test.ts
+  changed  host/core/test/fake.ts
   changed  host/core/test/flat-tgd.test.ts
   changed  host/core/test/flatinstall.test.ts
   new      host/core/test/icon.test.ts
@@ -191,6 +250,7 @@ or that of the file where it names another one.
   changed  host/core/test/screen.test.ts
   changed  host/core/test/session.test.ts
   new      host/core/test/together.test.ts
+  new      host/core/test/txlock.test.ts
   new      host/core/test/update.test.ts
   new      host/core/test/whole.test.ts
   changed  host/web/src/lib/app.svelte.ts
@@ -200,8 +260,11 @@ or that of the file where it names another one.
   changed  host/web/src/lib/components/ReportButtons.svelte
   changed  host/web/src/lib/demo.ts
   changed  mods/aircraft_list/README.md
+  changed  mods/background/test/background.test.ts
   changed  mods/osd_fonts/README.md
+  changed  mods/pcdisplay/README.md
   new      mods/pcdisplay/bridge/arhome_guard.h
+  changed  mods/pcdisplay/bridge/headtrack.c
   new      mods/pcdisplay/bridge/owner.h
   changed  mods/pcdisplay/bridge/pcdisplay_bridge.c
   new      mods/pcdisplay/bridge/tests/arhome_guard_test.c
@@ -209,6 +272,7 @@ or that of the file where it names another one.
   changed  mods/pcdisplay/bridge/tests/run.sh
   new      mods/pcdisplay/bridge/tests/wire_test.c
   changed  mods/pcdisplay/bridge/wire.c
+  new      mods/pcdisplay/test/back.test.ts
   changed  mods/pcdisplay/test/headtrack.test.ts
   changed  mods/pcdisplay/test/listen.test.ts
   changed  mods/pcdisplay/test/wire.test.ts

@@ -1,5 +1,5 @@
-//! The goggles' addresses `<name>.local`: the one that all goggles have, their own, and one that never changes. Who may use a name, what is said when
-//! somebody else has it already, and what is answered (RFC 6762, 6 to 9). Nothing here sends or waits: see [`crate::hosts`].
+//! The goggles' addresses `<name>.local`: their own, and one that never changes. Who may use a name, what is said when somebody else has it
+//! already, and what is answered (RFC 6762, 6 to 9). Nothing here sends or waits: see [`crate::hosts`].
 
 use std::cmp::Ordering;
 use std::net::Ipv4Addr;
@@ -42,8 +42,7 @@ const FOR_SIMPLE: u32 = 10;
 /// Without `.local`. Empty: not yet, or somebody else has it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Held {
-    /// The one that all goggles have, maybe with a number.
-    pub shared: String,
+    /// As the user calls them, maybe with a number.
     pub own: String,
     /// What only this device has, whatever the user calls it. Services say that they are there, so that no quarrel about a name ends
     /// them.
@@ -54,7 +53,7 @@ impl Held {
     /// Each one once, the easiest first.
     pub fn all(&self) -> Vec<String> {
         let mut all: Vec<String> = vec![];
-        for name in [&self.shared, &self.own, &self.device] {
+        for name in [&self.own, &self.device] {
             if !name.is_empty() && !all.contains(name) {
                 all.push(name.clone());
             }
@@ -187,7 +186,6 @@ impl Names {
             one.map(Claim::host).unwrap_or_default()
         };
         Held {
-            shared: of(&self.wanted.shared),
             own: of(&self.wanted.own),
             device: of(&self.wanted.device),
         }

@@ -6,7 +6,8 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { device } from "../../../../host/core/src/contract.ts";
-import { BIN_DIR, REPO, TGD, makeRoot, withEnv, vendorEntries, published, leaseBase, leasePrerequisite, stage, tgd, read, installId, vendorRo, sleep, until, currentOf, session, exited, finishUninstall, withHealthy, installArmed, CACHE, triggerFiles, triggerPresent, remounts, describe, test } from "./tgd.fixture.ts";
+import { BIN_DIR, REPO, TGD, makeRoot, withEnv, vendorEntries, published, leaseBase, leasePrerequisite, stage, tgd, read, installId, vendorRo, sleep, until, currentOf, session, exited, finishUninstall, withHealthy, installArmed, CACHE, triggerFiles, triggerPresent, remounts, describe, test, type Root } from "./tgd.fixture.ts"
+import { leftovers } from "../../../../host/leftovers.ts";
 
 // ---- install transaction -------------------------------------------------------
 
@@ -882,7 +883,7 @@ describe("commit", () => {
   });
 
   test("usb card: what somebody chose before stays, also from an older version", () => {
-    for (const [chosen, says] of [["computer", /computer$/], ["computer\n", /computer$/], ["goggles", /goggles$/], ["", /goggles$/], ["?", /goggles$/]] as const) {
+    for (const [chosen, says] of [["computer", /USB plugged: hand to computer$/], ["computer\n", /hand to computer$/], ["goggles", /USB plugged: keep on goggles$/], ["", /keep on goggles$/], ["?", /keep on goggles$/]] as const) {
       const { r } = atTheCable(LENDS);
       const file = join(r.dir, "data/tinkerglass/state", device.files.usb_card);
       writeFileSync(file, chosen);
@@ -954,6 +955,86 @@ describe("commit", () => {
       await new Promise((done) => vold.close(done));
     }
   });
+
+  const NODE = "/dev/block/vold/sdcard0", ASK = "7335 volume detach_pc\0", MARK = "props/dji.tinkerglass.card";
+
+  /** Goggles whose card a computer has got before our version starts from memory, and a vold that notes what it is asked. */
+  async function lentBefore(then: (w: { r: Root; lun: string; asked: string[]; put: (p: string, text: string) => void; start: () => Promise<() => Promise<void>>; eject: () => void }) => Promise<void>, comes = true) {
+    const { r, lun } = atTheCable(LENDS), asked: string[] = [];
+    r.env.TG_TEST_CARD_LOOK_MS = "50";
+    const put = (p: string, text: string) => { mkdirSync(dirname(join(r.dir, p)), { recursive: true }); writeFileSync(join(r.dir, p), text); };
+    for (const [p, text] of [[NODE.slice(1), ""], ["sys/class/android_usb/android0/state", "CONFIGURED\n"], ["proc/mounts", ""]]) put(p, text);
+    writeFileSync(lun, `${NODE}\n`);
+    const vold = createServer((s) => { s.on("error", () => {}); s.on("data", (b) => {
+      asked.push(`${b.toString("latin1")}${readFileSync(lun, "utf8").trim() ? " while lent" : ""}`);
+      if (comes) put("proc/mounts", `${NODE} /mnt/media_rw/sdcard0 exfat rw 0 0\n`);
+      s.write("200 7335 Command succeeded\0");             // it says so also when it did nothing
+    }); });
+    await new Promise<void>((done) => vold.listen(join(r.dir, "dev/socket/vold"), done));
+    tgd(r, "commit", stage(r));
+    const start = async () => {
+      const c = session(r, "start");
+      await until(() => read(r, "data/tinkerglass/run/session").includes("healthy=1"));
+      return async () => { tgd(r, "stop"); await exited(c); };
+    };
+    try { await then({ r, lun, asked, put, start, eject: () => writeFileSync(lun, "\n") }); }
+    finally { await new Promise((done) => { vold.close(done); }); }
+  }
+
+  test("usb card lent before the start: only looked at, and asked for once when the computer has ejected it", () => lentBefore(async ({ r, asked, start, eject }) => {
+    const stop = await start();
+    try {
+      await sleep(1000);
+      assert.deepEqual([asked, read(r, "props/sys.usb.config").trim()], [[], KEEPS], "nobody takes it while it is lent");
+      eject();
+      await until(() => asked.length > 0);
+      await sleep(1000);
+      assert.deepEqual(asked, [ASK]);
+      assert.equal(read(r, MARK), "", "it came");
+    } finally { await stop(); }
+  }));
+
+  test("usb card ejected before the start: asked for at once", () => lentBefore(async ({ asked, start, eject }) => {
+    eject();
+    const stop = await start();
+    try { await until(() => asked.length > 0); await sleep(500); assert.deepEqual(asked, [ASK]); } finally { await stop(); }
+  }));
+
+  test("usb card that does not come: given up until the next power-on", () => lentBefore(async ({ r, asked, start, eject }) => {
+    eject();
+    let stop = await start();
+    try { await until(() => read(r, MARK).trim() === "1"); } finally { await stop(); }
+    stop = await start();
+    try { await sleep(1000); assert.deepEqual(asked, [ASK]); } finally { await stop(); }
+  }, false));
+
+  test("usb card: who watches it ends with the session", () => lentBefore(async ({ r, asked, start, eject }) => {
+    await (await start())();
+    eject();
+    await sleep(800);
+    assert.deepEqual([asked, leftovers(r.dir)], [[], []]);
+  }));
+
+  test("usb card: nobody asks for it when it is the computer's by choice, without a cable, or when its state cannot be read", async () => {
+    for (const how of ["computer", "cable", "unknown", "card"]) await lentBefore(async ({ r, lun, asked, put, start, eject }) => {
+      const stop = await start();
+      try {
+        if (how === "computer") tgd(r, "usb", "card", "computer");
+        if (how === "cable") put("sys/class/android_usb/android0/state", "DISCONNECTED\n");
+        if (how === "card") unlinkSync(join(r.dir, NODE));
+        if (how === "unknown") unlinkSync(lun); else eject();
+        await sleep(800);
+        assert.deepEqual(asked, [], how);
+      } finally { await stop(); }
+    });
+  });
+
+  test("usb enter in our own mode does not wait for a lent card", () => lentBefore(async ({ r, asked }) => {
+    const t0 = Date.now();
+    tgd(r, "usb", "enter");
+    assert.ok(Date.now() - t0 < 4500, "3 s are its own");
+    assert.deepEqual(asked, []);
+  }));
 
   test("arm needs the boot rc installed", () => {
     const r = makeRoot();

@@ -2,6 +2,8 @@
 // The goggles' own web page in a frame, without a network: it asks Home in this page. SPDX-License-Identifier: AGPL-3.0-or-later
 
 const PAGES = { "/": 0, "/settings": 1, "/logs": 2, "/screen": 3, "/mac-app": 4, "/about": 5 }, WEB_SOCKET = "/g/run/home/web.sock", WIDTH = 1920, HEIGHT = 1080;
+// nobody else watches a demo, and it is streamed nowhere
+const LEFT_OUT = ["/watch", "/streaming"];
 
 /** @param world see world.js  @param data.site the page's own programs and letters  @param follows opens another tab  @param touched somebody
  *  clicks, taps or presses a key in it */
@@ -15,11 +17,13 @@ function makeSite(M, world, data, frame, follows, touched) {
   // of the tab Screen while it is open: its canvas. And Home's last picture, and the number of the page that is in it
   let path = "", paper = null, picture = 0, number = "";
 
-  /** One request, as the goggles' web server hands it to Home. A question that may close the connection has a password: any is right */
+  /** One request, as the goggles' web server hands it to Home. A question that may close the connection has a password: any is right.
+   *  Who wears the goggles may do everything, as somebody who has logged in */
   function ask(body) {
+    const isSure = document.body.classList.contains("wearer");
     const end = body.indexOf("\n"), line = M.lines.call(WEB_SOCKET), text = new TextDecoder();
     if (!line) return Promise.resolve(new Response("Home closed on the goggles", { status: 409 }));
-    line.send(new TextEncoder().encode(`${end > 0 ? "sure" : "change"}\n${body.slice(end + 1)}`));
+    line.send(new TextEncoder().encode(`${end > 0 ? "proven" : isSure ? "sure" : "change"}\n${body.slice(end + 1)}`));
     line.close();
     return new Promise((done) => {
       let got = "";
@@ -47,6 +51,7 @@ function makeSite(M, world, data, frame, follows, touched) {
     [path, paper] = [to, null];
     const html = letters.reduce((all, [name, at]) => all.replaceAll(name, at), new TextDecoder().decode(given(M._site_page(PAGES[to]))));
     const whole = html.replace(/<script src="([^"]+)"><\/script>/g, (_, name) => `<script>${data.site.programs[name]}</script>`)
+      .replace(/<a href="([^"]+)"[^>]*>(?:<svg[^>]*>.*?<\/svg>)?<span data-name=[^>]*>[^<]*<\/span><\/a>/g, (link, to) => LEFT_OUT.includes(to) ? "" : link)
       .replace("<head>", `<head><script>const demo = parent.goggles.site; window.fetch = demo.fetch;</script>`).replace("</head>", () => `${more}</head>`);
     frame.onload = () => {
       const page = frame.contentWindow;
@@ -96,7 +101,8 @@ function makeSite(M, world, data, frame, follows, touched) {
         has = true;
         const black = Object.assign(document.createElement("canvas"), { width: WIDTH, height: HEIGHT });
         black.getContext("2d");
-        const jpeg = new Uint8Array(await (await new Promise((done) => black.toBlob(done, "image/jpeg"))).arrayBuffer());
+        // at once: toBlob waits for a browser with nothing to do, and Home always draws
+        const jpeg = Uint8Array.from(atob(black.toDataURL("image/jpeg").split(",")[1]), (c) => c.charCodeAt(0));
         const head = new Uint8Array(6), view = new DataView(head.buffer);
         [WIDTH, HEIGHT, 0].forEach((n, i) => view.setUint16(2 * i, n, true));
         return to.enqueue(record("J", joined(head, jpeg)));

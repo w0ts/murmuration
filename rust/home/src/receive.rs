@@ -3,11 +3,11 @@
 
 mod crash;
 mod dji_ask;
+mod dji_off;
 mod flight;
 mod full;
 mod ground;
 mod guard;
-mod last_picture;
 mod scan;
 mod stop;
 
@@ -17,19 +17,27 @@ use std::path::PathBuf;
 use home_disk::{Radio, PLACES};
 use home_radio::{Because, Channel, Failure, Look, Next, Phase, Rx, Stop, StopAnyway, StopArmed, Target};
 
-use crate::channels::{Source, RAVEN};
+use crate::armed::Armed;
+use crate::channels::Source;
+use crate::drone_file::{self, Run};
 use crate::fault::Fault;
 use crate::fleet::{Craft, Fleet};
+use crate::fpvos::Asks;
 use crate::home::{Ground, Place, Wish};
 use crate::levels::{Levels, Pulse};
 use crate::link::{DjiLink, Said, Stands};
-use crate::notes::read;
+use crate::notes::{read, store};
 
 /// A receiver that says nothing about its picture is taken as started then
 const WORD_MS: i64 = 30_000;
+/// It says that it is up, and does not take the screen: so long the page that says "Starting" stays over DJI's
+pub(crate) const SCREEN_MS: i64 = 8_000;
 /// After a choice here, what the receiver says may still be about the channel before
 const OWN_CHOICE_MS: i64 = 3_000;
 const SAID_EVERY_MS: i64 = 1_000;
+const OWES_EVERY_MS: i64 = 5_000;
+/// A change of the channel takes less, with the radio loaded anew for it
+const STAYS_MS: i64 = 10_000;
 
 const NOT_WRITTEN: &str = "Storage error";
 const NOT_SAVED: &str = "Not saved: storage error";
@@ -73,6 +81,12 @@ pub enum About {
     Scan(Source),
     /// Or for a look for a paired aircraft
     Look,
+    /// DJI's link ends, and nothing takes its place
+    EndLink,
+    /// Nothing is taken: the front camera waits for the answer
+    Camera,
+    /// Or Settings over DJI's picture, or this section of it
+    Settings(Option<(Place, usize)>),
     /// It cannot be read whether an aircraft is armed
     Stop(StopAnyway),
 }
@@ -85,6 +99,8 @@ pub struct Asking {
     from: Place,
     /// The loss that they answered for, or that followed from it; 0: none
     answered: i32,
+    /// Or an old word of DJI's user interface, by its time
+    unsure: Option<i64>,
     /// What runs now was answered for: up to this loss. 0: not
     good_for: i32,
 }
@@ -92,6 +108,8 @@ pub struct Asking {
 /// What Home knows besides the receiver
 pub struct Around<'a> {
     pub now: i64,
+    /// A picture of ours has the screen, and DJI's own is not seen any more
+    pub screen: &'a dyn Fn() -> bool,
     pub place: Place,
     pub fleet: &'a Fleet,
     /// The program that receives it; None: not installed
@@ -103,6 +121,8 @@ pub struct Around<'a> {
     pub lives: &'a dyn Fn(i32) -> bool,
     /// ms since power-on, also those asleep; None: it cannot be read. For how old a word is
     pub up: &'a dyn Fn() -> Option<i64>,
+    /// What the drone that is on then keeps for itself, for a start of this one. `None`: nothing
+    pub keeps: &'a dyn Fn(&Craft) -> Option<drone_file::Said>,
 }
 
 /// One turn: what there is, the switch, and what is wanted of the rest of Home
@@ -180,6 +200,8 @@ pub enum No {
 pub struct Receive {
     root: PathBuf,
     pub doing: Doing,
+    /// How often a receiver was asked for
+    pub starts: u32,
     /// What the user stopped has not let go of the radio yet, also when DJI's picture was chosen meanwhile
     ends: bool,
     /// What starts, or did not
@@ -192,23 +214,27 @@ pub struct Receive {
     pub said: Said,
     said_at: i64,
     /// When it last had a picture or a signal. None: not since it was started
-    pub picture_at: Option<i64>,
-    /// And where: a receiver that is started again on that channel may get it back
-    pub picture_of: Option<(Source, String, i64)>,
-    /// Whether its drone was armed, as the receiver said it last. None: it did not say it of the last picture
-    pub last_armed: Option<bool>,
-    /// The same, as the file has it
-    kept: Option<last_picture::Kept>,
-    /// When Home began and could not know whether there had been one
-    pub unknown_at: Option<i64>,
+    picture_at: Option<i64>,
+    /// Whether the drone on it is armed
+    pub armed: Armed,
     pub dji: DjiLink,
     /// When tg-listen last had the radio (all_drones.rs). It asked DJI's radio before it took it
     pub listened: Option<i64>,
+    /// "Ignore" ends DJI's link
+    pub link_end: dji_off::LinkEnd,
     pub asking: Asking,
     dji_asks: dji_ask::DjiAsks,
     /// The next stop is one that the user wants although an aircraft is armed
     told: Option<StopArmed>,
+    /// Who holds Back is a browser that is logged in: "Stop Analog?" is asked, and the Yes counts, also with a drone armed (stop.rs)
+    pub page_asks: bool,
+    /// When "Stop Analog?" came, or the last press on it
+    pub stop_asked_at: i64,
+    /// Chosen on Home while "Stop Analog?" is open about it: the Yes goes on with that
+    stop_then: Option<Wish>,
     resume: Option<crash::Resume>,
+    /// A receiver ended by itself (crash.rs, goes_on)
+    fell: bool,
     guard: guard::Guard,
     pub crash: Crash,
     /// When it was last brought back. None: not since the user started it
@@ -216,11 +242,17 @@ pub struct Receive {
     /// The page "did not start" waits until the user has left the one they are on
     ask: bool,
     began: i64,
+    /// It is up, and does not have the screen yet, since then
+    up_at: Option<i64>,
+    /// One was on DJI's link when it began, and still is: the user was asked about that one
+    asked_link: bool,
     /// The seconds on the screen
     pub shown_s: i64,
     chosen_at: i64,
     fault: Fault,
     pub levels: Levels,
+    /// Whose channels are on the page
+    scans_for: Source,
     pulse: Pulse,
     /// Why there is no scan
     pub note: String,
@@ -229,13 +261,17 @@ pub struct Receive {
     was_armed: flight::Was,
     /// flight_quiet()
     quiet_until: i64,
+    fpvos: Asks,
+    /// When the user was told last that the stop is not written yet
+    owed_at: Option<i64>,
+    refusal_said: bool,
 }
 
 fn starting(quiet: bool) -> Doing {
     Doing::Starting { quiet }
 }
 
-/// fpvOS and Raven cannot scan: Analog listens for them, on the same frequencies
+/// fpvOS cannot scan: Analog listens for it, on the same frequencies
 fn scans_by(source: Source) -> Source {
     if source == Source::Fpvos {
         Source::Analog
@@ -261,14 +297,14 @@ fn armed_or_unknown(look: &Look) -> No {
 }
 
 /// Behind a colon
-fn lower(text: &str) -> String {
+pub(crate) fn lower(text: &str) -> String {
     let (first, rest) = text.split_at(1);
     first.to_ascii_lowercase() + rest
 }
 
 impl Receive {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, ..Self::default() }
+        Self { fpvos: Asks::new(root.clone()), root, ..Self::default() }
     }
 
     /// A receiver of ours has the radio, or is being brought back
@@ -320,8 +356,30 @@ impl Receive {
             return Err(armed_or_unknown(&look));
         }
         let (Some(rx), Some(channel)) = (rx(engine), Channel::new(channel, mhz)) else { return Err(No::Unknown) };
+        let was = self.tell_of_drone(t, engine, &channel);
         let next = Next::new(Target { rx, channel }, because, link);
-        t.radio.choose(next, &look).ok_or_else(|| armed_or_unknown(&look))?.map_err(|_| No::NotWritten)
+        let chosen = t.radio.choose(next, &look).ok_or_else(|| armed_or_unknown(&look)).and_then(|done| done.map_err(|_| No::NotWritten));
+        if chosen.is_err() {
+            // what runs still reads it
+            let again = was.map_or_else(|| drone_file::clear(&self.root), |text| store(&drone_file::path(&self.root), &text));
+            again.unwrap_or_else(|why| t.wishes.push(Wish::Warn(format!("run/radio/drone: {why}"))));
+        }
+        chosen
+    }
+
+    /// Before each request: what the drone that is on keeps for itself, or no file at all. Answers with the file as it was
+    fn tell_of_drone(&self, t: &mut Turn, engine: &str, channel: &Channel) -> Option<String> {
+        let was = read(&drone_file::path(&self.root), drone_file::FILE);
+        let is_for_drone = !channel.is_probe() && !channel.is_scan();
+        let said = is_for_drone.then_some(&self.wanted).and_then(|craft| (t.a.keeps)(craft));
+        let run = Run { boot: t.radio.boot(), engine, channel: channel.name() };
+        let done = said.map(|said| drone_file::store(&self.root, self.wanted.source, run, &said)).transpose();
+        // not written: the common values, and not those of the drone before
+        let gone = if matches!(done, Ok(Some(()))) { Ok(()) } else { drone_file::clear(&self.root) };
+        if let Err(why) = done.and(gone) {
+            t.wishes.push(Wish::Warn(format!("run/radio/drone: {why}")));
+        }
+        was
     }
 
     pub fn ask_for_dji(&self, t: &mut Turn) -> Result<(), No> {
@@ -341,10 +399,11 @@ impl Receive {
 
     fn begin(&mut self, t: &mut Turn, craft: Craft, engine: &str, quiet: bool, because: Because) -> Result<(), No> {
         t.wishes.push(Wish::Quiet);
-        self.picture_at = None;
         (self.ask, self.resume, self.back) = (false, None, None);
+        // back after a crash: the same flight
+        self.picture_at = self.picture_at.filter(|_| because == Because::BackAfterCrash);
         self.wanted = craft.clone();
-        self.begins_now(t.a.now);
+        self.begins_now(t);
         self.fault = Fault::begin(&self.root, engine);
         if craft.source == Source::Dji {
             self.ask_for_dji(t)?;
@@ -353,13 +412,16 @@ impl Receive {
         }
         self.guard_leaves(craft.source == Source::Dji);
         self.ends = false;
+        self.starts = self.starts.wrapping_add(u32::from(craft.source != Source::Dji));
         self.engine = engine.into();
         self.begun(t, quiet);
         Ok(())
     }
 
-    fn begins_now(&mut self, now: i64) {
-        (self.began, self.shown_s) = (now, 0);
+    fn begins_now(&mut self, t: &mut Turn) {
+        (self.began, self.shown_s, self.up_at) = (t.a.now, 0, None);
+        self.dji_tick(t); // of this moment: without a start it is read once a second
+        self.asked_link = self.dji.linked == Some(true);
     }
 
     /// `wanted` was asked for
@@ -422,7 +484,7 @@ impl Receive {
         let Some(engine) = (t.a.engine)(craft.source) else {
             self.resume = None;
             t.go(Place::Home, 0);
-            t.say(format!("{} not supported", craft.source.about().name));
+            t.say(format!("{} not supported", craft.receiver()));
             return false;
         };
         let dji = craft.source == Source::Dji;
@@ -474,6 +536,7 @@ impl Receive {
         }
         self.running = craft;
         self.doing = Doing::Running;
+        self.fell_over(t);
         t.keep(fleet);
     }
 
@@ -493,6 +556,7 @@ impl Receive {
 
     fn ended(&mut self, t: &mut Turn) {
         self.doing = Doing::Idle;
+        self.fell_over(t);
         self.ended_in_order();
         if t.on_picture() || t.a.place == Place::Starting {
             t.go(Place::Home, 0);
@@ -501,18 +565,29 @@ impl Receive {
     }
 
     fn log_why(&self, t: &mut Turn) {
-        let (why, name) = (self.failed_why(t.radio), self.wanted.source.about().name);
+        let (why, name) = (self.failed_why(t.radio), self.wanted.receiver());
         let what = if self.crash == Crash::No { "did not start" } else { "stopped" };
         t.wishes.push(Wish::Warn(format!("{name} {what}{}{why}", if why.is_empty() { "" } else { ": " })));
     }
 
     /// It did not start, or crashed again: "Try again" or "Cancel". Not over a page that is being used, but as soon as that is left
     fn question(&mut self, t: &mut Turn) {
+        let was_quiet = self.is_quiet();
         self.doing = Doing::Idle;
         self.fault.look();
         self.log_why(t);
         let came = matches!(t.radio.switch().failure(), Some(Failure::AircraftCame));
+        if !came {
+            self.fell_now(t);
+        }
         let stands = self.stands(t);
+        // nothing opens over the picture of a DJI drone: the user has just been brought to it
+        let is_seen = self.dji.linked == Some(true) || self.dji.armed == Some(true);
+        if is_seen && self.crash == Crash::No && (t.a.place == Place::Live || was_quiet && t.a.place == Place::Starting) {
+            self.show_picture(t);
+            t.say(format!("{} not started: DJI drone connected", self.wanted.said()));
+            return;
+        }
         if came && t.a.place == Place::Starting && self.crash == Crash::No && stands.why != Ground::Free {
             self.ask_user(t, stands, About::Start);
         } else if t.on_picture() || matches!(t.a.place, Place::Starting | Place::Home) {
@@ -534,7 +609,12 @@ impl Receive {
 
     /// The one receiver that runs is stopped, and DJI's link comes back. Whether it is on its way
     pub fn stop(&mut self, t: &mut Turn) -> bool {
+        // the question before it was about whatever flies
+        if std::mem::take(&mut self.page_asks) && self.in_flight(t) {
+            self.told = self.holds(t).map(|rx| StopArmed { rx });
+        }
         let done = self.ask_for_dji(t);
+        self.told = None;
         if done == Err(No::ArmedUnknown) {
             if let Some(rx) = rx(&self.engine) {
                 self.ask_user(t, Stands { why: Ground::Unknown, losses: None }, About::Stop(StopAnyway { rx }));
@@ -595,7 +675,7 @@ impl Receive {
     /// DJI's own link is there whenever no receiver runs, whatever the user has chosen last
     fn dji_tick(&mut self, t: &mut Turn) {
         let now = self.dji_now(t);
-        let shown = |d: &DjiLink| (d.linked, d.lost, d.armed, d.signal, d.aircraft.clone());
+        let shown = |d: &DjiLink| (d.linked, d.lost, d.aloft, d.armed, d.signal, d.aircraft.clone(), (d.last, d.is_fresh, d.is_silent));
         if shown(&now) != shown(&self.dji) {
             t.dirty();
         }
@@ -628,17 +708,20 @@ impl Receive {
                 t.radio.moved(channel);
             }
         }
+        // still on the channel from before the change, and without a word why
+        if starts && said.source == self.engine && said.channel != self.wanted.channel && t.a.now - self.began >= STAYS_MS {
+            if let Some(channel) = self.wanted.source.mhz(&said.channel).and_then(|mhz| Channel::new(&said.channel, mhz)) {
+                t.radio.stayed(&channel);
+            }
+        }
         let about = if starts { &self.wanted } else { &self.running };
         if !said.is_about(&self.engine, &about.channel) {
             said = Said::default();
         }
         if said.picture == Some(true) || said.signal.is_some_and(|n| n > 0) {
             self.picture_at = Some(t.a.now);
-            self.picture_of = Some((about.source, about.channel.clone(), t.a.now));
-            self.last_armed = said.armed;
         }
-        self.last_armed = said.armed.or(self.last_armed);
-        self.keep_picture(t, self.picture_at == Some(t.a.now));
+        self.armed.hears(about.source, &about.channel, &said, t.a.now);
         // when it said so is not seen
         self.said.at = said.at;
         if said != self.said {
@@ -647,7 +730,30 @@ impl Receive {
         self.said = said;
     }
 
+    /// Whether Home may go out of its way. Before it has the screen DJI's would be seen, with the camera view's small picture perhaps:
+    /// a receiver says that it is up while it still waits for that view to close. Nothing lies over the picture of a DJI drone
+    fn has_the_screen(&mut self, t: &Turn, quiet: bool) -> bool {
+        let dji = self.dji.linked == Some(true) || self.lost_armed() || self.dji.armed == Some(true);
+        let since = *self.up_at.get_or_insert(t.a.now);
+        quiet || dji || (t.a.screen)() || t.a.now - since >= SCREEN_MS
+    }
+
+    /// A drone has linked since it began, or is armed: its picture is free at once, before the receiver says anything. The start goes on
+    /// behind it, or ends without a page
+    fn frees_picture(&mut self, t: &mut Turn) -> bool {
+        let linked = self.dji.linked == Some(true);
+        self.asked_link &= linked;
+        let goes = t.a.place == Place::Starting && (linked && !self.asked_link || self.dji.armed == Some(true));
+        if goes {
+            self.running = self.wanted.clone();
+            self.doing = starting(true);
+            t.go(Place::Live, 0);
+        }
+        goes
+    }
+
     fn starting_tick(&mut self, t: &mut Turn, quiet: bool) {
+        let quiet = quiet || self.wanted.source != Source::Dji && self.frees_picture(t);
         let seconds = (t.a.now - self.began) / 1000;
         let dji = self.wanted.source == Source::Dji;
         let switch = t.radio.switch();
@@ -659,7 +765,13 @@ impl Receive {
                 self.ended(t);
             }
             Phase::Off => self.question(t),
-            Phase::Up if !dji && (!self.said.source.is_empty() || switch.since().is_some_and(|since| t.a.now - since >= WORD_MS)) => self.started(t, quiet),
+            Phase::Up
+                if !dji
+                    && (!self.said.source.is_empty() || switch.since().is_some_and(|since| t.a.now - since >= WORD_MS))
+                    && self.has_the_screen(t, quiet) =>
+            {
+                self.started(t, quiet)
+            }
             _ if seconds != self.shown_s && !quiet => {
                 self.shown_s = seconds;
                 t.dirty();
@@ -672,9 +784,18 @@ impl Receive {
         // before the look at the radio: what it starts is not taken for ended
         self.resume_tick(t);
         let (was, again) = (t.phase(), self.comes_back(t));
-        let look = t.radio.look(self.link(t), t.a.now);
+        let mut fpvos = std::mem::take(&mut self.fpvos);
+        fpvos.step(t.radio.boot(), || self.ground(t), t.a.now);
+        let mut look = t.radio.look(self.link(t), t.a.now);
+        // it may have ended between the two: why, belongs to this look
+        if fpvos.settles(t.radio.boot()) {
+            look = t.radio.look(self.link(t), t.a.now);
+        }
+        self.fpvos = fpvos;
         t.radio.round(&look, again);
         let phase = t.phase();
+        self.refused_tick(t);
+        self.owes_tick(t);
         if phase != was {
             t.dirty();
         }
@@ -685,6 +806,7 @@ impl Receive {
             self.coming_back(t);
         }
         self.ground_tick(t, was);
+        self.link_end_tick(t);
         self.said_tick(t);
         self.guard_tick(t);
         if self.ends && t.is_djis() {
@@ -705,9 +827,37 @@ impl Receive {
             }
             _ => {}
         }
-        if t.a.place != Place::Channel {
+        if !self.is_on_channels(t.a.place) {
             self.back = None;
         }
+    }
+
+    /// Another channel was asked for, and the picture stays on the one before
+    fn refused_tick(&mut self, t: &mut Turn) {
+        let switch = t.radio.switch();
+        let refused = switch.refused().zip(switch.target());
+        let is_new = refused.is_some() && !self.refusal_said;
+        self.refusal_said = refused.is_some();
+        let Some((why, on)) = refused.filter(|_| is_new) else { return };
+        let (text, channel) = (format!("Channel not changed: {}", lower(why)), on.channel.name().to_owned());
+        self.wanted = Craft { channel, ..self.wanted.clone() };
+        self.is_running(t, self.wanted.clone());
+        t.say(text);
+    }
+
+    /// The stop is not in the file yet, and is written again in each round: said until it is
+    fn owes_tick(&mut self, t: &mut Turn) {
+        if !t.radio.switch().owes_none() {
+            self.owed_at = None;
+        } else if self.owed_at.is_none_or(|at| t.a.now - at >= OWES_EVERY_MS) {
+            self.owed_at = Some(t.a.now);
+            t.say("Storage error: still stopping");
+        }
+    }
+
+    /// The page of the channels, or a question over it: whether to scan, and the radio's own channel
+    pub(super) fn is_on_channels(&self, place: Place) -> bool {
+        matches!(place, Place::Channel | Place::VtxAsk) || place == Place::Ground && matches!(self.asking.about, About::Scan(_))
     }
 
     /// That it did not work is said in any case: DJI's picture cannot come then
@@ -733,13 +883,17 @@ impl Receive {
         self.crash = Crash::No;
         self.doing = Doing::Idle;
         self.take_over(t);
-        if self.doing == Doing::Running && t.a.place == Place::Failed {
-            t.go(Place::Live, 0);
+        if self.doing == Doing::Running {
+            self.fell_over(t);
+            if t.a.place == Place::Failed {
+                t.go(Place::Live, 0);
+            }
         }
     }
 
     /// A receiver that runs or starts already, from a Home before this one
     pub fn take_over(&mut self, t: &mut Turn) {
+        self.fell_load(t);
         let up = t.phase() == Phase::Up;
         let Some(target) = t.radio.switch().target().filter(|_| up || t.phase() == Phase::Starting) else { return };
         let engine = t.radio.source(target.rx);
@@ -762,12 +916,8 @@ impl Receive {
     }
 }
 
-/// The program for a source, with what is installed; the other analog one when the chosen one is not
-pub fn engine_for(fleet: &Fleet, installed: &dyn Fn(&str) -> bool, source: Source) -> Option<&'static str> {
-    let chosen = fleet.engine(source);
-    if source == Source::Dji || installed(chosen) {
-        return Some(chosen);
-    }
-    let other = if chosen == RAVEN { source.about().id } else { RAVEN };
-    (source == Source::Analog && installed(other)).then_some(other)
+/// The program for a source, when it is installed. DJI is always there
+pub fn engine_for(installed: &dyn Fn(&str) -> bool, source: Source) -> Option<&'static str> {
+    let engine = source.about().id;
+    (source == Source::Dji || installed(engine)).then_some(engine)
 }

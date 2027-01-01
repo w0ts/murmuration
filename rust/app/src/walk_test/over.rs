@@ -12,14 +12,19 @@ pub fn all(w: &World) {
     started_by_left(w);
     settings_over_a_receiver(w);
     sides(w);
+    more_of_the_panel(w);
     back_from_everywhere(w);
     back_out_of_menus(w);
     another_button_between(w);
 }
 
-/// A whole page: over DJI's picture only when it is sure that nobody is there
+/// Nobody knows of DJI's link: Left asks
+const ASKED: [Air; 2] = [Air::Silent, Air::NobodyKnows];
+const ANSWERS: &str = "run/radio/answered";
+
+/// A whole page: over DJI's picture only when nobody is there, or the user says so
 fn left(w: &World) {
-    for a in FLIES.into_iter().chain([Air::Nothing]) {
+    for a in FLIES.into_iter().filter(|a| !ASKED.contains(a)).chain([Air::Nothing]) {
         let mut app = w.fresh(a);
         let closed = closes(&mut app);
         assert_eq!(asked_at(&mut app, closed + 5000, SETTINGS), a == Air::Nothing, "{a:?}: Left");
@@ -38,19 +43,81 @@ fn left(w: &World) {
     let closed = closes(&mut app);
     assert!(asked_at(&mut app, closed + 5000, SETTINGS), "lost and answered: Left is dead");
     w.away("run/radio/answered");
+    left_asks(w);
+}
+
+/// No press without an effect: Yes leads on to Settings, Cancel and Back to the picture
+fn left_asks(w: &World) {
+    for a in ASKED {
+        let asked = || {
+            w.away(ANSWERS);
+            let mut app = w.fresh(a);
+            let at = closes(&mut app) + 5000;
+            app.quit = false; // a window that is not there cannot tell
+            assert!(asked_at(&mut app, at, SETTINGS), "{a:?}: Left is dead");
+            assert_eq!((app.place, app.sel), (Place::Ground, 0), "{a:?}: Cancel is in focus");
+            app.draw();
+            (app, at)
+        };
+        for key in [Key::Ok, Key::Back] {
+            let (mut app, at) = asked();
+            app.key(key);
+            assert!(app.place == Place::Live && !app.quit && !w.0.join(ANSWERS).exists(), "{a:?}, {key:?}: on {:?}", app.place);
+            assert!(asked_at(&mut app, at + 5000, SETTINGS) && app.place == Place::Ground, "{a:?}: the next Left asks again");
+        }
+        let (mut app, at) = asked();
+        app.key(Key::Right);
+        app.key(Key::Ok);
+        assert_eq!(app.place, Place::Status, "{a:?}: Yes leads on");
+        assert!(w.0.join(ANSWERS).exists() && w.want().is_empty());
+        app.key(Key::Back);
+        assert!(app.place == Place::Live && !app.quit, "{a:?}: and Back to the picture, on {:?}", app.place);
+        assert!(asked_at(&mut app, at + 5000, SETTINGS) && app.place == Place::Status, "{a:?}: answered once");
+        // one that is there since is not covered, whatever is pressed
+        for since in [Air::StateUnknown, Air::Lost, Air::Armed] {
+            let (mut app, _) = asked();
+            w.air(since);
+            app.key(Key::Right);
+            app.key(Key::Ok);
+            assert!(app.place == Place::Live && !w.0.join(ANSWERS).exists(), "{a:?}, then {since:?}: on {:?}", app.place);
+        }
+        // and the question goes by itself: its picture may be back
+        for since in [Air::StateUnknown, Air::Lost, Air::Armed] {
+            let (mut app, _) = asked();
+            w.air(since);
+            app.now += 2000;
+            app.tick();
+            assert!(app.place == Place::Live && !w.0.join(ANSWERS).exists(), "{a:?}, then {since:?}: the question stays");
+        }
+        // it answers, and nobody is there: Yes leads on all the same
+        let (mut app, _) = asked();
+        w.air(Air::Nothing);
+        app.key(Key::Right);
+        app.key(Key::Ok);
+        assert!(app.place == Place::Status && !w.0.join(ANSWERS).exists(), "{a:?}: on {:?}", app.place);
+    }
+    w.away(ANSWERS);
 }
 
 /// core.display starts Home for it, and a drone can have come since
 fn started_by_left(w: &World) {
-    for a in FLIES.into_iter().chain([Air::Nothing]) {
+    for a in FLIES.into_iter().chain([Air::NobodyKnows, Air::Nothing]) {
         let mut app = w.fresh(a);
         app.next.screen = i64::MAX; // without a window here
         let start = app.allowed(Start::Settings);
         app.first_look(start);
         app.begin_by_itself(start);
-        let is_free = a == Air::Nothing;
-        let there = if is_free { Place::Status } else { Place::Live };
+        let is_free = a == Air::Nothing || ASKED.contains(&a);
+        let there = match a {
+            Air::Nothing => Place::Status,
+            _ if is_free => Place::Ground,
+            _ => Place::Live,
+        };
         assert_eq!((app.place, app.search.due, w.want()), (there, is_free, String::new()), "{a:?}");
+        if there == Place::Ground {
+            app.key(Key::Back);
+            assert!(app.quit, "{a:?}: it was started for this press only");
+        }
     }
     // without the switch nobody knows
     let mut app = w.fresh(Air::Nothing);
@@ -64,10 +131,13 @@ fn started_by_left(w: &World) {
 fn settings_over_a_receiver(w: &World) {
     let (mut app, _lock) = w.analog();
     let was = w.want();
-    app.open_bar(Key::Left, Key::Left);
+    app.open_bar(Key::Left);
     assert_eq!((app.place, app.frame()), (Place::Status, Some(bar::LEFT)));
     let mut seen = vec![];
-    for key in [Key::Down, Key::Right, Key::Back, Key::Up, Key::Up, Key::Up, Key::Up, Key::Ok, Key::Back] {
+    let sections = app.with_home(home_pages::sections::of).len();
+    // through all of them, to the last one
+    let keys = [Key::Down, Key::Right, Key::Back].into_iter().chain(std::iter::repeat_n(Key::Down, sections - 2)).chain([Key::Ok, Key::Back]);
+    for key in keys {
         later(&mut app, 1500);
         app.key(key);
         assert_eq!(app.frame(), Some(bar::LEFT), "{key:?}: on {:?}", app.place);
@@ -87,23 +157,74 @@ fn settings_over_a_receiver(w: &World) {
     assert!(asked_at(&mut app, now, SETTINGS), "over a receiver of ours Left is refused");
 }
 
-/// A panel lies on the side of the push, whatever "Up and Down" says is in it
+/// Back from a recording, at the start and when the goggles are put on: no other background for a moment before the front camera
+pub(super) fn waits_for_the_front_camera(w: &World) {
+    let folder = w.0.join("data/tinkerglass/config");
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir_all(w.0.join("run/display")).unwrap();
+    let mut app = w.calm(Air::Nothing);
+    let home = app.parts.place(home_pages::parts::HOME).unwrap();
+    let fields = &mut app.parts.list[home].fields;
+    fields.retain(|f| f.key != home_pages::behind::ROOM);
+    fields.push(home_pages::field::Field { key: home_pages::behind::ROOM.into(), value: "on".into(), ..Default::default() });
+    app.places.hides = true;
+    app.screen = Screen::unseen(c"home");
+    app.behind_in_test("Last light", home_pages::backdrop::load("Last light"));
+    app.go(Place::Home, 0);
+    let usual = |app: &mut App, ms: i64| {
+        app.now += ms;
+        app.draw();
+        app.sky.under_page
+    };
+    assert!(!usual(&mut app, 0) && !usual(&mut app, 3500), "it is on its way");
+    app.room.is_shown_in_test(true);
+    assert!(!usual(&mut app, 100), "it is there");
+    app.room.is_shown_in_test(false);
+    app.go(Place::Play, 0);
+    app.draw();
+    app.go(Place::Home, 0);
+    assert!(!usual(&mut app, 100) && !usual(&mut app, 3500), "after a recording");
+    assert!(usual(&mut app, 6000), "it does not come: the usual background");
+    w.put("run/display/cameras.why", "not worn\n");
+    assert!(usual(&mut app, 100), "not worn");
+    w.away("run/display/cameras.why");
+    assert!(!usual(&mut app, 100), "put on");
+    let share = |view: &str| {
+        let fields = vec![Field { key: "view".into(), value: view.into(), ..Field::default() }];
+        vec![Service { id: "share".into(), phase: Phase::On, tone: Tone::Good, fields, ..Service::default() }]
+    };
+    app.core.now.list = share("Off");
+    assert!(usual(&mut app, 100), "somebody watches who may not see the pilot's room");
+    app.core.now.list = share("Password");
+    assert!(!usual(&mut app, 100), "somebody watches: it comes all the same");
+    app.room.closes_in_test();
+    assert!(usual(&mut app, 100), "it is set to close for them: Home with its background");
+    app.core.now.list = [].into();
+    assert!(!usual(&mut app, 100), "nobody watches any more");
+    // what core.display refuses is not waited for either
+    app.receive.dji.armed = Some(true);
+    assert!(usual(&mut app, 100), "an armed DJI drone");
+    app.receive.dji.armed = Some(false);
+    assert!(!usual(&mut app, 100), "it is disarmed");
+    app.receive.dji.linked = Some(true);
+    assert!(usual(&mut app, 100), "a DJI drone");
+}
+
+/// A panel lies on the side of the push. The swap of Up and Down that an older version kept does nothing: nobody could take it back
 fn sides(w: &World) {
     let folder = w.0.join("data/tinkerglass/config");
     fs::create_dir_all(&folder).unwrap();
     for (setting, pressed, kind) in [
-        ("As drawn", Key::Up, Kind::Recorder),
-        ("As drawn", Key::Down, Kind::Settings),
-        ("As drawn", Key::Right, Kind::Channels),
-        ("Swapped over the picture", Key::Up, Kind::Settings),
-        ("Swapped over the picture", Key::Down, Kind::Recorder),
-        ("Swapped everywhere", Key::Up, Kind::Settings),
-        ("Swapped in menus", Key::Up, Kind::Recorder),
+        ("Normal", Key::Up, Kind::Recorder),
+        ("Normal", Key::Down, Kind::Settings),
+        ("Normal", Key::Right, Kind::Channels),
+        ("Swapped over the picture", Key::Up, Kind::Recorder),
+        ("Swapped everywhere", Key::Up, Kind::Recorder),
+        ("Swapped everywhere", Key::Down, Kind::Settings),
     ] {
         fs::write(folder.join("home.conf"), format!("up_down={setting}\n")).unwrap();
         let (mut app, _lock) = w.analog();
-        let key = app.meant(home_pages::up_down::Where::OverPicture, pressed);
-        app.open_bar(key, pressed);
+        app.key(pressed);
         let at = app.frame().unwrap();
         let is_there = match pressed {
             Key::Up => at.y < 100 && at.h < 500,
@@ -117,23 +238,48 @@ fn sides(w: &World) {
     fs::remove_file(folder.join("home.conf")).unwrap();
 }
 
+/// "More" on the panel: the receiver's page stays, though nothing of Settings is below it, and its Back is the panel
+fn more_of_the_panel(w: &World) {
+    // once right away, and once after Settings had been open at a section that is a page of its own
+    for was_in_settings in [false, true] {
+        let (mut app, _lock) = w.analog();
+        let analog = app.parts.place("analog").unwrap();
+        if was_in_settings {
+            app.open_bar(Key::Left);
+            app.section(Place::Part, analog);
+            app.leave();
+            assert_eq!(app.place, Place::Live);
+        }
+        app.open_bar(Key::Down);
+        app.grant(Wish::More);
+        for _ in 0..3 {
+            app.read_ahead();
+            app.draw();
+            later(&mut app, 100);
+        }
+        assert_eq!((app.place, app.at, app.is_section()), (Place::Part, analog, false), "was in Settings: {was_in_settings}");
+        super::press(&mut app, Key::Back);
+        assert_eq!(app.place, Place::Bar, "was in Settings: {was_in_settings}");
+    }
+}
+
 /// However Home came over the picture: slow Backs, and nothing else, lead to it again, and the receiver goes on
 fn back_from_everywhere(w: &World) {
     type Way = (&'static str, fn(&mut App));
     let ways: [Way; 8] = [
         ("Back over the picture", |a| a.key(Key::Back)),
-        ("Left: Settings", |a| a.open_bar(Key::Left, Key::Left)),
+        ("Left: Settings", |a| a.open_bar(Key::Left)),
         ("deep inside Settings", |a| {
             a.settings_from(Place::Live);
             a.enter(Place::System, 0);
             a.enter(Place::Part, 0);
         }),
         ("a panel, then Settings", |a| {
-            a.open_bar(Key::Up, Key::Up);
+            a.open_bar(Key::Up);
             a.settings_from(Place::Live);
         }),
         ("a page of the panel", |a| {
-            a.open_bar(Key::Down, Key::Down);
+            a.open_bar(Key::Down);
             a.enter(Place::Part, 0);
         }),
         ("the recordings", |a| {

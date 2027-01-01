@@ -57,14 +57,12 @@ impl Guard {
         if let Level::Stop(why) = level {
             self.stopped = Some((Instant::now(), why));
         }
-        // without the receiver there is nothing to spare any more
+        self.stopped.take_if(|(at, _)| at.elapsed() >= self.rests);
+        // without the receiver there is nothing to spare. But it may be gone for one look only: the rest goes on
         let counts = |why: &str| beside || ![UNKNOWN, BUSY].contains(&why);
         match self.stopped.filter(|(_, why)| counts(why)) {
-            Some((at, why)) if at.elapsed() < self.rests => Level::Stop(why),
-            _ => {
-                self.stopped = None;
-                level
-            }
+            Some((_, why)) => Level::Stop(why),
+            None => level,
         }
     }
 
@@ -173,6 +171,10 @@ mod tests {
         let mut guard = Guard::new(g.root(), REST);
         assert!(stops(guard.look(true), "unknown"));
         assert_eq!(guard.look(false), Level::Fine, "the receiver is gone");
+        g.state(60_000, 54);
+        assert!(stops(guard.look(true), "unknown"), "for a moment only");
+        std::thread::sleep(REST);
+        assert_eq!(guard.look(true), Level::Fine);
     }
 
     #[test]

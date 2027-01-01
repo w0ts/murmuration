@@ -1,0 +1,148 @@
+# The second half of init's tests: what may go wrong on the bench. With `lab.old` (an earlier build) the same is shown to go wrong first.
+right() { if [ "$2" = "$3" ]; then echo "  ok: $1"; else echo "  FAILED: $1: '$2', expected '$3'"; fi; }
+bound() { [ -n "$(cat $G/UDC)" ] && echo yes || echo no; }
+added() { [ -L $G/configs/c.1/f11 ] && echo yes || echo no; }
+fresh() { echo 0 > $KEPT/adds; }
+# the change itself lasts milliseconds: without adb's program the kernel lets go of USB and refuses it, as long as we like
+until_off() { sleep 9; kill -9 $ADB; n=0; while [ "$(bound)" = yes ] && [ $n -lt 20 ]; do n=$((n + 1)); sleep 1; done; right "USB is let go" $(bound) no; }
+held() { grep -qs "$(cat /proc/sys/kernel/random/boot_id)" $KEPT/tries && echo yes || echo no; }
+# with BUILD=old the cases that use it are run with lab.old, to see them fail
+LAB=lab; grep -q build=old /proc/cmdline && LAB=/bin/lab.old
+KEPT=/data/tinkerglass/data/usbnet; mkdir -p $KEPT /run/usbnet; cp /lab/out.sh /run/usbnet/; cp /bin/lab /run/usbnet/lab
+pc="nsenter -t $PC -n"
+
+echo "== clean-up before anything of ours was there: init has USB in hand"
+echo "" > $G/UDC; lab clear; right "left alone" $(bound) no; echo $UDC > $G/UDC; sleep 1
+
+echo "== part A of the bench: in, a function that is not linked, out, in again"
+OWN=$G/functions/ecm.tg
+for turn in 1 2 3; do
+    /bin/insmod /lab/tg_ecm.ko; mkdir $OWN; right "name" "$(cat $OWN/ifname)" "(unnamed net_device)"; right "queue" "$(cat $OWN/qmult)" 5
+    rmdir $OWN; rmmod tg_ecm; right "out" "$(grep -c tg_ecm /proc/modules)" 0
+done
+right "USB stayed" $(bound) yes
+
+# as adbd's: init kills all in it when it stops adbd
+GROUP=/acct/uid_0/pid_77
+stop_adbd() { for p in $(cat $GROUP/cgroup.procs); do kill -9 $p; done; }
+in_group() { sh -c "echo \$\$ > $GROUP/cgroup.procs; $1"; }
+mkdir -p $GROUP
+if [ -x /bin/lab.old ]; then
+    echo "== earlier build, in adbd's group, which ends while USB is let go"
+    in_group "setsid lab.old serve 60 /run/usbnet > /tmp/said 2>&1 &"; until_off; stop_adbd; adb; sleep 12; right "USB is back" $(bound) yes
+    echo $UDC > $G/UDC; lab clear; sleep 1; rm -f $KEPT/tries; state
+    echo "== earlier build, a part of USB is not there for 45 s"
+    lab.old serve 70 /run/usbnet > /tmp/said 2>&1 & L=$!; until_off; sleep 45; adb; sleep 10; right "USB is back" $(bound) yes
+    kill -9 $L; echo $UDC > $G/UDC; lab clear; sleep 1; rm -f $KEPT/tries; state
+fi
+
+echo "== the bench's way out of adbd's group, which ends while USB is let go"
+fresh; in_group "setsid sh /run/usbnet/out.sh /run/usbnet serve 55 > /run/usbnet/log 2>&1 < /dev/null &"
+until_off; stop_adbd; adb; sleep 9; right "USB is back" $(bound) yes; right "with ours" $(added) yes
+right "both are outside" "$(for w in lab guard; do grep -cE 'uid_|pid_' /proc/$(cat /run/usbnet/$w.pid)/cgroup; done | xargs)" "0 0"
+right "the try is held" $(held) yes; sleep 22; right "until the link was up for 20 s" $(held) no
+sleep 24; right "gone at the end" $(added) no; right "USB is there" $(bound) yes; sleep 2
+right "the guard has ended" "$([ -d /proc/$(cat /run/usbnet/guard.pid) ] && echo there)" ""
+sed 's/^/    /' /run/usbnet/log
+
+echo "== it hangs while USB is let go: the guard"
+fresh; sh /run/usbnet/out.sh /run/usbnet serve 300 > /run/usbnet/log 2>&1 &
+until_off; kill -STOP $(cat /run/usbnet/lab.pid); adb; sleep 30; right "not yet" $(bound) no; sleep 18; right "USB is back" $(bound) yes; right "without ours" $(added) no
+sed 's/^/    /' /run/usbnet/log; sleep 2
+
+echo "== a part of USB is not there for 45 s"
+fresh; lab serve 75 /run/usbnet & L=$!; until_off; sleep 45; right "nobody has it" $(bound) no; adb; sleep 6; right "USB is back" $(bound) yes
+wait $L; state
+
+echo "== we end while it is not there"
+fresh; lab serve 12 /run/usbnet & L=$!; until_off; wait $L; right "nobody has it" $(bound) no; sleep 5; adb; sleep 5; right "USB is back" $(bound) yes
+
+echo "== the web app was open when the goggles were switched off; its number is somebody else's now"
+mkdir -p /data/tinkerglass/run/link; echo an-earlier-start > /data/tinkerglass/run/link/used.1.0
+fresh; $LAB serve 16 /run/usbnet > /tmp/said & L=$!; sleep 9; right "added" $(added) yes; right "it says that it is in" "$(head -n 1 $KEPT/in)" "$(cat /proc/sys/kernel/random/boot_id)"
+wait $L; right "and out" "$(ls $KEPT/in 2>/dev/null)" ""; rm /data/tinkerglass/run/link/used.1.0
+
+echo "== the clean-up itself is ended, at many moments"
+off=0
+for late in 1 2 3 4 5 7 10 15 20 30 50 80 120 200 400 800; do
+    fresh; $LAB serve 60 /run/usbnet > /dev/null & L=$!; n=0; while [ "$(added)" = no ] && [ $n -lt 15 ]; do n=$((n + 1)); sleep 1; done
+    sleep 1; kill -9 $L; $LAB clear 2> /dev/null & C=$!; usleep ${late}000; kill -9 $C 2>/dev/null; wait $C
+    [ "$(bound)" = no ] && off=$((off + 1))
+    sleep 13; [ "$(bound)" = yes ] || { echo "  FAILED: $late ms: USB stays let go"; echo $UDC > $G/UDC; }
+    $LAB clear; sleep 1
+done
+echo "  USB was let go at the end of $off of 16"
+
+echo "== adb has to come back"
+again_adb() { kill $ADB; sleep 1; TALKS=$1; adb; sleep 1; [ "$(bound)" = yes ] || echo $UDC > $G/UDC; sleep 2; }
+again_adb 9; right "connected" "$($LAB waits | wc -l)" 1
+fresh; $LAB serve 45 /run/usbnet & L=$!; sleep 9; right "added" $(added) yes; right "connected again" "$($LAB waits | wc -l)" 1; sleep 24; right "the try is over" $(held) no; wait $L
+again_adb 1
+fresh; $LAB serve 100 /run/usbnet & L=$!; sleep 9; right "added" $(added) yes; right "adb does not come back" "$($LAB waits | wc -l)" 0; sleep 30; right "the try goes on" $(held) yes
+sleep 35; right "then it goes" $(added) no; right "USB is there" $(bound) yes; wait $L
+again_adb 0
+
+echo "== nobody is disturbed"
+for what in stream link drone; do
+    fresh; lab serve 26 /run/usbnet > /tmp/said & L=$!
+    case $what in
+        stream) lab stream /data/tinkerglass/run/pcdisplay/stream.sock 12 & ;;
+        link) mkdir -p /data/tinkerglass/run/link; cat /proc/sys/kernel/random/boot_id > /data/tinkerglass/run/link/used.1.0 ;;
+        drone) echo 1 > /tmp/linked ;;
+    esac
+    sleep 11; right "$what: not yet" $(added) no
+    rm -f /data/tinkerglass/run/link/used.1.0 /tmp/linked; sleep 8; right "$what: then" $(added) yes
+    # and it is not taken out either
+    [ $what = drone ] && { echo 1 > /tmp/linked; sleep 2; }
+    wait $L; sleep 1
+    [ $what = drone ] && { right "drone: it stays" $(added) yes; rm -f /tmp/linked; sleep 2; lab clear; right "drone: then it goes" $(added) no; }
+    grep -E 'USB:' /tmp/said
+done
+
+echo "== what a computer reaches"
+lab listen 21 & F=$!
+lab listen 7400 & D=$!
+echo 1 > /proc/sys/net/ipv4/conf/rndis0/forwarding
+fresh; $LAB serve 75 /run/usbnet & L=$!
+sleep 9; computer cdc_ether; ip4=$(cat /tmp/ip); ours=$(cat /tmp/server)
+right "rules" "$(lab rules)" 10
+for port in 21 7400; do right "$port at ours" "$($pc lab knock $ip4 $ours:$port)" "tcp closed udp closed"; done
+$pc ip route add 192.168.60.0/24 via $ours; right "21 at DJI's address by ours" "$($pc lab knock $ip4 192.168.60.2:21)" "tcp closed udp closed"; $pc ip route del 192.168.60.0/24
+$pc ping -c 1 -W 2 $ours > /dev/null; right "ping" $? 1
+echo "= somebody else, through a bridge on the computer"
+own=$($pc cat /sys/class/net/$c/address 2>/dev/null || $pc ip link show $c | sed -n 's/.*ether \([^ ]*\).*/\1/p')
+$pc ip link set $c down; $pc ip link set $c address 02:00:00:00:00:77; $pc ip link set $c up; $pc ip addr replace $ip4/29 dev $c; sleep 1
+right "no address" "$($pc timeout 10 udhcpc -i $c -n -q -t 3 -T 1 -s /bin/true > /dev/null 2>&1 && echo lent)" ""
+right "no page" "$($pc lab get $ours goggles.local 2>/dev/null)" ""
+$pc ip link set $c down; $pc ip link set $c address $own; $pc ip link set $c up; $pc ip addr replace $ip4/29 dev $c; sleep 1
+right "the computer itself" "$($pc lab get $ours goggles.local 2>&1)" "HTTP/1.1 200 OK"
+echo "= a flood: the time of the processor it takes, in 1/100 s of 300"
+before=$(awk '{print $14 + $15}' /proc/$L/stat); $pc lab flood $ip4 $ours:5353 3; echo "  $(( $(awk '{print $14 + $15}' /proc/$L/stat) - before ))"
+echo "  page after it: $($pc lab get $ours goggles.local 2>&1)"
+echo "= DJI's interface as it was"; $pc ip addr flush dev $c; computer rndis_host
+right "21 at DJI's" "$($pc lab knock $(cat /tmp/ip) 192.168.60.2:21)" "tcp open udp open"
+right "no forwarding at DJI's" "$(cat /proc/sys/net/ipv4/conf/rndis0/forwarding)" 0
+right "settings at DJI's" "$(cat /proc/sys/net/ipv4/conf/rndis0/arp_ignore /proc/sys/net/ipv6/conf/rndis0/disable_ipv6 | xargs)" "1 1"
+echo "= the next computer"; right "no try is held" $(held) no
+# this controller does not tell that its cable was pulled, only that USB was let go
+echo "" > $G/UDC; sleep 9; right "a try again" $(held) yes
+wait $L; right "settings given back" "$(cat /proc/sys/net/ipv4/conf/rndis0/arp_ignore /proc/sys/net/ipv6/conf/rndis0/disable_ipv6 | xargs)" "0 0"
+right "forwarding too" "$(cat /proc/sys/net/ipv4/conf/rndis0/forwarding)" 1; echo 0 > /proc/sys/net/ipv4/conf/rndis0/forwarding
+right "no rules stay" "$(lab rules)" 0
+# the same addresses at DJI's: open there, so it was the rules that shut them
+sleep 3; c=$(card rndis_host); ip link set $c netns $PC; $pc ip link set $c up; ip addr flush dev usb0; ip addr add $ours/29 dev rndis0; $pc ip addr add $ip4/29 dev $c
+right "open without them" "$(sleep 2; $pc lab knock $ip4 $ours:21)" "tcp open udp open"
+ip addr del $ours/29 dev rndis0; $pc ip addr del $ip4/29 dev $c; kill $F $D
+
+echo "== killed: clear takes the rules too"
+fresh; lab serve 60 /run/usbnet > /dev/null & L=$!; sleep 9; kill -9 $L; right "rules after the end" "$(lab rules)" 10; lab clear; right "after clear" "$(lab rules)" 0; right "settings too" "$(cat /proc/sys/net/ipv4/conf/rndis0/arp_ignore /proc/sys/net/ipv6/conf/rndis0/disable_ipv6 | xargs)" "0 0"; sleep 2
+
+echo "== somebody else lends addresses at DJI's"
+printf 'start 192.168.60.50\nend 192.168.60.60\ninterface rndis0\noption subnet 255.255.255.0\nlease_file /tmp/leases\n' > /tmp/dhcp; touch /tmp/leases; udhcpd -f /tmp/dhcp > /dev/null 2>&1 & U=$!; sleep 1
+fresh; lab serve 40 /run/usbnet & L=$!; sleep 8
+computer rndis_host; n=$(cut -d. -f4 /tmp/ip); right "theirs" "$([ $n -ge 50 ] && [ $n -le 60 ] && echo yes)" yes
+kill $U; sleep 14; $pc timeout 10 udhcpc -i $c -n -q -t 5 -T 1 -s /tmp/lease 2>/dev/null; right "then ours" "$(cut -d. -f4 /tmp/ip)" 100; wait $L
+
+echo "== what the kernel said"
+dmesg | grep -iE 'warn|bug|oops|call trace|refcount|stall|unable' | head -20
+echo "== done"; poweroff -f

@@ -5,14 +5,20 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
 use tg_plugin::login::Login;
+use tg_plugin::name;
 
 use crate::http::Request;
 
-/// What the page is called over the USB cable, the same on every computer: `adb` carries this port of it to us. The Mac app
-/// (tools/mirror, `CablePage.swift`) and tools/web-page.sh say the same.
-pub const CABLE: &str = "goggles.localhost:7333";
-/// The usual port of that computer, as a browser writes it: the Mac app leads it to the one above.
-pub const CABLE_SHORT: &str = "goggles.localhost";
+/// What the page is called over the USB cable. The goggles say so themselves there (`plugins/usbnet`), and nobody has it in a network.
+pub const CABLE: &str = "goggles.local";
+/// All that a browser may have that `adb` brings: what leads nowhere but to its own computer. `adb` carries that port of it to us, for
+/// tools/web-page.sh and the Mac app, and another program may have port 80 for it.
+const BY_ADB: [&str; 4] = [
+    "127.0.0.1",
+    "127.0.0.1:7333",
+    "goggles.localhost",
+    "goggles.localhost:7333",
+];
 
 /// So often somebody may be wrong without waiting.
 const FREE: u32 = 3;
@@ -25,6 +31,36 @@ const FORGET: Duration = Duration::from_secs(600);
 const PEERS: usize = 64;
 /// So many mistakes of all together, by devices that were never in. Then they get one try in each [`WAIT`], together.
 const ALL_FREE: u32 = 20;
+
+/// Where a browser comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Way {
+    Network,
+    /// Over the USB cable, by `adb`: see [`BY_ADB`].
+    Adb,
+    /// Over the cable's own network, to this address of ours.
+    Cable(Ipv4Addr),
+}
+
+impl Way {
+    pub fn is_cable(self) -> bool {
+        self != Way::Network
+    }
+
+    /// Who typed [`CABLE`] gets the number for it, and nothing else: somebody in a Wi-Fi of the computer can answer to that name too,
+    /// show a page under it, and then let the name lead to us.
+    pub fn leads(self, request: &Request) -> Option<String> {
+        let host = host_of(request);
+        let port = host.strip_prefix(CABLE)?;
+        let number = match (self, port) {
+            (Way::Cable(number), "") => number,
+            (Way::Adb, "" | ":7333") => Ipv4Addr::LOCALHOST,
+            _ => return None,
+        };
+        let is_asked = request.body.is_none() && is_ours(request, &host);
+        is_asked.then(|| format!("{number}{port}"))
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
@@ -44,8 +80,8 @@ pub enum Entry {
 }
 
 pub struct Door {
-    /// As a browser sends it.
-    login: Vec<u8>,
+    /// As a browser sends it. `None`: there is no password, and nobody comes in with one.
+    login: Option<Vec<u8>>,
     user: String,
     /// What may be in the address line.
     hosts: Vec<String>,
@@ -59,12 +95,12 @@ pub struct Door {
 
 impl Door {
     /// `host`: what a router may call them. The names are not known yet.
-    pub fn new(login: &Login, address: Ipv4Addr, port: u16, host: &str) -> Self {
+    pub fn new(login: Option<&Login>, address: Ipv4Addr, port: u16, host: &str) -> Self {
         let host = host.to_ascii_lowercase();
         let names = [address.to_string(), host];
         Door {
-            login: base64(format!("{}:{}", login.user, login.password).as_bytes()),
-            user: login.user.clone(),
+            login: login.map(|l| base64(format!("{}:{}", l.user, l.password).as_bytes())),
+            user: login.map_or(String::new(), |l| l.user.clone()),
             hosts: written(&names, port),
             names: vec![],
             port,
@@ -74,9 +110,17 @@ impl Door {
         }
     }
 
-    /// Without `.local`. Those before no longer count.
+    /// While there is no network: nobody comes in from one, under no name.
+    pub fn without_network(login: Option<&Login>) -> Self {
+        Door {
+            hosts: vec![],
+            ..Door::new(login, Ipv4Addr::UNSPECIFIED, 0, "")
+        }
+    }
+
+    /// Without `.local`. Those before no longer count. The one for USB never does: anybody in a network can say that it has it.
     pub fn named(&mut self, names: &[String]) {
-        let names = names.iter().filter(|n| !n.is_empty());
+        let names = names.iter().filter(|n| !n.is_empty() && **n != name::USB);
         let names: Vec<_> = names.map(|n| format!("{n}.local")).collect();
         self.names = written(&names, self.port);
     }
@@ -91,15 +135,23 @@ impl Door {
     ) -> Entry {
         let host = host_of(request);
         // else another site could give its own name our address, and read what the browser gets with the login
-        let is_known = self.hosts.contains(&host) || self.names.contains(&host);
+        let is_known = self.is_known(&host, Way::Network);
         self.enter(request, is_known, peer, is_trusted, now)
     }
 
-    /// Over the USB cable: there we have one name, with that port and without, and that name nowhere else. Nobody has to log in: who
-    /// may use `adb` may do everything already.
-    pub fn ask_cable(&mut self, request: &Request, peer: IpAddr, now: Instant) -> Entry {
-        let is_known = [CABLE, CABLE_SHORT].contains(&&*host_of(request));
+    /// Over the USB cable: what we are called there we are nowhere else, see [`Way`]. Nobody has to log in: who may use `adb` may do
+    /// everything already.
+    pub fn ask_cable(&mut self, request: &Request, way: Way, peer: IpAddr, now: Instant) -> Entry {
+        let is_known = way.is_cable() && self.is_known(&host_of(request), way);
         self.enter(request, is_known, peer, true, now)
+    }
+
+    fn is_known(&self, host: &String, way: Way) -> bool {
+        match way {
+            Way::Network => self.hosts.contains(host) || self.names.contains(host),
+            Way::Adb => BY_ADB.contains(&&**host),
+            Way::Cable(number) => *host == number.to_string(),
+        }
     }
 
     fn enter(
@@ -126,18 +178,13 @@ impl Door {
     pub fn by_link(
         &mut self,
         request: &Request,
-        over_cable: bool,
+        way: Way,
         peer: IpAddr,
         now: Instant,
         opens: bool,
     ) -> Entry {
         let host = host_of(request);
-        let is_known = if over_cable {
-            [CABLE, CABLE_SHORT].contains(&&*host)
-        } else {
-            self.hosts.contains(&host) || self.names.contains(&host)
-        };
-        if !is_known || !is_ours(request, &host) {
+        if !self.is_known(&host, way) || !is_ours(request, &host) {
             return Entry::Foreign;
         }
         if let Some(wait) = self.links.wait(peer, now) {
@@ -158,12 +205,26 @@ impl Door {
         self.judge(&base64(&sent), peer, now)
     }
 
+    /// For how many seconds no login of this device is looked at.
+    pub fn waits(&self, peer: IpAddr, now: Instant) -> Option<u64> {
+        self.tries.wait(peer, now).map(|wait| wait.as_secs() + 1)
+    }
+
+    /// Whether the right login is in it, from a device that need not wait. A wrong one is no mistake yet: [`Door::ask`] counts it.
+    pub fn has_login(&self, request: &Request, peer: IpAddr, now: Instant) -> bool {
+        self.tries.wait(peer, now).is_none() && self.is_login(&request.login)
+    }
+
     /// Whether this device had the right login once.
     pub fn knows(&self, peer: IpAddr) -> bool {
         self.tries
             .peers
             .iter()
             .any(|p| p.known && p.address == peer)
+    }
+
+    fn is_login(&self, sent: &[u8]) -> bool {
+        self.login.as_ref().is_some_and(|ours| is_same(ours, sent))
     }
 
     /// No login at all is no mistake.
@@ -178,7 +239,7 @@ impl Door {
         if let Some(wait) = self.tries.wait(peer, now) {
             return Entry::Wait(wait.as_secs() + 1);
         }
-        if is_same(&self.login, login) {
+        if self.is_login(login) {
             self.tries.right(peer, now);
             Entry::In
         } else {
@@ -326,7 +387,7 @@ mod tests {
             user: "mia".into(),
             password: "made up:1".into(),
         };
-        let mut door = Door::new(&login, Ipv4Addr::new(192, 168, 1, 9), port, "attic");
+        let mut door = Door::new(Some(&login), Ipv4Addr::new(192, 168, 1, 9), port, "attic");
         door.named(&["attic".into()]);
         door
     }
@@ -372,6 +433,22 @@ mod tests {
         }
     }
 
+    /// A press asks for it before the door does.
+    #[test]
+    fn a_look_at_the_login_is_no_try() {
+        let (mut door, now) = (door(80), Instant::now());
+        for _ in 0..=ALL_FREE {
+            assert!(!door.has_login(&wrong(), MIA, now));
+            assert!(!door.has_login(&request("attic.local", "", ""), MIA, now));
+        }
+        assert!(door.has_login(&right(), MIA, now));
+        for _ in 0..FREE {
+            let got = door.ask(&wrong(), MIA, false, now);
+            assert!(matches!(got, Entry::Wrong { .. }));
+        }
+        assert!(!door.has_login(&right(), MIA, now), "it has to wait");
+    }
+
     #[test]
     fn only_under_our_names() {
         let now = Instant::now();
@@ -414,49 +491,79 @@ mod tests {
         let asks = |host: &str, origin: &str| {
             let request = request(host, origin, "bWlhOm1hZGUgdXA6MQ==");
             let over_wifi = door(80).ask(&request, MIA, false, now);
-            (door(80).ask_cable(&request, MIA, now), over_wifi)
+            (door(80).ask_cable(&request, Way::Adb, MIA, now), over_wifi)
         };
         for (host, origin) in [
-            (CABLE, ""),
+            ("127.0.0.1", ""),
+            ("127.0.0.1:7333", ""),
+            ("127.0.0.1", "http://127.0.0.1"),
+            ("127.0.0.1:7333", "http://127.0.0.1:7333"),
+            ("goggles.localhost:7333", ""),
             ("Goggles.localhost:7333", ""),
-            (CABLE, "http://goggles.localhost:7333"),
-            (CABLE_SHORT, ""),
+            ("goggles.localhost:7333", "http://goggles.localhost:7333"),
+            ("goggles.localhost", ""),
             ("GOGGLES.localhost", ""),
-            (CABLE_SHORT, "http://goggles.localhost"),
+            ("goggles.localhost", "http://goggles.localhost"),
         ] {
             assert_eq!(asks(host, origin), (Entry::In, Entry::Foreign), "{host}");
         }
         for (host, origin) in [
             ("", ""),
+            ("goggles", ""),
+            // they only lead to the number, see [`Way::leads`]
+            ("goggles.local", ""),
+            ("GOGGLES.local", ""),
+            ("goggles.local:7333", ""),
+            ("goggles.local", "http://goggles.local"),
+            ("goggles.local:7333", "http://goggles.local:7333"),
+            ("goggles.local:80", ""),
+            ("goggles.local:7334", ""),
+            ("goggles.local.", ""),
+            ("goggles.local.evil.example", ""),
+            ("goggles.local:7333.evil.example", ""),
+            ("evil.goggles.local", ""),
+            ("goggles-2.local", ""),
+            // another port or another name is another page
+            ("goggles.local", "http://goggles.local:7333"),
+            ("goggles.local:7333", "http://goggles.local"),
+            ("goggles.local", "https://goggles.local"),
+            ("goggles.local", "http://goggles.localhost"),
+            ("goggles.local", "http://attic.local"),
+            ("goggles.local", "http://evil.example"),
+            ("goggles.local", "null"),
+            ("goggles.localhost", "http://goggles.local"),
             ("goggles.localhost:7334", ""),
             ("goggles.localhost:80", ""),
             ("goggles.localhost.", ""),
             ("goggles.localhost.evil.example", ""),
             ("evil.goggles.localhost", ""),
             ("localhost", ""),
-            ("127.0.0.1", ""),
+            ("127.0.0.1:80", ""),
+            ("127.0.0.1", "http://127.0.0.1:7333"),
+            ("127.0.0.1:7333", "http://127.0.0.1"),
+            ("127.0.0.1:7333", "http://127.0.0.1:3000"),
+            ("127.0.0.1:7333", "http://localhost:7333"),
+            ("127.0.0.1:7333", "http://goggles.local:7333"),
             ("[::1]", ""),
-            // another port is another page
-            (CABLE, "http://goggles.localhost"),
-            (CABLE_SHORT, "http://goggles.localhost:7333"),
-            (CABLE_SHORT, "http://goggles.localhost:8080"),
-            (CABLE_SHORT, "https://goggles.localhost"),
-            (CABLE_SHORT, "http://localhost"),
-            (CABLE_SHORT, "null"),
+            ("goggles.localhost:7333", "http://goggles.localhost"),
+            ("goggles.localhost", "http://goggles.localhost:7333"),
+            ("goggles.localhost", "http://goggles.localhost:8080"),
+            ("goggles.localhost", "https://goggles.localhost"),
+            ("goggles.localhost", "http://localhost"),
+            ("goggles.localhost", "null"),
             ("localhost:7333", ""),
-            ("127.0.0.1:7333", ""),
             ("attic.local", ""),
             ("goggles.localhost:7333.evil.example", ""),
-            (CABLE, "http://evil.example"),
-            (CABLE, "http://localhost:7333"),
+            ("goggles.localhost:7333", "http://evil.example"),
+            ("goggles.localhost:7333", "http://localhost:7333"),
         ] {
             assert_eq!(asks(host, origin).0, Entry::Foreign, "{host} {origin}");
         }
-        let none = request(CABLE, "", "");
-        assert_eq!(door(80).ask_cable(&none, MIA, now), Entry::Free);
+        let none = request("127.0.0.1", "", "");
+        assert_eq!(door(80).ask_cable(&none, Way::Adb, MIA, now), Entry::Free);
         // a browser may still send an old one
-        let old = request(CABLE, "", "x");
-        assert_eq!(door(80).ask_cable(&old, MIA, now), Entry::Free);
+        let old = request("127.0.0.1", "", "x");
+        assert_eq!(door(80).ask_cable(&old, Way::Adb, MIA, now), Entry::Free);
     }
 
     #[test]
@@ -495,12 +602,41 @@ mod tests {
         assert_eq!(door.ask(&evil, MIA, true, now), Entry::Foreign);
     }
 
+    /// Whoever says in the network that it is `goggles.local`, and whatever the goggles are told that they are called.
     #[test]
-    fn only_under_the_shared_name_that_is_ours() {
+    fn the_name_of_the_cable_opens_nothing_in_a_network() {
         let now = Instant::now();
         let mut door = door(80);
-        let mut asks = |shared: &str, host: &str, origin: &str| {
-            door.named(&[shared.into(), "attic".into()]);
+        for names in [&["attic"][..], &["goggles", "attic"], &["goggles"]] {
+            let names: Vec<_> = names.iter().map(|n| n.to_string()).collect();
+            door.named(&names);
+            for host in ["goggles.local", "goggles.local:80", "goggles.local:7333"] {
+                let with_login = request(host, "", "bWlhOm1hZGUgdXA6MQ==");
+                for is_trusted in [false, true] {
+                    let got = door.ask(&with_login, MIA, is_trusted, now);
+                    assert_eq!(got, Entry::Foreign, "{host} {names:?}");
+                }
+                let link = door.by_link(&with_login, Way::Network, MIA, now, true);
+                assert_eq!(link, Entry::Foreign, "{host} {names:?}");
+            }
+        }
+        for (host, is) in [
+            ("127.0.0.1", Entry::In),
+            ("127.0.0.1:7333", Entry::Foreign),
+            ("goggles.local", Entry::Foreign),
+            ("attic.local", Entry::Foreign),
+        ] {
+            let link = request(host, "http://127.0.0.1", "");
+            assert_eq!(door.by_link(&link, Way::Adb, MIA, now, true), is, "{host}");
+        }
+    }
+
+    #[test]
+    fn only_under_the_names_that_are_ours() {
+        let now = Instant::now();
+        let mut door = door(80);
+        let mut asks = |first: &str, host: &str, origin: &str| {
+            door.named(&[first.into(), "attic".into()]);
             let request = Request {
                 host: host.into(),
                 origin: origin.into(),
@@ -508,38 +644,33 @@ mod tests {
             };
             door.ask(&request, MIA, false, now) == Entry::In
         };
-        assert!(!asks("", "goggles.local", ""));
+        assert!(!asks("", "mia.local", ""));
         assert!(!asks("", ".local", ""));
-        for host in [
-            "goggles.local",
-            "Goggles.local:80",
-            "attic.local",
-            "192.168.1.9",
-        ] {
-            assert!(asks("goggles", host, ""), "{host}");
+        for host in ["mia.local", "Mia.local:80", "attic.local", "192.168.1.9"] {
+            assert!(asks("mia", host, ""), "{host}");
         }
         for host in [
-            "goggles",
-            "goggles-2.local",
-            "goggles.local:81",
-            "goggles.local.evil.example",
-            "goggles.evil.example",
+            "mia",
+            "mia-2.local",
+            "mia.local:81",
+            "mia.local.evil.example",
+            "mia.evil.example",
         ] {
-            assert!(!asks("goggles", host, ""), "{host}");
+            assert!(!asks("mia", host, ""), "{host}");
         }
-        assert!(asks("goggles", "goggles.local", "http://goggles.local"));
+        assert!(asks("mia", "mia.local", "http://mia.local"));
         for origin in [
             "http://attic.local",
-            "http://goggles-2.local",
+            "http://mia-2.local",
             "http://evil.example",
         ] {
-            assert!(!asks("goggles", "goggles.local", origin), "{origin}");
+            assert!(!asks("mia", "mia.local", origin), "{origin}");
         }
         // nobody else's, and none in doubt
         door.named(&[]);
         assert_eq!(door.ask(&right(), MIA, false, now), Entry::Foreign);
-        let mut asks = |shared: &str, host: &str, origin: &str| {
-            door.named(&[shared.into()]);
+        let mut asks = |first: &str, host: &str, origin: &str| {
+            door.named(&[first.into()]);
             door.ask(
                 &request(host, origin, "bWlhOm1hZGUgdXA6MQ=="),
                 MIA,
@@ -548,8 +679,8 @@ mod tests {
             ) == Entry::In
         };
         // another one has it
-        assert!(asks("goggles-2", "goggles-2.local", ""));
-        assert!(!asks("goggles-2", "goggles.local", ""));
+        assert!(asks("mia-2", "mia-2.local", ""));
+        assert!(!asks("mia-2", "mia.local", ""));
     }
 
     #[test]
@@ -606,17 +737,23 @@ mod tests {
         let (mut door, now) = (door(80), Instant::now());
         let link = request("attic.local", "", "");
         for _ in 0..FREE {
-            let got = door.by_link(&link, false, MIA, now, false);
+            let got = door.by_link(&link, Way::Network, MIA, now, false);
             assert!(matches!(got, Entry::Wrong { .. }));
         }
-        assert_eq!(door.by_link(&link, false, MIA, now, true), Entry::Wait(3));
+        assert_eq!(
+            door.by_link(&link, Way::Network, MIA, now, true),
+            Entry::Wait(3)
+        );
         assert_eq!(door.ask(&right(), MIA, false, now), Entry::In);
         for n in 0..=255 {
             let from = Ipv4Addr::new(192, 168, 2, n).into();
-            door.by_link(&link, false, from, now, false);
+            door.by_link(&link, Way::Network, from, now, false);
         }
         let other = Ipv4Addr::new(192, 168, 1, 8).into();
-        assert_eq!(door.by_link(&link, false, other, now, true), Entry::In);
+        assert_eq!(
+            door.by_link(&link, Way::Network, other, now, true),
+            Entry::In
+        );
         assert!(!door.knows(other));
     }
 }

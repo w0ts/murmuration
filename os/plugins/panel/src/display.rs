@@ -107,6 +107,11 @@ fn ours(text: &str) -> &str {
 }
 
 impl Plane {
+    /// A picture of it is on the panel.
+    pub fn is_shown(&self) -> bool {
+        self.on && self.at != 0 && self.w > 0
+    }
+
     fn told(&mut self, line: &str) {
         if line.starts_with("status") {
             self.wanted = line.contains("user enabled");
@@ -149,11 +154,20 @@ pub fn video_facts(text: &str) -> (Option<u64>, Option<u64>) {
 
 /// What changes when a layer is drawn, moved, or comes and goes. The controller's own copy is not one, and it counts always.
 pub fn drawn(text: &str) -> String {
+    drawn_of(text, |id| id != Some(COPY))
+}
+
+/// The same of what lies over the video.
+pub fn drawn_over(text: &str) -> String {
+    drawn_of(text, |id| ![Some(COPY), Some(VIDEO)].contains(&id))
+}
+
+fn drawn_of(text: &str, is_one: impl Fn(Option<u32>) -> bool) -> String {
     let mut all = String::new();
     let mut is_layer = false;
     for line in ours(text).lines().map(str::trim) {
         if let Some(id) = line.strip_prefix("plane ") {
-            is_layer = number(id) != Some(COPY);
+            is_layer = is_one(number(id));
         }
         // the numbers of repeats change without a new picture
         if !is_layer || line.starts_with("frame total") || line.starts_with("frame cfg") {
@@ -200,6 +214,20 @@ impl Plane {
     }
 }
 
+impl Screen {
+    /// The video, and what lies over it. The first one has no layer when there is no video. `None`: something lies under the video.
+    pub fn apart(mut self) -> Option<(Screen, Screen)> {
+        let is_video = |l: &Layer| l.kind == Kind::Video;
+        let videos = usize::from(self.layers.first().is_some_and(is_video));
+        let layers = self.layers.split_off(videos);
+        let over = Screen {
+            layers,
+            ..self.clone()
+        };
+        (!over.layers.iter().any(is_video)).then_some((self, over))
+    }
+}
+
 impl Layer {
     /// Whether all that would be read is a picture in memory.
     fn is_sound(&self) -> bool {
@@ -211,8 +239,11 @@ impl Layer {
         } else {
             long
         };
+        let is_near = |place: usize, size: usize| place <= SIZE_MAX.saturating_sub(size);
         self.size.0 > 0
             && self.size.1 > 0
+            && is_near(self.place.0, self.size.0)
+            && is_near(self.place.1, self.size.1)
             && w <= SIZE_MAX
             && h <= SIZE_MAX
             && (w * point..=SIZE_MAX * 4).contains(&self.stride)
@@ -342,14 +373,23 @@ fn is_displaced(status: &str, id: u32) -> bool {
         .any(|line| after(line, "order").is_some_and(|rest| rest.trim().starts_with("-1")))
 }
 
-/// The number of the program that has the video's layer, while that is on the panel.
-pub fn video_user(status: &str) -> Option<u32> {
+/// The number of the program that has the video's layer, while that is on the panel. The outer `None`: the line is not there or not whole,
+/// so it says nothing. The display writes its list for one reader into the text of another now and then: "offlin 0" for "order 0".
+pub fn video_user(status: &str) -> Option<Option<u32>> {
     let head = format!("plane {VIDEO} ");
-    let mut lines = ours(status).lines().map(str::trim);
-    let line = lines.find(|line| line.starts_with(&head))?;
-    let order: i32 = number(after(line, "order ")?.trim_start())?;
-    let user = number(after(line, "used by pid ")?)?;
-    (order >= 0 && user > 0).then_some(user)
+    let mut lines = ours(status).split_inclusive('\n');
+    let line = lines.find_map(|line| line.trim_start().strip_prefix(&head))?;
+    let said = line.strip_suffix('\n')?.split_once("video: ")?.1.trim();
+    if said == "unused" {
+        return Some(None);
+    }
+    let (place, user) = said.split_once(", used by pid ")?;
+    let user: u32 = user.parse().ok()?;
+    if place == "no frame" {
+        return Some(None);
+    }
+    let order: i32 = place.strip_prefix("order ")?.trim_start().parse().ok()?;
+    Some((order >= 0 && user > 0).then_some(user))
 }
 
 /// When this changes, the registers are read again.

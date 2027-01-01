@@ -189,9 +189,15 @@ static inline uint32_t fpvos_sched_hold(uint32_t lat_total, uint32_t w, uint32_t
  * chain registers: gain 0x17/0x3f <= max_gain, 0x16/0x3e in {0x0f, 0x6b, 0x7b}, enable
  * 0x10/0x38 in {0x00, 0x07}. Anything else is rejected, and the program must end with both
  * 5G TX chains off and RX restored. */
+#if defined(S2_BOARD_N3)
+#include "../gen/tg_fpvos_contract.h"
+/* The N3's cap, here in the radio chip as well as in the host programs. */
+#define FPVOS_SCHED_TX_GAIN_MAX TG_S2DSP_TX_SAFE_GAIN_MAX
+#else
 #define FPVOS_SCHED_TX_GAIN_MAX 0x15u
+#endif
 
-static inline int fpvos_sched_spi_safe_ex(const uint32_t *spi, uint32_t n, uint8_t max_gain) {
+static inline int fpvos_sched_spi_safe_pair(const uint32_t *spi, uint32_t n, uint8_t max_ch0, uint8_t max_ch1) {
     uint32_t bank = 0u, tx_on = 0u, bcast = 0u, rx_off = 0u;
     for (uint32_t i = 0u; i < n; i++) {
         uint32_t w = spi[i];
@@ -228,8 +234,10 @@ static inline int fpvos_sched_spi_safe_ex(const uint32_t *spi, uint32_t n, uint8
             continue;
         }
         if (bank != 0u || bcast != 0u) return 0;
-        if (reg == 0x17u || reg == 0x3fu) {
-            if (val > (uint32_t)max_gain) return 0;
+        if (reg == 0x17u) {
+            if (val > (uint32_t)max_ch0) return 0;
+        } else if (reg == 0x3fu) {
+            if (val > (uint32_t)max_ch1) return 0;
         } else if (reg == 0x16u || reg == 0x3eu) {
             if (val != 0x0fu && val != 0x6bu && val != 0x7bu) return 0;
         } else if (reg == 0x11u || reg == 0x39u) {
@@ -253,13 +261,18 @@ static inline int fpvos_sched_spi_safe_ex(const uint32_t *spi, uint32_t n, uint8
     return tx_on == 0u && rx_off == 0u && bcast == 0u && bank == 0u;
 }
 
+static inline int fpvos_sched_spi_safe_ex(const uint32_t *spi, uint32_t n, uint8_t max_gain) {
+    return fpvos_sched_spi_safe_pair(spi, n, max_gain, max_gain);
+}
+
 static inline int fpvos_sched_spi_safe(const uint32_t *spi, uint32_t n) {
     return fpvos_sched_spi_safe_ex(spi, n, FPVOS_SCHED_TX_GAIN_MAX);
 }
 
-/* Patch every Bank-0 5.8 GHz TX gain write (0x17 / 0x3f) in a validated SPI FIFO buffer
- * to L1C's solved RFIC gain code. Returns number of gain words patched. */
-static inline uint32_t fpvos_sched_spi_patch_gain(uint32_t *spi, uint32_t n, uint8_t gain_code) {
+/* Patch Bank-0 5.8 GHz TX gain writes (0x17 = Ch0, 0x3f = Ch1) in a validated SPI FIFO buffer
+ * to L1C's per-chain solved RFIC gain codes. Returns number of gain words patched. */
+static inline uint32_t fpvos_sched_spi_patch_gain_pair(uint32_t *spi, uint32_t n,
+                                                       uint8_t gain_ch0, uint8_t gain_ch1) {
     uint32_t bank = 0u, bcast = 0u, patched = 0u;
     for (uint32_t i = 0u; i < n; i++) {
         uint32_t w = spi[i];
@@ -268,12 +281,16 @@ static inline uint32_t fpvos_sched_spi_patch_gain(uint32_t *spi, uint32_t n, uin
         uint32_t reg = w >> 8, val = w & 0xffu;
         if (reg == 0x7cu) { bank = val; continue; }
         if (reg == 0x78u) { bcast = val; continue; }
-        if (bank == 0u && bcast == 0u && (reg == 0x17u || reg == 0x3fu)) {
-            spi[i] = (reg << 8) | (uint32_t)gain_code;
-            patched++;
+        if (bank == 0u && bcast == 0u) {
+            if (reg == 0x17u) { spi[i] = (reg << 8) | (uint32_t)gain_ch0; patched++; }
+            else if (reg == 0x3fu) { spi[i] = (reg << 8) | (uint32_t)gain_ch1; patched++; }
         }
     }
     return patched;
+}
+
+static inline uint32_t fpvos_sched_spi_patch_gain(uint32_t *spi, uint32_t n, uint8_t gain_code) {
+    return fpvos_sched_spi_patch_gain_pair(spi, n, gain_code, gain_code);
 }
 
 /* RFC descriptor cold-switching & hardware-timed PA-OFF safety validator:
@@ -312,23 +329,147 @@ static inline int fpvos_sched_desc_safe(const uint32_t *desc, uint32_t n, uint32
     return pa_on == 0u && txdfe_on == 0u;
 }
 
-/* A program for a dry run: waits and an SPI bank select only, and an end of its own. Without the end the sequencer could run on into what an
- * earlier program left in its memory. flags: with FPVOS_SCHED_F_WAIT the wait is written over words 2 to 5, so an end there is none. */
-static inline int fpvos_sched_n3_quiet(const uint32_t *spi, uint32_t sc, const uint32_t *desc, uint32_t dc, uint32_t flags) {
-    const uint32_t kept = (flags & FPVOS_SCHED_F_WAIT) ? FPVOS_SCHED_WAIT_IDX + FPVOS_SCHED_WAIT_WORDS : 0u;
-    int ends = 0;
+/* The amplifier pins for the chains `cm` that transmit: 1 the first, 2 the second, 3 both (gen/tg_fpvos_contract.h) */
+#define FPVOS_FEM_5G_TX_OF(cm)   ((cm) == 3u ? TG_S2DSP_FEM_5G_TX_BOTH : (cm) == 2u ? TG_S2DSP_FEM_5G_TX_CH1 : TG_S2DSP_FEM_5G_TX)
+
+/* The N3's own rule for a live program, besides fpvos_sched_spi_safe(): its amplifier pins (GPIO bank 1) may only go from
+ * receive to the transmit pattern of its chains and back, and stay there no longer than the burst; no other pin, no MIPI front end, no
+ * other lane, chip or chain. The FIFO is played whole and in order: TX on before the pins, TX off before they go back, with
+ * a wait of at least FPVOS_SCHED_SPI_WORD_TICKS a word in between for the SPI words to land, so the amplifiers do not switch
+ * under a transmitting chip. No gate word after TX off. One end mark, after all of it, and only waits behind it: the
+ * sequencer may stop there. */
+#define FPVOS_SCHED_BANK1(v)     (0x29000001u | ((uint32_t)(v) << 16))
+#define FPVOS_SCHED_N3_BURST_MAX 245760u
+#define FPVOS_SCHED_N3_ON_EXTRA  4096u /* the gate's lead and tail */
+#define FPVOS_SCHED_SPI_WORD_TICKS 72u  /* = AR8030_S2_RFC_SPI_WORD_TICKS */
+#define FPVOS_SCHED_N3_SETTLE_MAX  4608u /* 64 words: longest wait between TX off and the pins' return */
+
+/* How long the N3's lane plays a TXDFE descriptor (words 1 and 12; ar8030_s2_build_txdfe_desc(), ar8030_s2_txdfe_rate()),
+ * without its tail, in 122.88 MHz ticks: its symbols of 1024 samples and the flush. Word 12 is the resampler's ratio, 2^29 at
+ * 247 / 16 MS/s. 0 for a ratio outside the transmitter's own range. */
+#define FPVOS_TXDFE_RATIO_MAX 0x20000000u
+#define FPVOS_TXDFE_RATIO_MIN 0x08000000u
+static inline uint32_t fpvos_txdfe_play_ticks(uint32_t d1, uint32_t d12) {
+    if (d12 < FPVOS_TXDFE_RATIO_MIN || d12 > FPVOS_TXDFE_RATIO_MAX) return 0u;
+    /* 1024 * 122.88 * 16 / 247 = 8150.8 ticks a symbol at 2^29; both sides scaled by 2^-13 to stay within 32 bits */
+    return (((d1 >> 14) & 0x3ffu) + 1u) * (8151u * 65536u / (d12 >> 13));
+}
+
+/* cm: the chains that may transmit, bit 0 on `lane`, bit 1 on the next; fem_tx: the pins for just these. */
+static inline int fpvos_sched_n3_safe_cm(const uint32_t *spi, uint32_t sc, const uint32_t *desc, uint32_t dc, uint32_t lane, uint32_t cm,
+                                         uint32_t port, uint32_t fem_tx, uint32_t fem_rx, uint32_t burst) {
+    uint32_t on = 0u, restored = 0u, n_spi = 0u, fifo = 0u, ticks = 0u, ended = 0u, need = 0u, settle = 0u;
+    if (burst > FPVOS_SCHED_N3_BURST_MAX || cm == 0u || cm > 3u) return 0;
+    for (uint32_t i = 0u; i < sc; i++) {
+        if (spi[i] > 0xffffu || (spi[i] == 0x1007u && !(cm & 1u)) || (spi[i] == 0x3807u && !(cm & 2u))) return 0;
+    }
+    for (uint32_t i = 0u; i < dc; i++) {
+        uint32_t w = desc[i], hi = w & 0xffff0000u;
+        if (i >= FPVOS_SCHED_WAIT_IDX && i < FPVOS_SCHED_WAIT_IDX + FPVOS_SCHED_WAIT_WORDS && hi != 0u) return 0; /* these get patched */
+        if (i == 0u && (w == 0x383c0028u || w == 0x28u)) continue;
+        if (ended && hi != 0u) return 0;
+        if (w == 0x10000000u) {
+            if (on || !restored || n_spi != 2u) return 0;
+            ended = 1u;
+        } else if (hi == 0u) {
+            if (on && n_spi == 2u) settle += w; /* TX off is out, the pins not yet back */
+            else if (on) ticks += w;
+        } else if ((w & 0xf8070000u) == 0x90000000u) {
+            uint32_t n = ((w >> 19) & 0x3fu) + 2u;
+            /* the first (TX on) before the pins; the second (TX off) while they still transmit */
+            if (((w >> 25) & 3u) != port || n_spi > 1u || on != n_spi || restored || (w & 0xffffu) != fifo) return 0;
+            if (n_spi == 1u) need = n * FPVOS_SCHED_SPI_WORD_TICKS;
+            fifo += n;
+            n_spi++;
+        } else if (w == FPVOS_SCHED_BANK1(fem_tx)) {
+            if (on || restored || n_spi != 1u) return 0;
+            on = 1u;
+        } else if (w == FPVOS_SCHED_BANK1(fem_rx)) {
+            if (!on || n_spi != 2u || settle < need) return 0;
+            on = 0u;
+            restored = 1u;
+        } else {
+            uint32_t op = hi & ~(0xfu << 18);
+            if (!on || n_spi != 1u || (op != 0x38800000u && op != 0x30010000u && op != 0x30000000u)) return 0;
+            if (((w >> 18) & 0xfu) != (cm << lane)) return 0;
+            ticks += w & 0xffffu;
+        }
+        if (ticks > burst + FPVOS_SCHED_N3_ON_EXTRA || settle > FPVOS_SCHED_N3_SETTLE_MAX) return 0;
+    }
+    return ended && restored && !on && n_spi == 2u && fifo == sc;
+}
+
+static inline int fpvos_sched_n3_safe(const uint32_t *spi, uint32_t sc, const uint32_t *desc, uint32_t dc, uint32_t lane,
+                                      uint32_t port, uint32_t fem_tx, uint32_t fem_rx, uint32_t burst) {
+    return fpvos_sched_n3_safe_cm(spi, sc, desc, dc, lane, 1u, port, fem_tx, fem_rx, burst);
+}
+
+/* A program for a dry run: waits and an SPI bank select only. */
+static inline int fpvos_sched_n3_quiet(const uint32_t *spi, uint32_t sc, const uint32_t *desc, uint32_t dc) {
     for (uint32_t i = 0u; i < sc; i++) {
         if (spi[i] != 0x0780u && spi[i] != 0x7c00u) return 0;
     }
     for (uint32_t i = 0u; i < dc; i++) {
         uint32_t w = desc[i];
-        if (w == 0x10000000u && i >= kept) ends = 1;
         if ((i == 0u && w == 0x383c0028u) || w == 0x10000000u || w <= 0xffffu) continue;
         if ((w & 0xf8070000u) != 0x90000000u || (w & 0xffffu) + ((w >> 19) & 0x3fu) + 2u > sc) return 0;
     }
-    return ends;
+    return 1;
 }
 
+/* And it has an end of its own: without one the sequencer could run on into what an earlier program left in its memory.
+ * flags: with FPVOS_SCHED_F_WAIT the wait is written over words 2 to 5, so an end there is none. */
+static inline int fpvos_sched_ends(const uint32_t *desc, uint32_t dc, uint32_t flags) {
+    for (uint32_t i = (flags & FPVOS_SCHED_F_WAIT) ? FPVOS_SCHED_WAIT_IDX + FPVOS_SCHED_WAIT_WORDS : 0u; i < dc; i++)
+        if (desc[i] == 0x10000000u) return 1;
+    return 0;
+}
+
+/* Inspect a validated SPI FIFO buffer and return the bitmask of 5G TX chains turned ON
+ * (bit 0 = Ch0 reg 0x10=0x07, bit 1 = Ch1 reg 0x38=0x07). */
+static inline uint32_t fpvos_sched_spi_tx_mask(const uint32_t *spi, uint32_t n) {
+    uint32_t bank = 0u, bcast = 0u, cm = 0u;
+    for (uint32_t i = 0u; i < n; i++) {
+        uint32_t w = spi[i];
+        if (w > 0xffffu) { i++; continue; }
+        if (w == 0x0780u) continue;
+        uint32_t reg = w >> 8, val = w & 0xffu;
+        if (reg == 0x7cu) { bank = val; continue; }
+        if (reg == 0x78u) { bcast = val; continue; }
+        if (bank == 0u && bcast == 0u) {
+            if (reg == 0x10u && val == 0x07u) cm |= 1u;
+            else if (reg == 0x38u && val == 0x07u) cm |= 2u;
+        }
+    }
+    return cm;
+}
+
+/* Verify that an RFC descriptor's TXDFE lane strobes and Bank 1 PA-ON words match `tx_cm`
+ * (bit 0 = base_lane / FEM#0, bit 1 = base_lane+1 / FEM#1). */
+static inline int fpvos_sched_desc_tx_match(const uint32_t *desc, uint32_t n,
+                                            uint32_t base_lane, uint32_t tx_cm) {
+    if (!desc || n < 5u || n > 32u || tx_cm == 0u || (tx_cm & ~3u) != 0u) return 0;
+    const uint32_t want_lanes = tx_cm << base_lane;
+    for (uint32_t i = 0u; i < n; i++) {
+        uint32_t w = desc[i];
+        uint32_t op = w >> 24;
+        if (op == 0x29u) {
+            uint32_t val = (w >> 16) & 0xffu;
+            uint32_t f0 = (val >> 2) & 0x07u;
+            uint32_t f1 = (val >> 5) & 0x07u;
+            uint32_t pa = ((f0 == 5u) ? 1u : 0u) | ((f1 == 5u) ? 2u : 0u);
+            if (pa != 0u && pa != tx_cm) return 0;
+        } else if ((w & 0xff800000u) == 0x38800000u ||
+                   (w & 0xff030000u) == 0x30010000u ||
+                   (w & 0xff030000u) == 0x30000000u) {
+            uint32_t lanes = (w >> 18) & 0x0fu;
+            if (lanes != want_lanes) return 0;
+        }
+    }
+    return 1;
+}
+
+#include "fpvos_tx_antenna.h"
 /* A slot's 36-word TXDFE descriptor must DMA exactly that slot: qword offset (words 33/34)
  * relative to 0x73100000, sample count (word 35 low 18 bits) and 1024-sample symbols
  * (word 1 bits 14..23). */

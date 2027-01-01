@@ -1,28 +1,20 @@
-//! Where the radio may be. A DJI O3 air unit sends its video on 5725 to 5850 MHz, and is heard by a receiver in the same
-//! housing as this radio: apart from [`Band::Both`] no choice reaches into that.
+//! Where the radio may be. A DJI O3 air unit sends its video on 5725 to 5850 MHz, channels 149 to 165, and so do most analog and digital
+//! transmitters: no choice reaches into that, for the receiver in the same housing and for others who fly nearby.
 
-const VIDEO_FROM: i32 = 5725;
+pub const VIDEO_FROM: i32 = 5725;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Band {
     Two4,
-    /// Channels 36 to 48
-    Low5,
-    /// Every channel below the video
-    Five,
+    /// And every channel of 5 GHz below the video, while there is none and no aircraft is near: see [`crate::video`].
     Both,
 }
 
 /// For a command, in the order of [`NAMES`].
-pub const SHORT: [&str; 4] = ["24", "5low", "5", "both"];
-/// As the setting has them; the first is the default.
-pub const NAMES: [&str; 4] = [
-    "2.4 GHz",
-    "5 GHz, channels 36 to 48",
-    "5 GHz",
-    "2.4 and 5 GHz",
-];
-const ALL: [Band; 4] = [Band::Two4, Band::Low5, Band::Five, Band::Both];
+pub const SHORT: [&str; 2] = ["24", "both"];
+/// As the setting has them; the first is the default. The core knows the second one, too (`core/src/old_band.rs`).
+pub const NAMES: [&str; 2] = ["2.4 GHz", "2.4 + 5 GHz"];
+const ALL: [Band; 2] = [Band::Two4, Band::Both];
 
 impl Band {
     pub fn named(name: &str) -> Self {
@@ -44,36 +36,32 @@ impl Band {
         self != Band::Two4
     }
 
-    /// The frequencies it allows, in MHz. None: it allows every one.
+    /// The frequencies it allows, in MHz.
     pub fn frequencies(self) -> Vec<i32> {
-        let channels: Vec<i32> = match self {
-            Band::Both => vec![],
-            Band::Two4 => (1..=13).collect(),
-            Band::Low5 => (36..=48).step_by(4).collect(),
-            Band::Five => (36..=64).step_by(4).chain((100..=140).step_by(4)).collect(),
-        };
-        channels.into_iter().map(frequency).collect()
+        let mut all = frequencies(1..=13);
+        if self.reaches_5() {
+            all.extend(only_5());
+        }
+        all
     }
 
-    /// The same for a network that wpa_supplicant knows already: there an empty list would allow none.
-    pub fn listed(self) -> Vec<i32> {
-        match self {
-            Band::Both => {
-                let above = [144]
-                    .into_iter()
-                    .chain((149..=165).step_by(4))
-                    .map(frequency);
-                let below = [Band::Two4, Band::Five].map(Band::frequencies);
-                below.into_iter().flatten().chain(above).collect()
-            }
-            other => other.frequencies(),
-        }
+    pub fn has(self, mhz: i32) -> bool {
+        self.frequencies().contains(&mhz)
     }
 
     /// Also what a wide channel takes besides: 80 MHz on channel 140 reach into the video.
     pub fn allows(self, on: Span) -> bool {
-        self == Band::Both || (self.frequencies().contains(&on.main) && on.to <= VIDEO_FROM)
+        self.has(on.main) && on.to <= VIDEO_FROM
     }
+}
+
+/// The part of [`Band::Both`] on 5 GHz: channels 36 to 64 and 100 to 140.
+pub fn only_5() -> Vec<i32> {
+    frequencies((36..=64).step_by(4).chain((100..=140).step_by(4)))
+}
+
+fn frequencies(channels: impl Iterator<Item = i32>) -> Vec<i32> {
+    channels.map(frequency).collect()
 }
 
 /// In MHz
@@ -166,26 +154,54 @@ pub fn number(text: &str, key: &str) -> Option<i32> {
     value[..end].parse().ok()
 }
 
-/// The channels a network was seen on, when this band allows none of them. `results`: a line for each access point, with
-/// its frequency second and its name fifth.
-pub fn seen_outside(results: &str, name: &str, band: Band) -> Option<Vec<i32>> {
-    let mut seen = vec![];
-    for line in results.lines() {
+/// An access point that a scan found. Its address is never told to anybody.
+pub struct Point {
+    pub address: String,
+    pub mhz: i32,
+    pub dbm: i32,
+}
+
+/// Those of this network. `results`: a line for each, with its name fifth.
+pub fn found<'a>(results: &'a str, name: &'a str) -> impl Iterator<Item = Point> + 'a {
+    results.lines().filter_map(move |line| {
         let parts: Vec<&str> = line.splitn(5, '\t').collect();
-        let [_, mhz, _, _, found] = parts[..] else {
-            continue;
-        };
-        let Some(mhz) = mhz.parse().ok().filter(|f| *f > 0 && found == name) else {
-            continue;
-        };
-        if band == Band::Both || band.frequencies().contains(&mhz) {
+        let [address, mhz, dbm, _, found] = parts[..] else {
             return None;
-        }
-        seen.push(channel(mhz));
+        };
+        Some(Point {
+            address: address.into(),
+            mhz: mhz.parse().ok().filter(|f| *f > 0 && found == name)?,
+            dbm: dbm.parse().unwrap_or(i32::MIN),
+        })
+    })
+}
+fn seen<'a>(results: &'a str, name: &'a str) -> impl Iterator<Item = i32> + 'a {
+    found(results, name).map(|one| one.mhz)
+}
+
+/// Those in this band, the strongest first.
+pub fn points(results: &str, name: &str, band: Band) -> Vec<Point> {
+    let mut all: Vec<_> = found(results, name)
+        .filter(|one| band.has(one.mhz))
+        .collect();
+    all.sort_by_key(|one| std::cmp::Reverse(one.dbm));
+    all
+}
+
+/// Where a network was found that this band allows.
+pub fn heard(results: &str, name: &str, band: Band) -> Option<i32> {
+    seen(results, name).find(|mhz| band.has(*mhz))
+}
+
+/// The channels a network was seen on, when this band allows none of them.
+pub fn seen_outside(results: &str, name: &str, band: Band) -> Option<Vec<i32>> {
+    if heard(results, name, band).is_some() {
+        return None;
     }
-    seen.sort_unstable();
-    seen.dedup();
-    (!seen.is_empty()).then_some(seen)
+    let mut channels: Vec<i32> = seen(results, name).map(channel).collect();
+    channels.sort_unstable();
+    channels.dedup();
+    (!channels.is_empty()).then_some(channels)
 }
 
 #[cfg(test)]
@@ -194,9 +210,10 @@ mod tests {
 
     #[test]
     fn the_channels_of_each_band() {
-        assert_eq!(Band::Low5.frequencies(), [5180, 5200, 5220, 5240]);
         assert_eq!(Band::Two4.frequencies().last(), Some(&2472));
-        assert!(Band::Five.frequencies().iter().all(|f| f + 10 < VIDEO_FROM));
+        let both = Band::Both.frequencies();
+        assert!(both.contains(&2412) && both.contains(&5180) && both.last() == Some(&5700));
+        assert!(both.iter().all(|f| f + 10 < VIDEO_FROM));
         assert_eq!(
             (
                 channel(5180),
@@ -207,9 +224,6 @@ mod tests {
             ),
             (36, 6, 14, 1, 0)
         );
-        let both = Band::Both.listed();
-        assert!(both.contains(&2412) && both.contains(&5180) && both.contains(&5745));
-        assert_eq!(Band::Low5.listed(), Band::Low5.frequencies());
         for name in NAMES {
             assert_eq!(Band::named(name).name(), name);
         }
@@ -253,10 +267,10 @@ mod tests {
     fn a_wide_channel_must_stay_out_of_the_video() {
         let on = |text| Span::read(text).unwrap();
         let wide = on("FREQUENCY=5700\nWIDTH=80\nCENTER_FRQ1=5690");
-        assert!(!Band::Five.allows(wide) && Band::Both.allows(wide));
-        assert!(Band::Five.allows(Span::around(5700)));
-        assert!(!Band::Low5.allows(Span::around(5700)) && !Band::Two4.allows(Span::around(5180)));
-        assert!(!Band::Five.allows(on("FREQUENCY=5180\nCENTER_FRQ1=5210\nCENTER_FRQ2=5775")));
+        assert!(!Band::Both.allows(wide));
+        assert!(Band::Both.allows(Span::around(5700)) && Band::Both.allows(Span::around(2412)));
+        assert!(!Band::Two4.allows(Span::around(5180)) && !Band::Both.allows(Span::around(5745)));
+        assert!(!Band::Both.allows(on("FREQUENCY=5180\nCENTER_FRQ1=5210\nCENTER_FRQ2=5775")));
     }
 
     #[test]
@@ -268,7 +282,7 @@ mod tests {
             Some(vec![36, 149])
         );
         assert_eq!(
-            seen_outside(results, "Home", Band::Low5),
+            seen_outside(results, "Home", Band::Both),
             None,
             "seen inside"
         );
@@ -277,7 +291,19 @@ mod tests {
             None,
             "seen nowhere"
         );
-        assert_eq!(seen_outside(results, "Home", Band::Both), None);
+        let video = "aa:bb\t5745\t-40\t[WPA2]\tHome\n";
+        assert_eq!(seen_outside(video, "Home", Band::Both), Some(vec![149]));
+        let heard = |name, band| heard(results, name, band);
+        assert_eq!(heard("Home", Band::Both), Some(5180));
+        assert_eq!(heard("Home", Band::Two4), None);
+        let two = "a\t2412\t-70\t[]\tHome\nb\t2437\t-50\t[]\tHome\nc\t5180\t-60\t[]\tHome\n";
+        let all = |band| -> Vec<String> {
+            let all = points(two, "Home", band).into_iter();
+            all.map(|one| one.address).collect()
+        };
+        assert_eq!(all(Band::Two4), ["b", "a"]);
+        assert_eq!(all(Band::Both), ["b", "c", "a"]);
+        assert_eq!(heard("None", Band::Both), None);
     }
 
     #[test]

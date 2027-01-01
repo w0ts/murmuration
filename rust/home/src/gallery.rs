@@ -12,8 +12,11 @@ use crate::icons::{self, Icon};
 use crate::kit::{self, area, Area, ACCENT, BACK, DIM, HEADING, LIT, TEXT, TILE, WARN};
 use crate::movie::{self, State};
 use crate::previews::{self, Small};
+use crate::receiver_pages;
 use crate::recordings;
+use crate::rows::Row;
 use crate::slot::Is;
+use crate::spots;
 use crate::theme;
 
 const LEFT: i32 = 90;
@@ -26,6 +29,10 @@ pub const PICTURE: i32 = theme::PICTURE.1;
 /// With who and when below it
 pub const H: i32 = PICTURE + 50;
 const STEP: i32 = W + GAP;
+/// The corners of the one in focus
+const LIT_ROUND: i32 = 14;
+/// From a cell to the frame of the one in focus, with it
+const FRAME: i32 = 7;
 /// The page between its title and its foot
 const TOP: i32 = 176;
 const FOOT: i32 = 968;
@@ -150,6 +157,10 @@ impl Gallery {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
     /// How far the page is moved up so that this one is on it, with the headings of its line. No further than needed, and a line
     /// is never cut above
     pub fn follow(&self, sel: usize, scroll: i32) -> i32 {
@@ -203,6 +214,46 @@ impl Gallery {
     }
 }
 
+/// The joystick on the setting above the pictures: in place of the number of one
+pub const SETTING: i32 = -1;
+/// What the joystick does on a recording, also on the first page
+pub(crate) const HOLD: &str = "Press: play. Hold: options. Back: return.";
+/// Between the title and how many there are
+const SETTING_AT: Area = area(480, 70, 800, 68);
+/// With its state below the name
+const TALL_AT: Area = area(480, 58, 800, 100);
+/// How many there are, right of it
+const NOTE_AT: Area = area(1310, 84, LEFT + COLUMNS as i32 * STEP - GAP - 1310, 40);
+
+/// Auto-record, as in Settings
+pub fn setting_key(h: &Home, key: Key) -> Vec<Wish> {
+    match key {
+        Key::Ok | Key::Left | Key::Right => receiver_pages::press_record_all(h, key),
+        _ => vec![],
+    }
+}
+
+pub fn setting(h: &Home) -> Row<'static> {
+    receiver_pages::record_with_card(h, SETTING)
+}
+
+fn draw_setting(c: &mut impl Canvas, h: &Home, focus: bool) {
+    let row = setting(h);
+    let b = if row.state.is_empty() { SETTING_AT } else { TALL_AT };
+    kit::tile(c, b, theme::RADIUS, focus);
+    let value = if focus { format!("‹ {} ›", row.value) } else { row.value.into_owned() };
+    let label = row.label.unwrap_or_default();
+    kit::right(c, Font::Body, b, theme::PAD, &value, TEXT);
+    if row.state.is_empty() {
+        kit::left(c, Font::Body, b, theme::PAD, &label, TEXT);
+    } else {
+        let room = b.w - 3 * theme::PAD - c.text_width(Font::Body, &value);
+        kit::text(c, Font::Body, b.x + theme::PAD, b.y + 9, room, &label, TEXT);
+        kit::text(c, Font::Small, b.x + theme::PAD, b.y + 54, room, &row.state, DIM);
+    }
+    kit::spot(c, b, spots::SETTING, 0, &label);
+}
+
 /// What the page says when it is empty. `trouble`: what went wrong with getting the card
 pub fn empty(h: &Home, trouble: &str) -> String {
     match h.slot.is {
@@ -224,10 +275,11 @@ pub fn note(h: &Home) -> String {
     }
 }
 
-/// How long the nth is, or that it does not play; `None`: not known yet
+/// How long the nth is, that it is being recorded, or that it does not play (`false`); `None`: not known yet
 pub fn length(h: &Home, i: usize) -> Option<(String, bool)> {
     match h.card.movies.get(i)? {
         m if m.state == State::Good => Some((movie::time(m.ms), true)),
+        m if m.state == State::Recording => Some((movie::RECORDING.into(), true)),
         m if m.state != State::Unknown => Some(("Not playable".into(), false)),
         _ => None,
     }
@@ -265,7 +317,10 @@ fn draw_picture(c: &mut impl Canvas, h: &Home, i: usize, b: Area) {
 /// The nth recording: its picture, how long it is, who recorded it, and `when`: the day, where no heading says it, and the time. Without the name of its file: that says nothing
 pub fn draw_cell(c: &mut impl Canvas, h: &Home, i: usize, (x, y): (i32, i32), when: [&str; 2], focus: bool) {
     if focus {
-        c.rect(x, y, W, H, 14, LIT);
+        // below the picture only as much as its own round corners need
+        let hidden = h.card.pictures.get(i).is_some_and(|p| p.hides(W, PICTURE));
+        let top = if hidden { PICTURE - LIT_ROUND } else { 0 };
+        c.rect(x, y + top, W, H - top, LIT_ROUND, LIT);
     }
     draw_picture(c, h, i, area(x, y, W, PICTURE));
     let [day, when] = when;
@@ -278,8 +333,13 @@ pub fn draw_cell(c: &mut impl Canvas, h: &Home, i: usize, (x, y): (i32, i32), wh
     c.text(Font::Small, x + W - used - 12, y + PICTURE + 7, when, DIM);
     kit::text(c, Font::Small, x + 12, y + PICTURE + 7, W - used - 36, &who(h, i), TEXT);
     if focus {
-        c.outline(x - 7, y - 7, W + 14, H + 14, Edge { radius: 20, width: 5 }, ACCENT);
+        c.outline(x - FRAME, y - FRAME, W + 2 * FRAME, H + 2 * FRAME, Edge { radius: 20, width: 5 }, ACCENT);
     }
+}
+
+/// The joystick is down on the one at this place
+pub fn press_cell(c: &mut impl Canvas, (x, y): (i32, i32)) {
+    kit::pressed(c, area(x, y, W, H), 20 - FRAME, FRAME);
 }
 
 /// Beside the bar, while the page moves: the month that is reached
@@ -301,8 +361,9 @@ pub struct View<'a> {
     pub moves: bool,
     /// Letting go of the joystick is told: it can be held
     pub holds: bool,
-    /// kit::fills
-    pub fills: i32,
+    /// The joystick is down on the one in focus: kit::fills
+    pub held: Option<i32>,
+    pub on_setting: bool,
     /// What Home has to say
     pub notice: &'a str,
     /// Why the card did not come
@@ -311,6 +372,7 @@ pub struct View<'a> {
 
 pub fn draw(c: &mut impl Canvas, h: &Home, g: &Gallery, v: View) {
     let View { sel, scroll, .. } = v;
+    let on_setting = v.on_setting;
     let long = g.says_long(|text| c.text_width(Font::Body, text));
     for head in &g.heads {
         let y = TOP + head.y - scroll;
@@ -325,18 +387,25 @@ pub fn draw(c: &mut impl Canvas, h: &Home, g: &Gallery, v: View) {
     }
     for i in g.seen(scroll) {
         let at = (g.cells[i].x, TOP + g.cells[i].y - scroll);
-        draw_cell(c, h, i, at, ["", &g.time(i)], i == sel);
+        draw_cell(c, h, i, at, ["", &g.time(i)], i == sel && !on_setting);
         // the page's title and foot lie over it
         let (from, to) = (at.1.max(TOP - 10), (at.1 + H).min(FOOT));
         kit::spot(c, area(at.0, from, W, to - from), 0, i, &h.card.clips[i].name.to_string_lossy());
-        if i == sel {
-            kit::fills(c, area(at.0, at.1, W, PICTURE), v.fills);
+        if let Some(fills) = v.held.filter(|_| i == sel && !on_setting) {
+            press_cell(c, at);
+            kit::fills(c, area(at.0, at.1, W, PICTURE), fills);
         }
     }
     c.rect(0, 0, WIDTH, TOP - 10, 0, BACK);
     c.rect(0, FOOT, WIDTH, HEIGHT - FOOT, 0, BACK);
     c.text(Font::Title, LEFT, 66, "Recordings", TEXT);
-    kit::right(c, Font::Small, area(LEFT, 84, COLUMNS as i32 * STEP - GAP, 40), 0, &note(h), DIM);
+    let (said, room) = (note(h), NOTE_AT);
+    if c.text_width(Font::Small, &said) <= room.w {
+        kit::right(c, Font::Small, room, 0, &said, DIM);
+    } else {
+        kit::text(c, Font::Small, room.x, room.y, room.w, &said, DIM);
+    }
+    draw_setting(c, h, on_setting);
     kit::scroll(c, area(1862, TOP, 12, VIEW), scroll, VIEW, g.tall);
     if v.moves {
         draw_month(c, g, sel, scroll, h.wall);
@@ -345,10 +414,12 @@ pub fn draw(c: &mut impl Canvas, h: &Home, g: &Gallery, v: View) {
         kit::center(c, Font::Body, area(LEFT, TOP, WIDTH - 2 * LEFT, VIEW), &empty(h, v.trouble), TEXT);
     }
     let (said, color) = match (v.notice, g.cells.is_empty()) {
+        ("", true) if on_setting => ("Left, Right: change. Back: return.", DIM),
+        ("", false) if on_setting => ("Left, Right: change. Down: recordings. Back: return.", DIM),
         ("", true) if !v.trouble.is_empty() && h.slot.is == Is::LetGo => ("Press: try again. Back: return.", TEXT),
         ("", true) => ("Back: return.", DIM),
         ("", false) if !v.holds => ("Press: play. Press twice: options. Back: return.", DIM),
-        ("", false) => ("Press: play. Hold: options. Back: return.", DIM),
+        ("", false) => (HOLD, DIM),
         _ => (v.notice, TEXT),
     };
     kit::text(c, Font::Small, LEFT, 994, WIDTH - 2 * LEFT, said, color);
@@ -374,6 +445,65 @@ mod tests {
         assert_eq!(said(Is::AtTheComputer, ""), "SD card in use by computer. Eject or unplug");
         assert_eq!((said(Is::Ready, ""), said(Is::Missing, "")), ("No recordings".into(), "No SD card".into()));
         assert_eq!(said(Is::LetGo, "It did not come"), "It did not come");
+    }
+
+    /// Ten pixels a letter: what is written, from where to where, and its line
+    #[derive(Default)]
+    struct Seen(Vec<(i32, i32, i32, String)>);
+
+    impl Canvas for Seen {
+        fn rect(&mut self, _: i32, _: i32, _: i32, _: i32, _: i32, _: u32) {}
+        fn outline(&mut self, _: i32, _: i32, _: i32, _: i32, _: home_ui::Edge, _: u32) {}
+        fn text(&mut self, font: Font, x: i32, y: i32, text: &str, _: u32) {
+            let w = self.text_width(font, text);
+            self.0.push((x, x + w, y, text.into()));
+        }
+        fn text_width(&mut self, _: Font, text: &str) -> i32 {
+            10 * i32::try_from(text.chars().count()).unwrap()
+        }
+        fn line_height(&mut self, _: Font) -> i32 {
+            30
+        }
+        fn wipe(&mut self, _: [i32; 4]) {}
+        fn paint(&mut self, _: u64, _: [i32; 4], _: home_ui::Pixels) {}
+    }
+
+    /// Below a picture that hides it, the ground of the one in focus is not drawn. Without a picture, or with a narrower one, it is whole
+    #[test]
+    fn only_the_foot_of_a_lit_cell_is_drawn() {
+        let clip = Clip { name: "A.MOV".into(), when: NOW, bytes: 5, parts: 0 };
+        let there = |w: usize, h: usize| Small::There(previews::Picture::of(w, h, &vec![0; w * h]).unwrap());
+        for (small, is_hidden) in [(there(328, 184), true), (there(246, 185), false), (Small::NotYet, false), (Small::None, false)] {
+            let (clips, pictures) = ([clip.clone()], [std::rc::Rc::new(small)]);
+            let h = Home { card: recordings::Card { clips: &clips, pictures: &pictures, ..Default::default() }, ..Home::default() };
+            let mut c = crate::testing::Shapes::default();
+            draw_cell(&mut c, &h, 0, (90, 748), ["", ""], true);
+            let lit = c.grounds.iter().find(|(_, color)| *color == LIT).unwrap().0;
+            let top = if is_hidden { PICTURE - LIT_ROUND } else { 0 };
+            assert_eq!(lit, area(90, 748 + top, W, H - top), "{:?}", pictures[0].hides(W, PICTURE));
+        }
+    }
+
+    /// Why nothing will be recorded, as in Settings: the row is the only place that says it here
+    #[test]
+    fn the_setting_says_its_state() {
+        let mut h = Home::default();
+        h.slot.is = Is::Missing;
+        const WHY: &str = "a reason that is far too long for the room between the name of the setting and its value";
+        for focus in [false, true] {
+            let mut c = Seen::default();
+            draw_setting(&mut c, &h, focus);
+            assert!(c.0.iter().any(|(.., said)| said == "No SD card"), "{:?}", c.0);
+        }
+        h.slot = crate::slot::State::shut(WHY);
+        let mut c = Seen::default();
+        draw_setting(&mut c, &h, true);
+        let [value, name, state] = &c.0[..] else { panic!("{:?}", c.0) };
+        assert!(name.1 < value.0 && state.1 < value.0 && name.2 + 30 <= state.2 && state.2 + 30 < TOP, "one over the other: {:?}", c.0);
+        h.slot.is = Is::Ready;
+        let mut c = Seen::default();
+        draw_setting(&mut c, &h, false);
+        assert_eq!(c.0.len(), 2, "nothing to say: {:?}", c.0);
     }
 
     /// 12:07 UTC: no time zone has midnight then or in the seconds before, which would share one day's clips between two

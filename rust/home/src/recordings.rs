@@ -1,14 +1,13 @@
 //! One of the recordings, and the question before it is deleted. All of them, and playing one, are other pages.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use home_ui::Key;
+use home_ui::{tg, Key};
 
-use crate::clips::{Clip, Now};
+use crate::clips::{is_recorded, Clip, Now};
 use crate::favourites::Favourites;
 use crate::kit::WARN;
 use crate::movie::{self, Movie, State};
@@ -16,9 +15,6 @@ use crate::naming;
 use crate::previews::{self, Small};
 use crate::recorded_by::RecordedBy;
 use crate::rows::{Page, Row};
-
-/// A file that was written to so shortly ago is still being recorded
-const STILL_S: i64 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -60,6 +56,8 @@ pub struct Card<'a> {
     pub waits: Option<&'a str>,
     /// Where they are kept
     pub previews: &'a Path,
+    /// Certainly none of all that are on the card has a position next to it (positions.rs)
+    pub no_positions: bool,
 }
 
 impl Default for Card<'_> {
@@ -76,6 +74,7 @@ impl Default for Card<'_> {
             pictures: &[],
             waits: None,
             previews: Path::new(""),
+            no_positions: false,
         }
     }
 }
@@ -109,16 +108,13 @@ pub enum Wish {
     Make(usize),
     /// The same without the on-screen data
     MakeBare(usize),
-    /// Deleted, or not: what to say, and whether the file is gone
-    Deleted {
-        say: String,
-        gone: bool,
-    },
+    /// The user said yes. `press` only says so: it is asked for each picture of the page, too (press_word.rs)
+    Delete(usize),
 }
 
 const PLAY: i32 = 1;
 const MAKE: i32 = 2;
-const SHARE: i32 = 3;
+pub(crate) const SHARE: i32 = 3;
 const DELETE: i32 = 4;
 const KEEP: i32 = 5;
 const GONE: i32 = 6;
@@ -134,6 +130,7 @@ fn with_length<'a>(row: Row<'a>, m: &Movie) -> Row<'a> {
     match m.state {
         State::Unknown => row,
         State::Good => Row { value: movie::time(m.ms).into(), ..row },
+        State::Recording => row.value(movie::RECORDING),
         _ => Row { value: "Not playable".into(), color: Some(WARN), ..row },
     }
 }
@@ -199,7 +196,7 @@ fn sure(card: &Card, i: usize, c: &Clip) -> Page<'static> {
 }
 
 /// `id`: of the row in focus
-pub fn press(card: &Card, view: View, id: i32, key: Key) -> Option<Wish> {
+pub fn press(view: View, id: i32, key: Key) -> Option<Wish> {
     match (view, key, id) {
         (View::One(i), Key::Ok, PLAY) => Some(Wish::Play(i)),
         (View::One(i), Key::Ok, MAKE) => Some(Wish::Make(i)),
@@ -208,10 +205,7 @@ pub fn press(card: &Card, view: View, id: i32, key: Key) -> Option<Wish> {
         (View::One(i), Key::Ok, DELETE) => Some(Wish::AskDelete(i)),
         (View::One(i), Key::Ok, FAVOURITE) => Some(Wish::Favourite(i)),
         (View::Sure(_), Key::Ok, KEEP) => Some(Wish::Leave),
-        (View::Sure(i), Key::Ok, GONE) => Some(match card.clips.get(i).ok_or(MISSING).and_then(|c| delete(card, c)) {
-            Ok(say) => Wish::Deleted { say, gone: true },
-            Err(why) => Wish::Deleted { say: why.into(), gone: false },
-        }),
+        (View::Sure(i), Key::Ok, GONE) => Some(Wish::Delete(i)),
         _ => None,
     }
 }
@@ -230,41 +224,75 @@ pub fn sound_of(video: &Path) -> Option<PathBuf> {
     ["WAV", "wav"].iter().map(|end| video.with_extension(end)).find(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
 }
 
-const MISSING: &str = "Not on the SD card";
+pub const MISSING: &str = "Not on the SD card";
 
-/// The file that was shown, and no other: the card may have been changed meanwhile. What to say, or why it is still there
-fn delete(card: &Card, clip: &Clip) -> Result<String, &'static str> {
+/// What deleting needs to know
+pub struct Of<'a> {
+    pub folder: &'a Path,
+    pub previews: &'a Path,
+    /// The recording that a normal video is being made of
+    pub making: Option<&'a Path>,
+}
+
+/// The recording that was asked about; `None`: it is not in the list any more. What to say, and whether its pages are left: it is gone.
+/// It takes the favourites to change them: no page has them so, and none can delete while it is drawn
+pub fn delete(of: &Of, clip: Option<&Clip>, favourites: &mut Favourites) -> (String, bool) {
+    delete_by(of, clip, favourites, |file| fs::remove_file(file))
+}
+
+fn delete_by(of: &Of, clip: Option<&Clip>, favourites: &mut Favourites, remove: impl Fn(&Path) -> io::Result<()>) -> (String, bool) {
+    let Some(clip) = clip else { return (MISSING.into(), true) };
+    let is_whole = match remove_files(of, clip, remove) {
+        Ok(is_whole) => is_whole,
+        Err(why) => return (why.into(), why == MISSING),
+    };
+    if let Err(why) = favourites.forget(clip) {
+        tg::log('W', &format!("the mark of a deleted favourite stays: {why}"));
+    }
+    if is_whole {
+        tg::log('I', "a recording is deleted: confirmed on its page");
+        ("Recording deleted".into(), true)
+    } else {
+        tg::log('W', "a recording is deleted: confirmed on its page. Its audio or subtitle file stays");
+        ("Video deleted. Audio or subtitle file remains".into(), true)
+    }
+}
+
+/// The file that was shown, and no other: the card may have been changed meanwhile. Whether all that belongs to it went, too; or why the
+/// recording is still there
+fn remove_files(card: &Of, clip: &Clip, remove: impl Fn(&Path) -> io::Result<()>) -> Result<bool, &'static str> {
     let on = match clip.now(card.folder) {
         Now::There(on) => on,
         Now::Gone => return Err(MISSING),
         Now::NoFile => return Err("Not deleted: not a recording"),
     };
-    if card.making_of(clip).is_some() {
+    if card.making == Some(&*clip.name) {
         return Err("Not deleted: export running");
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    if on != *clip || (0..STILL_S).contains(&(now - on.when)) {
+    if is_recorded(on.when) {
         return Err("Not deleted: recording in progress");
+    }
+    if on != *clip {
+        return Err(MISSING); // another one has its name
     }
     let others = beside(card.folder, clip);
     // one that stays behind shows nothing, and goes with the oldest
     let _ = previews::forget(card.previews, clip);
     // the first file last, so that what is left stays in the list
     for part in (1..=clip.parts.max(1)).rev() {
-        fs::remove_file(clip.file(card.folder, part)).map_err(|e| match e.kind() {
+        remove(&clip.file(card.folder, part)).map_err(|e| match e.kind() {
             ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied => "Not deleted: SD card locked",
             _ => "Not deleted: SD card error",
         })?;
     }
-    let left = others.iter().filter(|f| fs::remove_file(f).is_err()).count();
-    if left > 0 {
-        return Err("Video deleted. Audio or subtitle file remains");
-    }
-    Ok("Recording deleted".into())
+    let left = others.iter().filter(|f| remove(f).is_err()).count();
+    Ok(left == 0)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use super::*;
     use crate::clips;
     use crate::testing::Folder;
@@ -276,10 +304,9 @@ mod tests {
     }
 
     fn deleted(card: &Card, i: usize) -> (String, bool) {
-        match press(card, View::Sure(i), GONE, Key::Ok) {
-            Some(Wish::Deleted { say, gone }) => (say, gone),
-            other => panic!("{other:?}"),
-        }
+        assert_eq!(press(View::Sure(i), GONE, Key::Ok), Some(Wish::Delete(i)));
+        let of = Of { folder: card.folder, previews: card.previews, making: card.making.map(|m| m.of) };
+        delete(&of, card.clips.get(i), &mut Favourites::default())
     }
 
     #[test]
@@ -297,9 +324,22 @@ mod tests {
             assert!(page(card, View::Sure(0)).note.contains("Audio file included"));
             assert_eq!(deleted(card, 0), ("Recording deleted".into(), true));
             assert!(!picture.exists());
-            assert_eq!(deleted(card, 0), (MISSING.into(), false));
+            assert_eq!(deleted(card, 0), (MISSING.into(), true));
         });
         assert!(!root.path("A.wav").exists() && !root.path("A.srt").exists() && root.path("B.wav").exists());
+    }
+
+    /// The foot of the page says what a press would do, and it is asked for each picture
+    #[test]
+    fn a_look_at_the_question_deletes_nothing() {
+        let root = Folder::new("look");
+        root.put("A.MOV", "x", 1000);
+        on_card(root.as_ref(), None, |card| {
+            let h = crate::home::Home { card: card.clone(), ..Default::default() };
+            let nav = crate::home::Nav { place: crate::home::Place::ClipDelete, sel: 1, ..Default::default() };
+            assert_eq!(crate::list::tells(&h, &nav).1, "Delete");
+        });
+        assert!(root.path("A.MOV").exists());
     }
 
     #[test]
@@ -308,9 +348,29 @@ mod tests {
         root.put("A.MOV", "x", 1000);
         on_card(root.as_ref(), None, |card| {
             root.put("A.MOV", "xy", 1000);
+            assert_eq!(deleted(card, 0), (MISSING.into(), true));
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+            root.put("A.MOV", "xyz", now);
             assert_eq!(deleted(card, 0), ("Not deleted: recording in progress".into(), false));
         });
         assert!(root.path("A.MOV").exists());
+    }
+
+    /// The video is gone: its page is left and its mark goes, as when nothing remains
+    #[test]
+    fn a_file_beside_it_that_stays() {
+        let root = Folder::new("beside");
+        root.put("DCIM/A.MOV", "x", 1000);
+        root.put("DCIM/A.srt", "x", 1000);
+        on_card(&root.path("DCIM"), None, |card| {
+            let mut favourites = Favourites::load(root.path("favourites"));
+            favourites.turn(card.folder, &card.clips[0], 9000).unwrap();
+            let refuses = |file: &Path| if file.ends_with("A.srt") { Err(ErrorKind::PermissionDenied.into()) } else { fs::remove_file(file) };
+            let of = Of { folder: card.folder, previews: card.previews, making: None };
+            let said = delete_by(&of, card.clips.first(), &mut favourites, refuses);
+            assert_eq!((said, favourites.count()), (("Video deleted. Audio or subtitle file remains".into(), true), 0));
+        });
+        assert!(!root.path("DCIM/A.MOV").exists() && root.path("DCIM/A.srt").exists());
     }
 
     #[test]
@@ -331,7 +391,7 @@ mod tests {
             let one = page(card, View::One(0));
             let labels: Vec<_> = one.rows.iter().filter_map(|r| r.label.as_deref()).collect();
             assert_eq!(labels, ["Play", "Export as MP4", "Export without OSD", "Delete", "Favourite"]);
-            assert_eq!(press(card, View::One(0), one.rows[2].id, Key::Ok), Some(Wish::MakeBare(0)));
+            assert_eq!(press(View::One(0), one.rows[2].id, Key::Ok), Some(Wish::MakeBare(0)));
             assert!(page(card, View::Sure(0)).note.contains("2 files"));
             assert!(deleted(card, 0).1);
         });

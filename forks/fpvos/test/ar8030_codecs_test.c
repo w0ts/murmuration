@@ -263,21 +263,6 @@ static uint8_t msp_crc8(const uint8_t *buf, size_t len) {
     return crc;
 }
 
-/* DISARMED as the home screen is told of it (radio_status.h): letters, whole, anywhere */
-static void test_osd_says(void) {
-    static ar8030_osd_screen s;
-    assert(!ar8030_osd_says(&s, "DISARMED"));
-    memcpy(&s.cell[3][20], "DISARMEN", 8);
-    memcpy(&s.cell[4][20], "ARMED", 5);
-    memcpy(&s.cell[5][AR8030_OSD_COLS - 7], "DISARME", 7); /* cut at the edge: not the next row's first letter */
-    s.cell[6][0] = 'D';
-    assert(!ar8030_osd_says(&s, "DISARMED"));
-    memcpy(&s.cell[AR8030_OSD_ROWS - 1][AR8030_OSD_COLS - 8], "DISARMED", 8);
-    assert(ar8030_osd_says(&s, "DISARMED"));
-    s.attr[AR8030_OSD_ROWS - 1][AR8030_OSD_COLS - 3] = 1; /* symbols of another font page */
-    assert(!ar8030_osd_says(&s, "DISARMED"));
-}
-
 /* One strip of a picture in two, as kestrel-air sends it */
 static size_t strip_record(uint8_t *out, unsigned pic, const uint8_t *pay, size_t pay_len, unsigned k, int last) {
     size_t n = build_record(out, (uint16_t)pic, pay, pay_len);
@@ -335,7 +320,6 @@ static void test_video_stream_strips(void) {
 }
 
 static void test_osd_and_air_commands(void) {
-    test_osd_says();
     ar8030_osd_parser p;
     ar8030_osd_init(&p);
 

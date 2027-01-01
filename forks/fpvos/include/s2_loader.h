@@ -6,6 +6,8 @@
  * flash. Every error path or exit restores DJI's stock O4 radio via
  * s2_radio_stock().
  *
+ * On the Goggles N3 (zv300) only the standalone L1C + standalone AP plan is taken.
+ *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #ifndef FPVOS_S2_LOADER_H
@@ -117,7 +119,7 @@ int s2_bridge_tx_stage(const void *iq_ci16, size_t n_samples, int timeout_ms);
 /* On USB such a slot is short: up to these words, then the telemetry and the last word */
 #define S2_WIRE_WORDS        3072u
 #define S2_WIRE_WORDS_TLM    2752u
-#define S2_WIRE_TLM_BYTES    144u
+#define S2_WIRE_TLM_BYTES    176u
 #define S2_FIQ_RAW2_BYTES    44800u      /* payload of a slot at 11.2 MS/s: the radio's rate once our DSP image runs */
 #define S2_FIQ_DDC_BYTES     22400u      /* payload of a slot our DSP image has resampled (ar8030_slot_ddc) */
 #define S2_FIQ_MAX_FRAMES    4096u       /* max continuous frames per CMD_STREAM_FIQ call */
@@ -199,13 +201,23 @@ int s2_bridge_stream_fiq(uint32_t ant_select, uint32_t n_frames,
 #define S2_FIQ_RXGAIN2_OFF   61616u /* 2 words, antennas 2 and 3 (same format as S2_FIQ_RXGAIN_OFF) */
 #define S2_FIQ_COMB2_OFF     61624u /* 1 word: how much of ant 2 and (<<16) of ant 3 was in the last burst's sum; 2^15 = 1 */
 #define S2_FIQ_COMB_EXCL_OFF 61628u /* 1 word: 4-bit clipping-excluded antenna mask */
-#define S2_FIQ_TXTEMP_OFF    61640u /* 1 word: the L1C's temps_word (amplifier 0 | amplifier 1 << 8 in C | chip << 16 in 0.1 C) */
-#define S2_FIQ_TXFLAG_OFF    61644u /* 1 word: temp_flags (8 bits) | reject_mask << 8 (8 bits) | replies left out for the duty cycle << 16 */
+#define S2_FIQ_TXPWR0_OFF    61632u /* 1 word: L1C tx_tlm.solved_word0 (idx | rfic_gain<<8 | dig_gain<<16) */
+#define S2_FIQ_TXPWR1_OFF    61636u /* 1 word: L1C tx_tlm.solved_word1 (reg_cap | eff_target<<8 | amt_trim<<16 | tcomp<<24) */
+#define S2_FIQ_TXTEMP_OFF    61640u /* 1 word: L1C tx_tlm.temps_word (pa0_c | pa1_c<<8 | die_d10<<16) */
+#define S2_FIQ_TXFLAG_OFF    61644u /* 1 word: (temp_flags&0xff) | ((reject_mask&0xff)<<8) | ((duty_rej&0xffff)<<16) */
+#define S2_FIQ_TPC_OFF       61648u /* 1 word: FPVOS_TPC_REPORT (AP-side closed-loop TX power controller) */
+#define S2_FIQ_LEVELS_OFF    61652u /* 1 word: fpvos_ant_level() of antennas 0..3, 8 bits each (none with a fixed transmit power) */
 #define S2_FIQ_RATE_OFF      61568u /* 1 word: FPVOS_RATE_REPORT */
 #define S2_FIQ_WIDTH_OFF     61572u /* 1 word: FPVOS_WIDTH_REPORT */
 #define S2_FIQ_KEYS_OFF      61576u /* 1 word: FPVOS_KEYS_REPORT */
 #define S2_FIQ_HURT_OFF      61588u /* 1 word, bench (FPVOS_RXGAIN_HURT0): first halves made unreadable and how many of their packets came again, second
                                      * halves and theirs, 8 bits each; the next word: blocks it took them, summed, 16 bits each */
+#define S2_FIQ_EARLY_OFF     61656u /* 2 words: the looks at a first half before its reply (ap_fpvos.c, burst_early()). Correction jobs of them (16 bits), first halves asked for
+                                     * before all their pairs were through (8), of those by what a pair had left (8); replies whose header was taken away (16), bursts
+                                     * with no time to unpack (8), us / 16 from the burst's begin to the last look's end (8) */
+#define S2_FIQ_ANT_DIV_OFF   61664u /* 1 word: 6R/4T diversity status (fpvos_ant_sel_pack_status) */
+#define S2_FIQ_ANT_RSSI_OFF  61668u /* 1 word: 4x uint8 calibrated dBm+128 for ANT0..3 (fpvos_ant_sel_pack_rssi) */
+#define S2_FIQ_HEAT_OFF      61672u /* 2 words: one temperature sensor after the other (fpvos_heat_log.h) */
 #define S2_FIQ_PWR_OFF       61596u /* 1 word: FPVOS_PWR_REPORT */
 #define S2_FIQ_CORRECT_OFF   61580u /* 2 words: a wide link's correction jobs so far: their time in ticks of 122.88 MHz; their passes (20 bits) and how many (12) */
 #define S2_DUPLEX_MAX_FRAMES 65535u
@@ -299,10 +311,7 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop_fl
  * wait != 0 waits for the stock 2ca3:1020 USB device to re-enumerate. */
 int s2_radio_stock(int wait);
 
-/* Reset Sparrow2 and leave it in its ROM, where it does not send, with DJI's service stopped (radio_between.h). 0, or -1 */
-int s2_radio_rest(void);
-
-/* Auto-detect regulatory region block from on-device cp_nvram.bin / system properties,
+/* Auto-detect regulatory region block from on-device cp_nvram.bin,
  * falling back safely to FPVOS_TX_REGION_CE (1, +12.5 dBm). Writes 2-char ISO code if cc_out != NULL. */
 uint32_t s2_detect_region_block(char cc_out[4]);
 
@@ -323,6 +332,8 @@ int s2_bridge_tx_cal_set(uint8_t lane, uint8_t flags, int16_t c_phase, uint16_t 
 int s2_bridge_tx_loopback(uint8_t lane, uint8_t tx_gain, int fast_retrigger, int do_stop,
                           int rx_dcoc_byp, int dma_mode, int16_t cw_khz, uint16_t cw_amp,
                           int32_t rx_gain_db, struct fpvos_l1c_tx_tlm *out, int timeout_ms);
+int s2_bridge_set_ant_sw(uint32_t b2_arg, uint32_t flags, uint32_t gain_arg,
+                         struct fpvos_l1c_tx_tlm *out, int timeout_ms);
 
 #ifdef __cplusplus
 }

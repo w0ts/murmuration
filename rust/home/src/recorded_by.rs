@@ -2,13 +2,13 @@
 //! nothing in it says what that was, so Home notes who had it when a file appeared. In Home's own folder. A recording that nobody
 //! can tell about stays without: no name is better than a wrong one. After these notes a recording gets its name (naming.rs).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
-use crate::channels::{Source, RAVEN};
+use crate::channels::Source;
 use crate::clearing::is_counted;
 use crate::clips::{Clip, BESIDE};
 use crate::days::CLOCK_IS_SET;
@@ -51,7 +51,6 @@ impl Who {
     /// "Analog"
     pub fn receiver(&self) -> &str {
         match Source::from_id(&self.engine) {
-            _ if self.engine == RAVEN => "Raven",
             Some(source) => source.about().name,
             None => "",
         }
@@ -110,6 +109,17 @@ struct Note {
     made: u32,
     bytes: i64,
     who: Who,
+}
+
+/// The recordings that were made with a receiver of ours, by name, `Movie::made` and size: for a thread of its own
+#[derive(Clone, Debug, Default)]
+pub struct Received(HashSet<(PathBuf, u32, i64)>);
+
+impl Received {
+    /// DJI's own, and one that nobody can tell about, are not in it
+    pub fn has(&self, clip: &Clip, made: u32) -> bool {
+        self.0.contains(&(clip.name.clone(), made, clip.bytes))
+    }
 }
 
 /// Its file's own time is when Home was last there
@@ -419,6 +429,20 @@ impl RecordedBy {
         self.notes.iter().rev().find(|n| !n.is_nobodys() && n.is_of(clip, movie)).map(|n| &n.who)
     }
 
+    pub fn received(&self) -> Received {
+        let mut all = HashSet::new();
+        for n in self.notes.iter().filter(|n| !n.is_nobodys()) {
+            let key = (n.name.clone(), n.made, n.bytes);
+            // the last note counts, as in `noted`
+            if n.who.is_dji() {
+                all.remove(&key);
+            } else {
+                all.insert(key);
+            }
+        }
+        Received(all)
+    }
+
     // ---- names ----
 
     /// From now on recordings get names
@@ -510,7 +534,7 @@ mod tests {
         by.begins(who("raven", ""), &list, NOW + 200).unwrap();
         list.insert(0, clip(4, 5)); // the clock went back
         by.collect(&list, whole).unwrap();
-        let said = some(&["Raven", "Whoop | 65, Analog", "Avata 2", ""]);
+        let said = some(&["Analog", "Whoop | 65, Analog", "Avata 2", ""]);
         assert_eq!(all(&by, &list), said);
         assert_eq!(all(&RecordedBy::load(root.path("by")), &list), said);
         // another recording of that name

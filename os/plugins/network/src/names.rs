@@ -1,4 +1,4 @@
-//! The goggles' addresses `goggles.local`, `<name>.local` and `<device>.local` in the network that this plugin makes or joins.
+//! The goggles' addresses `<name>.local` and `<device>.local` in the network that this plugin makes or joins.
 
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
@@ -72,10 +72,11 @@ impl Named {
                     if let Some(job) = &mut self.job {
                         job.failed = 0;
                     }
-                    // not their own: the log can go to others
-                    match &*self.held.shared {
-                        "" => "no shared name in the network".into(),
-                        shared => format!("in the network as {shared}.local"),
+                    // not which: the log can go to others
+                    match self.held.all().len() {
+                        0 => "no name in the network".into(),
+                        1 => "1 name in the network".into(),
+                        all => format!("{all} names in the network"),
                     }
                 }
             });
@@ -95,7 +96,6 @@ impl Named {
         let wanted = Wanted {
             address,
             names: Held {
-                shared: name::SHARED.into(),
                 own: job.own.clone(),
                 device: name::host("", &job.network.host),
             },
@@ -181,7 +181,9 @@ mod tests {
             poll: PATIENCE,
             patience: PATIENCE,
             calm: PATIENCE,
+            again: Duration::ZERO,
             group: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
+            time: crate::clock::SERVERS,
         };
         let mut named = Named::default();
         named.start(&network, "mia".into(), place);
@@ -196,8 +198,22 @@ mod tests {
         // the name of now, not the one of then
         named.rename("attic");
         drop(other);
-        until(&mut named, |n| n.names().len() == 3);
-        assert_eq!(named.names(), ["goggles", "attic", "goggles-4a1f"]);
+        let lines = until(&mut named, |n| n.names().len() == 2);
+        assert_eq!(named.names(), ["attic", "goggles-4a1f"]);
+        assert_eq!(lines, ["2 names in the network"], "not which ones");
         assert!(failed(&named, 0));
+        // the one for USB is left to USB
+        let phone = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let soon = Some(Duration::from_millis(700));
+        phone.set_read_timeout(soon).unwrap();
+        let asks = |host: &str| {
+            let head = [0, 9, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+            let name = [&[host.len() as u8], host.as_bytes(), b"\x05local\0"].concat();
+            let question = [&head[..], &name, &[0, 1, 0, 1]].concat();
+            phone.send_to(&question, ("127.0.0.1", port)).unwrap();
+            phone.recv_from(&mut [0; 500]).is_ok()
+        };
+        assert!(asks("attic") && asks("goggles-4a1f"));
+        assert!(!asks("goggles"));
     }
 }

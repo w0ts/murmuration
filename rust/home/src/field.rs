@@ -37,6 +37,8 @@ pub struct Field {
     pub step: i32,
     pub unit: String,
     pub choices: Vec<String>,
+    /// Its choices do not go round: one step from the first is not the last
+    pub ends: bool,
     pub only: Vec<Only>,
 }
 
@@ -50,6 +52,11 @@ pub struct Slide {
 }
 
 impl Slide {
+    /// Of so many steps that a held direction hurries
+    pub fn is_fine(self) -> bool {
+        (i64::from(self.max) - i64::from(self.min)) / i64::from(self.step.max(1)) > 20
+    }
+
     /// Of a bar this long
     pub fn at(self, w: i32) -> i32 {
         let all = (i64::from(self.max) - i64::from(self.min)).max(1);
@@ -80,9 +87,9 @@ fn word<'v>(key: &str, value: &'v str) -> &'v str {
         ("hold", "Last picture always") => "Last frame, no limit",
         (_, "Change at once") => "Switch immediately",
         (_, "Do nothing") => "Ignore",
-        (_, "Swapped over the picture") => "Swapped over video",
         ("osd_font", "Letters only") => "Text only",
-        ("mode", "stock") => "Normal",
+        ("picture", "Whole goggles view") => "Goggles view",
+        ("picture", "Video feed") => "Drone view",
         (_, "dji") => "DJI",
         (_, "inav") => "INAV",
         _ => value,
@@ -96,14 +103,19 @@ impl Field {
 
     /// Left and Right change it
     pub fn turns(&self) -> bool {
-        !matches!(self.kind, Kind::Text | Kind::Secret)
+        match self.kind {
+            Kind::Text | Kind::Secret => false,
+            // it only says why there is none
+            Kind::Choice => !self.choices.is_empty(),
+            Kind::Switch | Kind::Number => true,
+        }
     }
 
     pub fn is_shown(&self, among: &[Field]) -> bool {
         self.only.iter().all(|o| find(among, &o.key).is_none_or(|other| o.values.split('|').any(|v| v == other.value)))
     }
 
-    /// The value one step further: choices and switches go round, a number stops at its ends. `None`: a text
+    /// The value one step further: choices and switches go round, a number stops at its ends. `None`: a text, or the end of a choice that has one
     pub fn next(&self, forward: bool) -> Option<String> {
         match self.kind {
             Kind::Switch => Some(if self.is_on() { "off" } else { "on" }.into()),
@@ -111,8 +123,15 @@ impl Field {
                 let n = self.choices.len();
                 let next = match self.choices.iter().rposition(|c| *c == self.value) {
                     // a value that is not in the list
-                    None if forward => 0,
+                    None if forward || self.ends => 0,
                     None => n.checked_sub(1)?,
+                    Some(now) if self.ends => {
+                        if forward {
+                            now + 1
+                        } else {
+                            now.checked_sub(1)?
+                        }
+                    }
                     Some(now) if forward => (now + 1) % n,
                     Some(now) => (now + n - 1) % n,
                 };
@@ -139,6 +158,11 @@ impl Field {
         word(&self.key, &self.value)
     }
 
+    /// One of its choices as `say` would say it
+    pub fn say_choice<'v>(&self, value: &'v str) -> Cow<'v, str> {
+        capital(word(&self.key, value))
+    }
+
     /// For people: "On", "80%", "2 s", "Not set"
     pub fn say(&self) -> Cow<'_, str> {
         match self.kind {
@@ -147,7 +171,7 @@ impl Field {
             Kind::Secret => "Set".into(),
             Kind::Number if self.unit == "%" => format!("{}%", self.value).into(),
             Kind::Number if !self.unit.is_empty() => format!("{} {}", self.value, self.unit).into(),
-            Kind::Choice => capital(word(&self.key, &self.value)),
+            Kind::Choice => self.say_choice(&self.value),
             _ => word(&self.key, &self.value).into(),
         }
     }
@@ -155,6 +179,8 @@ impl Field {
 
 fn capital(s: &str) -> Cow<'_, str> {
     match s.chars().next() {
+        // a name
+        _ if s.starts_with("fpvOS") => s.into(),
         Some(c) if c.is_ascii_lowercase() => format!("{}{}", c.to_ascii_uppercase(), &s[1..]).into(),
         _ => s.into(),
     }
@@ -175,6 +201,10 @@ pub mod tests {
         assert_eq!((f.next(true).unwrap(), f.next(false).unwrap()), ("c".into(), "a".into()));
         let f = choice("x", "gone", &["a", "b", "c"]);
         assert_eq!((f.next(true).unwrap(), f.next(false).unwrap()), ("a".into(), "c".into()));
+        // as the air unit's power
+        let f = |now: &str| Field { ends: true, ..choice("x", now, &["a", "b", "c"]) };
+        assert_eq!((f("a").next(false), f("c").next(true)), (None, None));
+        assert_eq!((f("a").next(true).unwrap(), f("b").next(false).unwrap(), f("gone").next(false).unwrap()), ("b".into(), "a".into(), "a".into()));
         assert_eq!((choice("x", "", &[]).next(true), choice("x", "", &[]).next(false)), (None, None));
         let f = Field { kind: Kind::Number, value: "95".into(), min: 0, max: 100, step: 10, unit: "%".into(), ..Field::default() };
         assert_eq!((f.next(true).unwrap(), f.next(false).unwrap(), &*f.say()), ("100".into(), "85".into(), "95%"));
@@ -186,6 +216,9 @@ pub mod tests {
         assert_eq!(choice("x", "wide", &[]).say(), "Wide");
         assert_eq!(choice("x", "°", &[]).say(), "°");
         assert_eq!(choice("recording", "Both", &[]).say(), "Both at once");
+        let stored = ["Whole goggles view", "Video feed"];
+        let said = stored.map(|value| choice("picture", value, &stored).say().into_owned());
+        assert_eq!(said, ["Goggles view", "Drone view"]);
         assert_eq!(Field { kind: Kind::Secret, value: "set".into(), ..Field::default() }.say(), "Set");
         assert_eq!(Field::default().say(), "Not set");
     }

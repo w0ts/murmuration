@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -25,13 +26,16 @@ struct Goggles {
 impl Goggles {
     /// `name` is short: the path of a socket may have 103 letters. So not in the build's folder either, which may be deep.
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("{name}{}", std::process::id()));
+        // the same name in two tests at once: one writes the program that the other starts
+        static NUMBER: AtomicU32 = AtomicU32::new(0);
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("{name}{}-{number}", std::process::id()));
         for folder in ["v/bin", "v/assets", "data/tinkerglass/log"] {
             fs::create_dir_all(dir.join(folder)).unwrap();
         }
         fs::copy(CORE, dir.join("v/bin/tinkerglass_core")).unwrap();
         fs::copy(PACK, dir.join("v/bin/tinkerglass_plugins")).unwrap();
-        for id in ["good", "net", "drop", "refuses", "changes"] {
+        for id in ["good", "net", "drop", "refuses", "changes", "guard"] {
             let info = Command::new(PACK).args([id, "--info"]).output().unwrap();
             fs::write(dir.join(format!("v/assets/{id}.json")), info.stdout).unwrap();
         }
@@ -196,31 +200,270 @@ fn it_shows_everything_and_does_what_it_is_asked() {
     assert_eq!(modes, [0o600, 0o700, 0o600]);
 }
 
+/// As after another power-on
+#[cfg(target_os = "linux")]
+fn powered_on(g: &Goggles, note: &str) {
+    fs::write(g.home("data/core/power_on"), note).unwrap();
+    let now = g.home("data/core/now.json");
+    let text = fs::read_to_string(&now).unwrap();
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    assert!(text.contains(boot.trim()));
+    fs::write(&now, text.replace(boot.trim(), "another")).unwrap();
+}
+
+/// The note says "trying" until the core has run for a minute.
+#[cfg(target_os = "linux")]
+fn lasted(g: &Goggles) {
+    let note = g.home("data/core/power_on");
+    let text = fs::read_to_string(&note).unwrap();
+    fs::write(&note, text.replace(" trying", " fine")).unwrap();
+}
+
+/// Until what is on is on the storage.
+#[cfg(target_os = "linux")]
+fn kept(g: &Goggles, on: &str) {
+    let end = Instant::now() + SOON;
+    let file = g.home("data/core/now.json");
+    while !fs::read_to_string(&file).unwrap_or_default().contains(on) {
+        assert!(
+            Instant::now() < end,
+            "not kept: {on}, {:?}",
+            fs::read_to_string(&file)
+        );
+        sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
-fn after_a_crash_nothing_runs_and_nothing_starts() {
+#[cfg(target_os = "linux")]
+fn after_an_end_in_good_order_all_that_was_on_comes_back_and_nothing_else() {
+    let mut g = Goggles::new("m");
+    let mut c = g.connect();
+    // with Auto-start and switched off by hand; without Auto-start and switched on by hand; failed
+    for id in ["good", "guard"] {
+        c.ask(&format!("power_on\t{id}\t1"));
+        c.ask(&format!("on\t{id}"));
+        g.connect().until(id, "phase", "on");
+    }
+    c.ask("off\tgood");
+    c.ask("on\tdrop");
+    c.ask("on\trefuses");
+    g.connect().until("drop", "phase", "on");
+    g.connect().until("refuses", "phase", "failed");
+    for _ in 0..3 {
+        assert!(g.stop());
+        g.again();
+        for id in ["guard", "net", "drop"] {
+            g.connect().until(id, "phase", "on");
+        }
+        g.connect().until("refuses", "phase", "failed");
+        assert_eq!(
+            (
+                &*g.connect().state("good")["phase"][0],
+                &*g.connect().state("changes")["phase"][0]
+            ),
+            ("off", "off")
+        );
+    }
+    let log = g.log();
+    for line in [
+        "after an end in good order",
+        "] starts: drop, guard, net, refuses",
+        "] was off, stays off: changes, good",
+    ] {
+        assert!(log.contains(line), "{line}\n{log}");
+    }
+    // the network off by hand, the filter stays
+    let mut c = g.connect();
+    c.ask("off\tnet");
+    g.connect().until("net", "phase", "off");
+    assert!(g.stop());
+    g.again();
+    let mut c = g.connect();
+    g.connect().until("guard", "phase", "on");
+    g.connect().until("drop", "status", "quiet\tWi-Fi off\t");
+    assert_eq!(g.connect().state("net")["phase"], ["off"]);
+    c.ask("on\tnet");
+    g.connect().until("drop", "phase", "on");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn after_a_crash_they_come_back_once_and_then_say_why_not() {
     let mut g = Goggles::new("b");
     let mut c = g.connect();
-    // without the number of a system start, as on a Mac, the core cannot tell a crash from one (power_on.rs)
-    let told_apart = std::path::Path::new("/proc/sys/kernel/random/boot_id").exists();
-    let at_power_on = if told_apart { "1" } else { "0" };
-    c.ask(&format!("power_on\tgood\t{at_power_on}"));
-    c.ask("on\tgood");
-    c.until("good", "phase", "on");
+    c.ask("power_on\tguard\t1");
+    c.ask("on\tdrop");
+    c.until("drop", "phase", "on");
+    kept(&g, "\"net\"");
     g.crash();
     let mut rest = vec![];
     assert!(
         c.from.read_to_end(&mut rest).is_ok(),
         "Home sees that it is gone"
     );
-    let state = g.connect().state("good");
+    let mut c = g.connect();
+    c.until("drop", "phase", "on");
+    assert_eq!(c.state("good")["phase"], ["off"]);
+    lasted(&g);
+    for _ in 0..2 {
+        g.crash();
+        let mut c = g.connect();
+        for id in ["guard", "net", "drop"] {
+            let state = g.connect().until(id, "phase", "failed");
+            assert_eq!(state["why"], ["Not started: crash"]);
+        }
+        assert_eq!(c.state("good")["phase"], ["off"]);
+        sleep(Duration::from_millis(500));
+        let ours = g.dir.join("v/bin/tinkerglass_plugins");
+        let all = Command::new("ps").args(["-eo", "args"]).output().unwrap();
+        assert!(!String::from_utf8_lossy(&all.stdout).contains(ours.to_str().unwrap()));
+        assert!(
+            g.log()
+                .contains("does not start: drop, guard, net (Not started: crash)"),
+            "{}",
+            g.log()
+        );
+    }
+    // one press, and what it needs, the filter first
+    let mut c = g.connect();
+    c.ask("on\tdrop");
+    c.until("drop", "phase", "on");
+    assert_eq!(c.state("guard")["phase"], ["on"]);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_crash_in_the_first_minute_brings_nothing_back() {
+    let mut g = Goggles::new("i");
+    g.connect().ask("power_on\tgood\t1");
+    assert!(g.stop());
+    powered_on(&g, "another fine\n");
+    g.again();
+    g.connect().until("good", "phase", "on");
+    g.crash();
     assert_eq!(
-        (&state["phase"][0], &state["power_on"][0]),
-        (&"off".into(), &at_power_on.into())
+        g.connect().until("good", "phase", "failed")["why"],
+        ["Not started: crash"]
     );
-    sleep(Duration::from_millis(500));
-    let ours = g.dir.join("v/bin/tinkerglass_plugins");
-    let all = Command::new("ps").args(["-eo", "args"]).output().unwrap();
-    assert!(!String::from_utf8_lossy(&all.stdout).contains(ours.to_str().unwrap()));
+    // and that was no power loss
+    fs::remove_file(g.home("data/core/now.json")).unwrap();
+    let note = fs::read_to_string(g.home("data/core/power_on")).unwrap();
+    assert!(note.ends_with(" fine\n"), "{note}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_crash_of_the_screen_counts_as_one() {
+    let mut g = Goggles::new("j");
+    let mut c = g.connect();
+    c.ask("on\tgood");
+    c.until("good", "phase", "on");
+    fs::create_dir_all(g.home("state")).unwrap();
+    for (crash, phase) in [("first", "on"), ("first", "on"), ("second", "failed")] {
+        assert!(g.stop());
+        fs::write(g.home("state/last_crash"), crash).unwrap();
+        g.again();
+        g.connect().until("good", "phase", phase);
+    }
+}
+
+/// After a load over a version that did not write what is on
+#[test]
+#[cfg(target_os = "linux")]
+fn after_an_older_version_auto_start_counts() {
+    let mut g = Goggles::new("k");
+    let mut c = g.connect();
+    c.ask("power_on\tnet\t1");
+    c.ask("on\tgood");
+    c.until("good", "phase", "on");
+    assert!(g.stop());
+    fs::remove_file(g.home("data/core/now.json")).unwrap();
+    g.again();
+    let mut c = g.connect();
+    c.until("net", "phase", "on");
+    assert_eq!(c.state("good")["phase"], ["off"]);
+}
+
+/// The core forgets with its end that it was by hand
+#[test]
+#[cfg(target_os = "linux")]
+fn a_filter_switched_off_by_hand_stays_off_after_a_restart_and_with_the_network() {
+    let mut g = Goggles::new("p");
+    let mut c = g.connect();
+    c.ask("power_on\tguard\t1");
+    c.ask("on\tguard");
+    c.until("guard", "phase", "on");
+    c.ask("off\tguard");
+    c.until("guard", "phase", "off");
+    assert!(g.stop());
+    g.again();
+    g.connect().ask("on\tnet");
+    g.connect().until("net", "phase", "on");
+    assert_eq!(g.connect().state("guard")["phase"], ["off"]);
+}
+
+/// Without the count a crash could go round
+#[test]
+#[cfg(target_os = "linux")]
+fn nothing_starts_when_that_cannot_be_kept() {
+    let mut g = Goggles::new("q");
+    g.connect().ask("power_on\tgood\t1");
+    assert!(g.stop());
+    let now = g.home("data/core/now.json");
+    fs::remove_file(&now).unwrap();
+    // a folder in its place: it cannot be written
+    fs::create_dir(&now).unwrap();
+    g.again();
+    let state = g.connect().until("good", "phase", "failed");
+    assert_eq!(state["why"], ["Not started: storage full"]);
+    g.connect().ask("on\tgood");
+    g.connect().until("good", "phase", "on");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn one_switched_off_by_hand_is_not_new_when_it_is_installed_again() {
+    let mut g = Goggles::new("r");
+    let mut c = g.connect();
+    c.ask("power_on\tgood\t1");
+    c.ask("on\tgood");
+    c.until("good", "phase", "on");
+    c.ask("off\tgood");
+    c.until("good", "phase", "off");
+    let (there, away) = (g.dir.join("v/assets/good.json"), g.dir.join("good.json"));
+    assert!(g.stop());
+    fs::rename(&there, &away).unwrap();
+    g.again();
+    g.connect();
+    assert!(g.stop());
+    fs::rename(&away, &there).unwrap();
+    g.again();
+    g.connect().ask("on\tnet");
+    g.connect().until("net", "phase", "on");
+    assert_eq!(g.connect().state("good")["phase"], ["off"]);
+}
+
+/// Plugins switched off and on again: the service was not there in between
+#[test]
+#[cfg(target_os = "linux")]
+fn one_that_was_not_installed_for_a_while_comes_back() {
+    let mut g = Goggles::new("l");
+    let mut c = g.connect();
+    c.ask("on\tgood");
+    c.until("good", "phase", "on");
+    let (there, away) = (g.dir.join("v/assets/good.json"), g.dir.join("good.json"));
+    assert!(g.stop());
+    fs::rename(&there, &away).unwrap();
+    g.again();
+    g.connect().ask("on\tnet");
+    kept(&g, "\"net\"");
+    assert!(g.stop());
+    fs::rename(&away, &there).unwrap();
+    g.again();
+    let mut c = g.connect();
+    c.until("good", "phase", "on");
+    g.connect().until("net", "phase", "on");
 }
 
 #[test]
@@ -228,6 +471,7 @@ fn after_a_crash_nothing_runs_and_nothing_starts() {
 fn at_power_on_it_starts_what_the_user_wants_unless_that_ended_badly() {
     let mut g = Goggles::new("c");
     let mut c = g.connect();
+    c.ask("power_on\tnet\t1");
     c.ask("power_on\tdrop\t1");
     assert_eq!(c.ask("power_on\tdrop\tyes"), "no Invalid value");
     let note = g.home("data/core/power_on");
@@ -237,7 +481,7 @@ fn at_power_on_it_starts_what_the_user_wants_unless_that_ended_badly() {
         ("another fine\n", "on"),
     ] {
         assert!(g.stop());
-        fs::write(&note, before).unwrap();
+        powered_on(&g, before);
         g.again();
         g.connect().until("drop", "phase", phase);
         let how = if phase == "on" { "trying" } else { "fine" };
@@ -256,10 +500,11 @@ fn at_power_on_it_starts_what_the_user_wants_unless_that_ended_badly() {
 #[cfg(target_os = "linux")]
 fn with_a_fast_start_the_services_wait_for_home() {
     let mut g = Goggles::new("f");
+    g.connect().ask("power_on\tnet\t1");
     g.connect().ask("power_on\tdrop\t1");
     assert!(g.stop());
     let note = g.home("data/core/power_on");
-    fs::write(&note, "another fine\n").unwrap();
+    powered_on(&g, "another fine\n");
     for folder in ["config", "run/display"] {
         fs::create_dir_all(g.home(folder)).unwrap();
     }
@@ -267,7 +512,11 @@ fn with_a_fast_start_the_services_wait_for_home() {
     g.again();
     let mut c = g.connect();
     sleep(Duration::from_millis(1500));
-    assert_eq!(c.state("drop")["phase"], ["off"]);
+    let state = c.state("drop");
+    assert_eq!(
+        (&*state["phase"][0], &*state["status"][0]),
+        ("waiting", "quiet\tQueued\t")
+    );
     assert_eq!(
         fs::read_to_string(&note).unwrap(),
         "another fine\n",
@@ -281,6 +530,71 @@ fn with_a_fast_start_the_services_wait_for_home() {
     .unwrap();
     c.until("drop", "phase", "on");
     assert!(fs::read_to_string(&note).unwrap().ends_with(" trying\n"));
+}
+
+/// A load right after power-on, before Home was there
+#[test]
+#[cfg(target_os = "linux")]
+fn what_the_user_did_while_the_services_wait_is_kept() {
+    let mut g = Goggles::new("n");
+    g.connect().ask("power_on\tgood\t1");
+    assert!(g.stop());
+    fs::create_dir_all(g.home("config")).unwrap();
+    fs::write(g.home("config/home.conf"), "start_fast=1\n").unwrap();
+    powered_on(&g, "another fine\n");
+    g.again();
+    let mut c = g.connect();
+    c.until("good", "phase", "waiting");
+    c.ask("off\tgood");
+    c.ask("on\tnet");
+    c.until("net", "phase", "on");
+    assert!(g.stop());
+    fs::remove_file(g.home("config/home.conf")).unwrap();
+    g.again();
+    g.connect().until("net", "phase", "on");
+    assert_eq!(g.connect().state("good")["phase"], ["off"]);
+}
+
+/// All of the package are known before the first one starts
+#[test]
+#[cfg(target_os = "linux")]
+fn nothing_starts_before_all_are_known() {
+    let mut g = Goggles::new("o");
+    for id in ["good", "net", "drop", "guard"] {
+        g.connect().ask(&format!("power_on\t{id}\t1"));
+    }
+    assert!(g.stop());
+    fs::remove_file(g.home("log/tinkerglass.log")).unwrap();
+    powered_on(&g, "another fine\n");
+    g.again();
+    g.connect().until("drop", "phase", "on");
+    let log = g.log();
+    let at = |what: &str| log.find(what).unwrap_or_else(|| panic!("{what}\n{log}"));
+    assert!(at("ready: 6 services") < at(": starting"), "{log}");
+    assert!(at("guard: on") < at("net: starting"), "{log}");
+}
+
+/// As Betaflight setup, which was in earlier versions
+#[test]
+#[cfg(target_os = "linux")]
+fn what_was_kept_of_a_service_that_is_gone_disturbs_nothing() {
+    let mut g = Goggles::new("g");
+    g.connect();
+    assert!(g.stop());
+    let choices = r#"{"at_power_on":["betaflight","drop","net"],"settings":{"betaflight":{"craft_name":"Kestrel"}}}"#;
+    fs::write(g.home("data/core/choices.json"), choices).unwrap();
+    powered_on(&g, "another fine\n");
+    g.again();
+    let mut c = g.connect();
+    c.until("drop", "phase", "on");
+    assert_eq!(c.state("betaflight"), State::new(), "no row");
+    assert_eq!(c.ask("on\tbetaflight"), "no Not installed");
+    sleep(Duration::from_secs(1));
+    assert!(!g.log().contains("betaflight"), "{}", g.log());
+    // for the version that has it again
+    assert_eq!(c.ask("set\tgood\tmode\tb"), "ok");
+    let kept = fs::read_to_string(g.home("data/core/choices.json")).unwrap();
+    assert!(kept.contains("Kestrel"), "{kept}");
 }
 
 #[test]

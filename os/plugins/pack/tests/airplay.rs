@@ -110,7 +110,7 @@ fn a_quarrel_about_names_ends_nothing() {
     assert_eq!(ask(&b, "POST", "/pair-pin-start").unwrap(), "RTSP/1.0 200");
     b.until("a code", |b| b.status("airplay").text.starts_with("Code "));
     let code = b.status("airplay").text;
-    for row in ["shared", "doubted", "shared"] {
+    for row in ["taken", "doubted", "taken"] {
         b.core.press("net", row);
         let begun = std::time::Instant::now();
         b.until("told", |_| begun.elapsed().as_millis() > 500);
@@ -151,13 +151,13 @@ fn with_an_aircraft_the_page_says_why_not() {
     b.until("waiting", |b| b.status("airplay").text == "Waiting");
     b.until("no row", |b| rows(b) == ["forget"]);
 
-    dji(&b.dir, "linked=0\narmed=1\nlost=1");
+    dji(&b.dir, "linked=0\narmed=1\nlost=1\naloft=1");
     b.until("armed", |b| blocked(b, "rone armed"));
     b.until("nothing to answer", |b| rows(b) == ["forget"]);
     // one that was lost: another question, and the answer ends when AirPlay is off
-    dji(&b.dir, "linked=0\narmed=-1\nlost=1");
+    dji(&b.dir, "linked=0\narmed=-1\nlost=1\naloft=1");
     for _ in 0..2 {
-        b.until("asked", |b| blocked(b, "may be flying"));
+        b.until("asked", |b| blocked(b, "lost while armed"));
         b.until("a row for it", |b| rows(b) == ["landed", "forget"]);
         let page = b.core.view().find(|p| p.id == "airplay").unwrap().page;
         assert!(page.note.ends_with("Drone on the ground?"), "{}", page.note);

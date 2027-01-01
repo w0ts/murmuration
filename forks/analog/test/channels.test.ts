@@ -9,6 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
 import { tmpDir } from "../../../host/leftovers.ts";
+import { hex } from "../../../device/sdk/test/theme.ts";
 
 const { after, before, test } = linuxC;
 
@@ -17,6 +18,7 @@ const MOD = resolve(DIR, "..");
 const REPO = resolve(DIR, "../../..");
 const CONTRACT = JSON.parse(readFileSync(join(REPO, "contract/device.json"), "utf8"));
 const { analog_dir: DATA, log: LOG, run: RUN, config: CONFIG } = CONTRACT.paths;
+const BOOT_ID = "/proc/sys/kernel/random/boot_id", BOOT = existsSync(BOOT_ID) ? readFileSync(BOOT_ID, "utf8") : "";
 const NOW = join(RUN, "analog");       // now_dir.h: the command, the status and "flying"
 const FRESH_MIN: number = CONTRACT.limits.analog_search_fresh_min;
 const POPUP_DIR = dirname(CONTRACT.files.popup as string);
@@ -109,6 +111,7 @@ function root(opts: { conf?: string; status?: string; scan?: string | null; scan
   mkdirSync(dir, { recursive: true });
   mkdirSync(join(r, NOW), { recursive: true });
   if (opts.conf !== null) writeFileSync(join(dir, "analog.conf"), opts.conf ?? "mode=0\nband=R\nchannel=4\nfreq_mhz=5806\nscan_bands=0\ntheme=Ember\n");
+  if (opts.conf?.startsWith("mode=1")) writeFileSync(join(r, NOW, "analog.on"), BOOT);
   if (opts.status) writeFileSync(join(r, NOW, "analog.status"), opts.status);
   if (opts.scan !== null && opts.scan !== undefined) {
     writeFileSync(join(dir, "scan-results.txt"), opts.scan);
@@ -148,6 +151,8 @@ const conf = (r: string) => readFileSync(join(r, DATA, "analog.conf"), "utf8");
 
 const STATUS = (link = 0) => `link=${link}\nsignal_db=-90\nframes=42\nuptime_s=7\ndie=Sparrow2-USB3-5G\nair_model=Sparrow2-Internal-SDR\nair_sw=s2-ap-hook-b4\nair_hw=Sparrow2-RXDFE\nscan_mask=0\n`;
 
+/** Is on for this power-on (mode_now.h); analog.conf does not say it */
+const isOn = (r: string) => existsSync(join(r, NOW, "analog.on")) && readFileSync(join(r, NOW, "analog.on"), "utf8").trim() === BOOT.trim();
 const ON_AIR = "mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\nscan_bands=0\n";
 const LAST_B3 = "mode=0\nlocked=1\nband=B\nchannel=2\nfreq_mhz=5771\nscan_bands=0\n";
 
@@ -159,7 +164,8 @@ test("OK on open tunes the remembered channel immediately without scanning", () 
   run(r, "OK");   // starts directly on R5 in the Matrix
   assert.equal(cmd(r), "set-mode analog band R ch 5 freq 5806\n");
   const c = conf(r);
-  assert.match(c, /^mode=1$/m);
+  assert.ok(isOn(r));
+  assert.doesNotMatch(c, /^mode=1$/m);     // an older Analog, installed, would start by itself from it
   assert.match(c, /^locked=1$/m);
   assert.match(c, /^band=R$/m);
   assert.match(c, /^channel=4$/m);
@@ -565,6 +571,9 @@ function assertSpectrumLayout(
   const legendDots = rects.filter((r) => r.w === 10 && r.h === 10 && r.y >= chart.y && r.y < chart.y + 40);
   assert.ok(sub, `expected chart subtitle "${expected.sub}"`);
   assert.equal(legendDots.length, 4, "expected 4 legend dots");
+  // four states: none of them is the colour of another one
+  const legend = [...legendDots].sort((a, b) => a.x - b.x).map((d) => d.col);
+  assert.deepEqual(legend.slice(0, 3), ["GOOD", "ACCENT", "WARN"].map(hex));
   const legendLeft = Math.min(...legendDots.map((d) => d.x));
   assert.ok(sub.x >= chart.x + 12, "subtitle inside chart");
   assert.ok(sub.x + sub.w + 12 <= legendLeft,

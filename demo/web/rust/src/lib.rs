@@ -40,12 +40,6 @@ pub extern "C" fn home_wears(is: bool) {
     home_app::wears(is);
 }
 
-/// Whether the flock stands still
-#[no_mangle]
-pub extern "C" fn home_still(is: bool) {
-    home_app::still(is);
-}
-
 fn give(bytes: Vec<u8>) -> *const u8 {
     GIVEN.with_borrow_mut(|given| {
         *given = bytes;
@@ -69,15 +63,18 @@ pub extern "C" fn site_page(which: u32) -> *const u8 {
     }
     #[cfg(feature = "mac-app")]
     if which == 4 {
-        return give(page::mac_app(NAME, page::MAC_APP_ADDRESS));
+        return give(page::mac_app(NAME, None));
     }
     let path = match which {
         0 => page::RECORDINGS,
         1 => page::SETTINGS,
         _ => page::LOGS,
     };
-    give(page::home(NAME, &[ADDRESS.to_owned()], path, "demo"))
+    give(page::home(NAME, &[ADDRESS.to_owned()], path, "demo", false))
 }
+
+/// Of each side: Home's small pictures are smaller.
+const SMALL_MOST: i32 = 512;
 
 /// A recording's small picture as a JPEG. NULL: it is none
 ///
@@ -87,5 +84,5 @@ pub extern "C" fn site_page(which: u32) -> *const u8 {
 pub unsafe extern "C" fn site_small(bytes: *const u8, length: usize) -> *const u8 {
     // SAFETY: as the caller says
     let bytes = unsafe { std::slice::from_raw_parts(bytes, length) };
-    page::small(bytes).map_or(ptr::null(), give)
+    page::small(bytes, SMALL_MOST).map_or(ptr::null(), give)
 }

@@ -50,8 +50,21 @@
 #define STREAMS_MAX TG_LIMIT_LINK_STREAMS_MAX
 #define PACKET 512                       /* high-speed bulk packets; a multiple of it gets a ZLP */
 #define BUF_CAP (((FRAME_HDR + STREAM_CHUNK + PACKET - 1) / PACKET + 1) * PACKET)
+#define USED "used."                      /* run/link/used.<pid>.<n>: a client is served (used_file) */
+#define GONE_MS 10000                    /* a write that waits this long: nobody reads there any more */
+#define STILL_MS 15000                   /* a status event at least this often, so that there is a write */
 #define QUEUE 16                         /* requests waiting for the worker; more hold up the reader */
 #define PROTOCOL _tinkerglass_control_v1_Protocol_MAX   /* the schema's highest: the one spoken */
+
+/* One of these times; the tests have shorter ones. */
+static inline long long link_ms(const char *test, long long ms) {
+#ifdef TG_HOST
+    const char *t = getenv(test);
+    if (t) return atoll(t);
+#endif
+    (void)test;
+    return ms;
+}
 
 typedef tinkerglass_control_v1_ClientMessage client_msg;
 typedef tinkerglass_control_v1_ServerMessage server_msg;
@@ -92,9 +105,13 @@ typedef struct iface {
     pthread_mutex_t smu;                 /* the connection's streams */
     stream streams[STREAMS_MAX];
     int next_channel;
+    int64_t wait_left, wait_at;          /* the reader's: its time to wait for a mod (stream_wait) as of wait_at, 1/8 ms */
     int pump_slot;                       /* a stream the request being answered opened, -1: none */
     unsigned hellos_read, hellos_taken;  /* Hello frames the reader queued / the worker took (under smu) */
     atomic_int greeted;                  /* a client said a matching Hello: only then is it served */
+    atomic_llong writing;                /* since when the writer is in this write (tgc_mono_ms), 0: in none */
+    pthread_mutex_t used_mu;             /* the file for it (used_file) and is_used, which says whether it is there */
+    int is_used;
     int refused;                         /* its Hello had another protocol (the worker's) */
     pthread_mutex_t wmu;                 /* the writer queue and f->in; never held across a write */
     pthread_cond_t wcv;
@@ -147,6 +164,9 @@ int encode_frame(uint8_t *dst, size_t cap, const server_msg *m, const char *who)
 void put_header(uint8_t *dst, int channel, uint32_t n);
 int out_send(iface *f, const uint8_t *buf, size_t len, int job, uint32_t gen, stream *s, int fd);
 int send_msg(iface *f, const server_msg *m);
+void greet(iface *f, int on);
+void used_look(iface *f);
+void used_sweep(void);
 void serve(iface *f);
 void *iface_thread(void *arg);
 

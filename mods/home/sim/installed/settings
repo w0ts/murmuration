@@ -38,6 +38,12 @@ help	analog	click_filter	Fewer white and black dots
 bool	analog	channel_filter	1	Channel filter
 live	analog	channel_filter
 help	analog	channel_filter	Less noise, slightly softer. Four antennas only
+bool	analog	cross_colour	0	Cross-colour filter
+live	analog	cross_colour
+help	analog	cross_colour	OSD edges. NTSC only
+bool	analog	burst_filter	0	Burst filter
+live	analog	burst_filter
+help	analog	burst_filter	Less rolling from interference on weak signal
 bool	analog	steady_black	1	Steady black level
 live	analog	steady_black
 help	analog	steady_black	Less line streaking on weak signal
@@ -50,45 +56,25 @@ help	analog	sync_flywheel	Less tearing and rolling on weak signal
 bool	analog	hold_lost_lines	1	Hold lost lines
 live	analog	hold_lost_lines
 help	analog	hold_lost_lines	Fills lost lines from previous frame
-bool	analog	temporal_filter	1	Temporal filter
+bool	analog	temporal_filter	1	Noise reduction
 live	analog	temporal_filter
 help	analog	temporal_filter	Averages static areas between frames
+enum	analog	noise_level	Medium	Noise reduction level	Low|Medium|High
+live	analog	noise_level
+int	analog	sharpness	2	Sharpness	0|4|1
+live	analog	sharpness
+help	analog	sharpness	2: unchanged
+bool	analog	grain_filter	0	Grain filter
+live	analog	grain_filter
+help	analog	grain_filter	Weak signal only
+enum	analog	grain_level	Medium	Grain filter level	Low|Medium|High
+live	analog	grain_level
 bool	analog	search_on_open	0	Search on open
 live	analog	search_on_open
 help	analog	search_on_open	Channel list: automatic scan after 10 min
 bool	analog	cp_offload	1	CP offload
 live	analog	cp_offload
 help	analog	cp_offload	Antenna combining on radio processor. Short dropout
-mod	twotoz_analog	Raven Analog
-open	twotoz_analog	twotoz_analog.0	Band Search & Channels
-enum	twotoz_analog	aspect	Auto	Picture	Auto|4:3|16:9
-live	twotoz_analog	aspect
-enum	twotoz_analog	osd	Auto	Reception	Off|Auto|Classic|Rapid
-live	twotoz_analog	osd
-enum	twotoz_analog	picture	Auto	Weak signal	Auto|Sharp|Rescue
-live	twotoz_analog	picture
-enum	twotoz_analog	standard	Auto	Video standard	Auto|NTSC|PAL
-live	twotoz_analog	standard
-enum	twotoz_analog	bandwidth	20 MHz	Bandwidth	10 MHz|20 MHz
-live	twotoz_analog	bandwidth
-enum	twotoz_analog	display	Low latency	Display	Low latency|Standard
-live	twotoz_analog	display
-enum	twotoz_analog	sampling	Standard	Sampling	Standard|High|Full
-live	twotoz_analog	sampling
-enum	twotoz_analog	width	960	Resolution	640|704|720|768|800|960|1024|1152|1280|1440|1600
-live	twotoz_analog	width
-enum	twotoz_analog	hires_saver	Off	High resolution saver	Off|1280 pixels|Less colour|Both
-live	twotoz_analog	hires_saver
-bool	twotoz_analog	deinterlace	0	Deinterlacing
-live	twotoz_analog	deinterlace
-bool	twotoz_analog	smooth	0	Smooth scaling
-live	twotoz_analog	smooth
-enum	twotoz_analog	sync_trim	250 ppm	Sync trim	100 ppm|125 ppm|150 ppm|175 ppm|200 ppm|225 ppm|250 ppm|275 ppm|300 ppm
-live	twotoz_analog	sync_trim
-enum	twotoz_analog	margin	0.8 ms	Scanout margin	0.4 ms|0.6 ms|0.8 ms|1.0 ms|1.2 ms
-live	twotoz_analog	margin
-enum	twotoz_analog	usb_blocks	16 KiB	USB blocks	16 KiB|8 KiB|4 KiB
-live	twotoz_analog	usb_blocks
 mod	fpvos	fpvOS
 home	fpvos	26	picture	status	fpvOS	Off	In Select Aircraft, pick FPVOS
 card	fpvos
@@ -97,12 +83,6 @@ pills	fpvos	picture
 log	fpvos	fpvOS	fpvos.log
 open	fpvos	fpvos.0	Channels
 open	fpvos	fpvos.1	Pair
-enum	fpvos	max_bandwidth	20 MHz	Max bandwidth	5 MHz|10 MHz|20 MHz|40 MHz
-live	fpvos	max_bandwidth
-help	fpvos	max_bandwidth	Wider: less range. Short dropout at 40 MHz
-enum	fpvos	air_power	Up to 200 mW	Air unit power	25 mW|Up to 100 mW|Up to 200 mW|Up to 500 mW
-live	fpvos	air_power
-help	fpvos	air_power	Upper limit. Local regulations apply
 bool	fpvos	low_power	1	Low power while disarmed
 live	fpvos	low_power
 help	fpvos	low_power	25 mW until armed
@@ -249,9 +229,6 @@ live	open_ofdm	hud_size
 when	open_ofdm	hud_size	ui_mode	Full list
 when	open_ofdm	hud_size	hud_side	Center|Right|Left
 mod	home	Home
-enum	home	up_down	Normal	Up and Down	Normal|Swapped in menus|Swapped over the picture|Swapped everywhere
-live	home	up_down
-help	home	up_down	DJI menus unchanged
 enum	home	sound	Wood	Button sound	Original|Soft click|Chime|Bubble|Wood|Tick|Off
 live	home	sound
 help	home	sound	DJI menus and Home
@@ -269,10 +246,6 @@ help	home	record_beep	DJI recording start and stop
 enum	home	background	Last light	Background	Plain|Last light|Dusk|Long exposure|Aurora|Stars|My picture
 live	home	background
 help	home	background	Home and DJI menus
-enum	home	flock_rate	30 fps	Flock frame rate	60 fps|30 fps|20 fps|15 fps
-live	home	flock_rate
-when	home	flock_rate	background	Last light|Dusk|Long exposure
-help	home	flock_rate	Upper limit, lower under load
 enum	home	bf_font	dji	OSD font, Betaflight	dji|betaflight|clarity|default|bold|digital|large|vision|inav|atkinson|uploaded
 live	home	bf_font
 help	home	bf_font	DJI video only
@@ -321,8 +294,6 @@ live	qol	hide_osd_guides
 bool	qol	log_debug	0	Log DJI notifications & OSD
 live	qol	log_debug
 mod	realview_wide	Real View Wide
-enum	realview_wide	mode	stock	Real View	stock|wide
-live	realview_wide	mode
 mod	backpack	ELRS Backpack
 home	backpack	26	signal	status	ELRS Backpack	Off	Switch it on
 card	backpack
@@ -347,9 +318,6 @@ when	backpack	osd	analog	Custom
 string	backpack	bind_phrase		Bind phrase
 live	backpack	bind_phrase
 secret	backpack	bind_phrase
-mod	bfconfig	BF Configurator
-home	bfconfig	40	settings	status	BF Configurator	Idle	Connect FC over USB and open from menu
-open	bfconfig	bfconfig.0	BF Configurator
 mod	aircraft_list	Aircraft in DJI's list
 bool	aircraft_list	show_152	1	DJI Avata 2
 live	aircraft_list	show_152

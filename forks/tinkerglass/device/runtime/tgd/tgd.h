@@ -111,6 +111,7 @@ int usb_mode_enabled(void);  /* the setting (on unless state/usb_mode says off) 
 int usb_mode_active(void);   /* the gadget is bound in the mode now, under either name */
 int usb_old_rc_loaded(void); /* init still runs a boot.rc from before this USB layout */
 void usb_card_apply(int ours);  /* who gets the SD card at the cable: as chosen (1), or DJI's way (0) */
+void usb_card_start(void);      /* the same for a session that no boot started: one that is lent already is watched, beside */
 int cmd_usb(const char *arg, const char *card);  /* tgd usb [on|off|switch|card [goggles|computer|once]] */
 
 #endif

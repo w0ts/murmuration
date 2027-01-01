@@ -8,6 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::contract::PATH_CONFIG;
 use crate::tg;
@@ -94,8 +95,12 @@ pub fn start(command: &mut Command) -> io::Result<Child> {
             Ok(())
         });
     }
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    let child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let quick = child.stdin.as_ref().map_or(Ok(()), without_waiting).and(child.stdout.as_ref().map_or(Ok(()), without_waiting));
+    quick_or_ended(child, quick)
+}
+
+fn quick_or_ended(mut child: Child, quick: io::Result<()>) -> io::Result<Child> {
     if quick.is_err() {
         // it may have ended by itself
         let _ = child.kill();
@@ -104,7 +109,7 @@ pub fn start(command: &mut Command) -> io::Result<Child> {
     quick.map(|()| child)
 }
 
-/// Starts one that is never on without us, with our own output. It, too, ends first when the memory runs out
+/// Starts one that is never on without us, with our own output, or a pipe for its errors that never makes us wait. It, too, ends first when the memory runs out
 pub fn start_with_us(command: &mut Command) -> io::Result<Child> {
     let file = score().map(|p| c_path(&p)).transpose()?;
     #[cfg(any(target_os = "android", target_os = "linux"))]
@@ -127,7 +132,9 @@ pub fn start_with_us(command: &mut Command) -> io::Result<Child> {
             Ok(())
         });
     }
-    command.stdin(Stdio::null()).spawn()
+    let child = command.stdin(Stdio::null()).spawn()?;
+    let quick = child.stderr.as_ref().map_or(Ok(()), without_waiting);
+    quick_or_ended(child, quick)
 }
 
 /// As tinkerglass's tg_popvideo.h has it
@@ -184,6 +191,23 @@ fn tell(child: &Child, signal: libc::c_int) {
     }
 }
 
+static TOLD: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn told(_: libc::c_int) {
+    TOLD.store(true, Ordering::Relaxed);
+}
+
+/// For a program that has something to put back first: from now on SIGTERM only says so, see `is_told_to_end`
+pub fn ends_in_order() {
+    let on_term: extern "C" fn(libc::c_int) = told;
+    // SAFETY: the handler does nothing but set a flag that is there for as long as the program
+    unsafe { libc::signal(libc::SIGTERM, on_term as libc::sighandler_t) };
+}
+
+pub fn is_told_to_end() -> bool {
+    TOLD.load(Ordering::Relaxed)
+}
+
 /// Asks it to end
 pub fn end(child: &Child) {
     tell(child, libc::SIGTERM);
@@ -192,6 +216,11 @@ pub fn end(child: &Child) {
 /// Asks it to end once what it lies over has gone (mods/home/over)
 pub fn end_later(child: &Child) {
     tell(child, libc::SIGUSR1);
+}
+
+/// The same, and a receiver is what lets that go
+pub fn end_after_receiver(child: &Child) {
+    tell(child, libc::SIGUSR2);
 }
 
 fn without_waiting(file: &impl AsFd) -> io::Result<()> {

@@ -1,5 +1,5 @@
 #!/bin/sh
-# DJI's link as one more receiver, against a made-up DJI: dji_ours.sh <folder> ours|camera|link
+# DJI's link as one more receiver, against a made-up DJI: dji_ours.sh <folder> ours
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 dev="$here/../../../forks/tinkerglass/device"
@@ -16,3 +16,9 @@ fi
 # shellcheck disable=SC2086
 $cc $root $san -rdynamic -o "$1/dji-$2" "$here/dji_$2_test.c" "$here/../preload/dji_$2.c" $lib -lpthread
 "$1/dji-$2"
+[ "$2" = ours ] || exit 0
+# the same against a DJI that cannot set the enhanced display
+rm -rf "$r" "$1/libdjiui.so"
+mkdir -p "$r/run/radio"
+$cc -DWITHOUT_ENHANCED -shared -fPIC -o "$1/libdjiui.so" "$here/dji_ours_lib.c"
+"$1/dji-ours" without-enhanced

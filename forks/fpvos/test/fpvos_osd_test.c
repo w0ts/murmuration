@@ -132,6 +132,8 @@ static void test_link(void) {
     assert(take(in, &m) == (ssize_t)FPVOS_OSD_HEADER && m.type == FPVOS_OSD_SAY && m.kbps == 3 && m.quality == 200);
     assert(fpvos_osd_link_armed(&l, -1) == 1);         /* so does this */
     assert(take(in, &m) == (ssize_t)FPVOS_OSD_HEADER && m.type == FPVOS_OSD_ARMED && m.kbps == -1);
+    assert(fpvos_osd_link_tone(&l, 4) == 1);           /* and this */
+    assert(take(in, &m) == (ssize_t)FPVOS_OSD_HEADER && m.type == FPVOS_OSD_TONE && m.kbps == 4);
     fpvos_osd_link_screen(&l, &s);
     assert(take(in, &m) == (ssize_t)sizeof m && m.magic == FPVOS_OSD_MAGIC && m.type == FPVOS_OSD_SCREEN);
     assert(m.cell[2][5] == 'F' && m.page[2][5] == 2);
@@ -205,7 +207,7 @@ static size_t screen_msg(uint8_t *m, int rows, char first) {
     return n + 1u;
 }
 
-/* A screen longer than one message, with each message whole in its packet. (Benedikt Kleiner's test, fpvOS 7490ace) */
+/* A screen longer than one message, with each message whole in its packet. */
 static void test_long_screen(void) {
     static ar8030_osd_parser p;
     static uint8_t m[SCREEN_MOST], w[WIRE_MOST];

@@ -148,14 +148,22 @@ void *event_thread(void *arg) {
     long long status = status_stamp();
     int nwas = conf_stamps(was);
     log_tail tail = { 0 };
+    int64_t told = tgc_mono_ms();
     while (!g_term) {
         tgc_sleep_ms(500);
-        if (g_adb) tgc_legacy_data();    /* the installed version's data tree as of this look */
+        if (g_adb) {
+            tgc_legacy_data();           /* the installed version's data tree as of this look */
+            used_look(f);
+        }
         unsigned topics = take_topics(f, &tail);
         long long st = status_stamp();
         int nnow = conf_stamps(now);
         tinkerglass_control_v1_Event ev;
-        if ((topics & TOPIC(TOPIC_STATUS)) && st != status) {
+        /* also unchanged now and then: only a write tells that nobody reads any more (used_look) */
+        if (st != status || !(topics & TOPIC(TOPIC_STATUS))) told = tgc_mono_ms();
+        int still = tgc_mono_ms() - told >= link_ms("TG_TEST_LINK_STILL_MS", STILL_MS);
+        if ((topics & TOPIC(TOPIC_STATUS)) && (st != status || still)) {
+            told = tgc_mono_ms();
             memset(&ev, 0, sizeof ev);
             ev.which_body = tinkerglass_control_v1_Event_status_tag;
             send_event(f, &ev);
@@ -168,6 +176,15 @@ void *event_thread(void *arg) {
                 memset(&ev, 0, sizeof ev);
                 ev.which_body = tinkerglass_control_v1_Event_config_tag;
                 snprintf(ev.body.config.mod, sizeof ev.body.config.mod, "%s", now[i].mod);
+                send_event(f, &ev);
+            }
+            for (int i = 0; i < nwas; i++) {             /* a deleted file: its settings are the defaults again */
+                int j = 0;
+                while (j < nnow && strcmp(now[j].mod, was[i].mod)) j++;
+                if (j < nnow) continue;
+                memset(&ev, 0, sizeof ev);
+                ev.which_body = tinkerglass_control_v1_Event_config_tag;
+                snprintf(ev.body.config.mod, sizeof ev.body.config.mod, "%s", was[i].mod);
                 send_event(f, &ev);
             }
         }

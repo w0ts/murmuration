@@ -27,14 +27,17 @@ contract! {
     FILE_USB_CARD = "usb_card";
     FILE_DISABLED = "disabled";
     FILE_STOP_REQ = "stop.req";
+    FILE_SWITCH_REQ = "switch.req";
     FILE_LOG = "tinkerglass.log";
     FILE_HEALTH = "health";
     FILE_INDEX = "index";
     FILE_SETTINGS = "settings";
     FILE_MENU = "menu";
     FILE_LAUNCH = "menu/launch-";
+    FILE_POPUP = "display/popup";
     FILE_POPUP_LOCK = "display/popup.lock";
     FILE_GUI_HIDE = "display/gui_hide";
+    FILE_GUI_HIDDEN = "display/gui_hidden";
     FILE_OVERLAY = "display/overlay";
     FILE_OVERLAY_LOCK = "display/overlay.lock";
     FILE_UI_BUSY = "display/ui_busy";

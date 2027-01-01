@@ -72,9 +72,13 @@ pub fn trouble(slot: &slot::State, room: &Room) -> Option<Trouble> {
     }
 }
 
-/// What the tile says of the room when nothing is wrong
-pub fn free(slot: &slot::State, room: &Room) -> Option<String> {
-    room.card.filter(|_| slot.is == Is::Ready).map(|left| format!("{} free", size(left as f64)))
+/// The tile's last line when nothing is wrong: the room, or how the card comes back
+pub fn below(slot: &slot::State, room: &Room) -> Option<String> {
+    match slot.is {
+        Is::Ready => room.card.map(|left| format!("{} free", size(left as f64))),
+        Is::AtTheComputer => Some(slot::EJECT.into()),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

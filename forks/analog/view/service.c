@@ -18,6 +18,7 @@
 #include "../files_lock.h"
 #include "../radio_between.h"
 #include "../radio_obey.h"
+#include "../radio_drone.h"
 #include "../gen/tg_analog_contract.h"
 #include "leftover.h"
 #include "alive.h"
@@ -33,6 +34,18 @@
 #include "trim.h"
 #include "tg_contract.h"
 #include "tg_oom.h"
+#ifdef TG_SIDE_BUILD
+#include "side_switch.h"
+#ifndef SERVICE_PLAIN
+#define SERVICE_PLAIN(hook, dir) side_plain(hook, dir)
+#endif
+#define SIDE_LOADED(dir) (side_unmark(dir, SIDE_OUT), side_unmark(dir, SIDE_SENDS))      /* a radio loaded anew has all four antennas, and is silent */
+#define SIDE_DOUBTED(dir) side_marked(dir, SIDE_SENDS)
+#else
+#define SIDE_DOUBTED(dir) 0
+#define SIDE_LOADED(dir) ((void)0)
+#endif
+#define GOES_ON_ANY (-1)
 
 #ifndef SERVICE_MS                      /* the host test runs on a faster clock */
 #define SERVICE_MS(x) (x)
@@ -47,6 +60,7 @@
 #define SERVICE_DDR TG_POWER_DDR_DEVFREQ
 #endif
 #define POLL_MS     SERVICE_MS(100)
+#define UNREAD_MS   10000               /* for the first command, while the storage is slow. files_lock() waits half a second each time */
 #define UNSAID_MS   SERVICE_MS(200)     /* for a picture's program that is told: not this time (ready.h) */
 #define QUIT_MS     SERVICE_MS(900)     /* for a child to stop by itself; tgd gives us 3 s in all */
 #define KILL_MS     SERVICE_MS(2000)    /* a killed one is gone at once, unless it is in a driver */
@@ -253,7 +267,7 @@ static void panel_back(void) {
 }
 
 /* A picture that ends like this has put the panel back itself */
-static int ended_well(int st) { return WIFEXITED(st) && (WEXITSTATUS(st) == 0 || WEXITSTATUS(st) == VIEW_RESTART || WEXITSTATUS(st) == VIEW_COVERED); }
+static int ended_well(int st) { return WIFEXITED(st) && (WEXITSTATUS(st) == 0 || WEXITSTATUS(st) == VIEW_RESTART || WEXITSTATUS(st) == VIEW_COVERED || WEXITSTATUS(st) == VIEW_PLAIN); }
 static int g_child_views;                /* the child is a picture, not a scan */
 static void child_ended(int st) {
     if (!ended_well(st)) panel_back();
@@ -372,11 +386,11 @@ static int park_step(park_t *k, int ours, const want_t *w, pid_t *child) {
     return r | PARK_HELD;
 }
 
-/* Gave up: the next start of the goggles should not try again by itself */
+/* Gave up: the UI should not try again by itself */
 static void forget_mode(void) {
     const int lock = files_lock(F.conf);
     if (lock < 0) return;
-    if (files_missing(F.cmd)) files_mode_locked(F.conf, 0, 0);
+    if (files_missing(F.cmd)) files_mode_locked(F.conf, 0);
     close(lock);
 }
 
@@ -405,16 +419,49 @@ static int list_open(void) {
     return held;
 }
 
+/* ---- the scanner's build (side_switch.h) ---- */
+#ifdef TG_SIDE_BUILD
+#define SIDE_TRIES 2
+static void want_line(const want_t *w, char *out, size_t cap) {
+    if (w->what == W_VIEW) snprintf(out, cap, "set-mode analog band %c ch %c freq %d\n", w->name[0], w->name[1], w->mhz);
+    else if (w->live && w->req_id) snprintf(out, cap, "search live %s %llx\n", w->common ? "common" : "all", (unsigned long long)w->req_id);
+    else snprintf(out, cap, "search %s%s\n", w->live ? "live " : "", w->common ? "common" : "all");
+}
+
+/* Once, with no child left: the usual program goes on with the same order. A newer one that lies there counts more. Comes back when that is
+ * not possible: then this one tries on */
+static void usual_instead_of_us(int *asked, int held, const char *hook, const char *now_dir, const want_t *w) {
+    char line[96];
+    if ((*asked)++) return;
+    say("the background scan's program failed: the usual one goes on without the scan");
+    want_line(w, line, sizeof line);
+    const int lock = files_lock(F.cmd), ours = lock >= 0 && files_missing(F.cmd) && put(F.cmd, line) == 0;
+    if (lock >= 0) close(lock);
+    ddr_back();
+    logstamp_stop();
+    SERVICE_PLAIN(hook, now_dir);
+    logstamp_start(held);
+    if (ours) unlink(F.cmd);
+    say("the usual program cannot be started");
+}
+#define USUAL_INSTEAD(when) do { if (when) usual_instead_of_us(&usual_asked, lock, hook, now_dir, &want); } while (0)
+#else
+#define USUAL_INSTEAD(when) do { (void)(when); (void)usual_asked; } while (0)
+#define SIDE_TRIES 0
+#endif
+
 int service(const char *dir, const char *now_dir, const char *self, const char *hook, volatile int *stop) {
     want_t want = { .what = W_NOTHING }, now = want;
     pid_t child = 0;
     int fails = 0, rc = 0, paused = 0, taken, unfit;             /* unfit: the last load failed */
+    int usual_asked = 0, broke = 0;     /* failures of this service in all, also after a while without one */
     int hushed = 0;                     /* DJI's 2.4 GHz module was asked to be quiet, once */
     int live_had_list = 0, live_lost = 0;
     park_t pk = { .on = { .what = W_NOTHING } };
     /* spent: since its load the radio streamed 20 MHz, or gave a search nothing. A 10 MHz stream then gets no samples
      * until the radio is loaded again. */
     int spent;
+    int goes_on;                        /* MHz of a picture that ended by itself and only begins again; 0: none */
     /* touched: this service has had the radio, and not only its lock. refused: another receiver has it, so it is left alone */
     int touched = 0, refused = 0;
     int64_t since = 0, sign = 0;        /* when the child started, and when it last gave a sign of life */
@@ -436,12 +483,14 @@ int service(const char *dir, const char *now_dir, const char *self, const char *
     logstamp_start(lock);               /* only the admitted service may reset the logs */
     step_is("starting");
     int64_t told = 0;                   /* the last sign of life, for entry.c (step.h) */
+    const int64_t began = step_ms();
     ddr_init(SERVICE_DDR, F.ddr, "/proc/sys/kernel/random/boot_id", TG_POWER_DDR_HZ);
     ddr_recover();
     const int note = radio_note_kind(F.radio);
     taken = note != RADIO_NOTE_NONE;    /* by a service that was killed: its child may still be there. Or the radio rests */
     if (!taken) unlink(F.radio);
     spent = taken;                      /* how a killed service's child streamed is not known */
+    goes_on = note == RADIO_NOTE_OURS ? GOES_ON_ANY : 0;       /* nor on which channel */
     g_panel_ours = taken;               /* nor how it left the panel */
 
     /* Two pictures are never on the screen at once, and the radio's samples go to one program */
@@ -455,6 +504,11 @@ int service(const char *dir, const char *now_dir, const char *self, const char *
         log_cap(STDERR_FILENO, TG_LIMIT_LOG_BYTES);
         if (step_ms() - told >= 1000) { told = step_ms(); step_is(child ? "watching" : "waiting"); }
         if (take(&want)) { fails = 0; start_begin(); say("asked for %s", want.what == W_VIEW ? want.name : want.what == W_SCAN ? (want.live ? "live spectrum" : "a search") : "digital"); now.what = W_NOTHING; }
+        /* Started for a command that it cannot take yet: the UI saves the channel, under the same lock. Not a wish for DJI's firmware */
+        if (want.what == W_NOTHING && !files_missing(F.cmd) && step_ms() - began < UNREAD_MS) {
+            usleep(POLL_MS * 1000);
+            continue;
+        }
         if (want.what == W_DIGITAL) left();
         if (want.what == W_DIGITAL || want.what == W_NOTHING) break;
 
@@ -471,6 +525,11 @@ int service(const char *dir, const char *now_dir, const char *self, const char *
         if (want.what == W_VIEW && list_open()) {
             if (child || !paused) { finish(child); child = 0; now.what = W_NOTHING; state("paused"); }
             paused = 1;
+            goes_on = 0;
+            if (taken && !unfit && SIDE_DOUBTED(now_dir)) {        /* the picture is over: now, not when the list closes */
+                say("after a background scan: the radio is loaded again");
+                if ((unfit = radio_load(hook, stop) < 0) == 0) { SIDE_LOADED(now_dir); spent = 0; }
+            }
             usleep(POLL_MS * 1000);
             continue;
         }
@@ -497,9 +556,15 @@ int service(const char *dir, const char *now_dir, const char *self, const char *
                 touched = 1;
             }
             analog_settings_t set;
-            settings_read(SERVICE_SETTINGS, &set);
+            char drone[RADIO_DRONE_MAX], boot[64];
+            radio_boot_id(RADIO_BOOT_ID, boot, sizeof boot);
+            const int own = want.what == W_VIEW && radio_drone_load(RADIO_ROOT "/" RADIO_DRONE_FILE, boot, RADIO_ME, want.name, drone);
+            settings_read_drone(SERVICE_SETTINGS, own ? drone : NULL, NULL, &set);
             const int wide = want.what == W_VIEW && set.wide;   /* a search is always 10 MHz (radio.h) */
-            if (stock || unfit || fails >= 2 || !radio_hooked() || (spent && !wide)) {
+            /* not for a picture that only begins again: its drone may fly */
+            const int doubted = SIDE_DOUBTED(now_dir) && !(want.what == W_VIEW && (goes_on == GOES_ON_ANY || want.mhz == goes_on));
+            goes_on = 0;
+            if (stock || unfit || fails >= 2 || !radio_hooked() || (spent && !wide) || doubted) {
                 say(spent && !wide ? "loading the radio again for 10 MHz" : "loading the radio");
                 /* past the gate, and only for the first try: after a failed load everything goes the old way, the gate first */
                 if (set.early_start && want.what == W_VIEW && !unfit && !fails) early_begin(self, &want);
@@ -507,9 +572,11 @@ int service(const char *dir, const char *now_dir, const char *self, const char *
                     early_end();
                     if (*stop) break;
                     if (++fails >= MAX_FAILS) { why("The radio did not start"); rc = 1; break; }
+                    USUAL_INSTEAD(++broke >= SIDE_TRIES);
                     continue;
                 }
                 spent = 0;
+                SIDE_LOADED(now_dir);
                 if (*stop) { early_end(); break; }      /* told to end while the radio loaded: no picture for a moment */
             }
             if (want.what == W_SCAN) state("searching");
@@ -539,6 +606,12 @@ int service(const char *dir, const char *now_dir, const char *self, const char *
                 put(F.status, "state=searched\nlive_error=1\nlink=0\n");
             } else if (now.what == W_VIEW && WIFEXITED(st) && WEXITSTATUS(st) == VIEW_RESTART) {
                 say("a setting changed: the picture starts again");
+                goes_on = now.mhz;
+                now.what = W_NOTHING;
+            } else if (now.what == W_VIEW && WIFEXITED(st) && WEXITSTATUS(st) == VIEW_PLAIN) {
+                say("after a background scan: the radio is loaded again");
+                USUAL_INSTEAD(1);
+                unfit = 1;
                 now.what = W_NOTHING;
             } else if (now.what == W_VIEW && WIFEXITED(st) && WEXITSTATUS(st) == VIEW_COVERED) {
                 say("DJI's camera view stays open: no picture");
@@ -552,6 +625,8 @@ int service(const char *dir, const char *now_dir, const char *self, const char *
                 if (WIFSIGNALED(st)) say("the %s died of signal %d (%d)", now.what == W_VIEW ? "picture" : "search", WTERMSIG(st), fails);
                 else say("the %s ended with %d (%d)", now.what == W_VIEW ? "picture" : "search", WEXITSTATUS(st), fails);
                 if (fails >= MAX_FAILS) { why(now.what == W_VIEW ? "The picture failed several times" : "The scan failed several times"); rc = 1; break; }
+                USUAL_INSTEAD(++broke >= SIDE_TRIES);
+                if (now.what == W_VIEW) goes_on = now.mhz;
                 now.what = W_NOTHING;
             }
         } else if (child && now.what == W_SCAN && now.live && (now.req_id != 0 || live_had_list)) {
@@ -590,7 +665,7 @@ int service(const char *dir, const char *now_dir, const char *self, const char *
     if (taken && unfit && access(F.flying, F_OK) == 0) say("the radio is put back once the aircraft is disarmed");    /* entry.c sees to it */
     else if (taken) {
         say(rc ? "giving up, back to digital" : "back to digital");
-        if (hand_back(!*stop, touched && !rc) != 0) rc = 1;
+        if (hand_back(!*stop, touched && !rc && !SIDE_DOUBTED(now_dir)) != 0) rc = 1;
     }
     if (last != LEFTOVER_STAYS) unlink(F.child);
     capture_full(0);                    /* again: until here the UI could start another, and the first may have failed */

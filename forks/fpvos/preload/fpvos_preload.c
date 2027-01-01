@@ -9,13 +9,17 @@
  */
 #include "osd.h"
 #include "tg.h"
+#include "tg_fpvos_contract.h"
 
 TG_MOD("fpvos");
 
 __attribute__((visibility("default"))) int tg_mod_init(const tg_host *host) {
-    osd_feed_start(host);
-    clip_poll_start(host);
-    aircraft_start(host);
+    if (TG_OSD_UI_ENABLED) { /* by contract.json, for each goggles */
+        beep_start(host);
+        osd_feed_start(host);
+        clip_poll_start(host);
+    }
+    aircraft_start(host); /* checks the firmware build itself; also gives the guard its paths */
     guard_start(host);
     TG_LOG(host, TG_INFO, "ready");
     return 0;

@@ -96,10 +96,16 @@
 #define FPVOS_BURST_AT_CP_PILOT  0x160 /* SHARERAM addr for scattered pilots Y_pil[4][24*m] (0=skip) */
 #define FPVOS_BURST_AT_CP_EXCL   0x164 /* 4-bit clip-exclusion mask for header UP peak scan */
 #define FPVOS_BURST_AT_COV4   0x2300  /* [29] */
-#define FPVOS_BURST_STRIDE    179200
+#define FPVOS_BURST_STRIDE    286720
 #define FPVOS_BURST_STASH_FROM 15     /* job 2's a1 | FPVOS_BURST_KEEP: only keep these symbols' samples (four antennas); | FPVOS_BURST_KEPT: go on from those */
 #define FPVOS_BURST_KEEP      0x10000
 #define FPVOS_BURST_KEPT      0x20000
+/* With the CP's weights (AT_CP_MRC) and four antennas, data symbols: | FPVOS_BURST_RAW only transforms them and keeps each antenna's row in the DSP's
+ * memory, where the soft values go later: so the DSP works while the CP reads the header, when there are no weights yet. | FPVOS_BURST_JOIN |
+ * FPVOS_BURST_KEEP then makes of those rows what FPVOS_BURST_KEEP alone makes of the samples (a0 is not used). Symbols 3 to 2 + RAW_MOST. */
+#define FPVOS_BURST_RAW       0x40000
+#define FPVOS_BURST_JOIN      0x80000
+#define FPVOS_BURST_RAW_MOST  10
 #define FPVOS_BURST_AT_SYM0   0x7e80 /* the two symbols 0 there are, a row each: the air unit's own, the one without a link */
 #define FPVOS_BURST_AT_SAID   0x36800 /* the three header symbols by the channel, row after row, until the next symbols come */
 #define FPVOS_BURST_AT_BEND   0x2b540 /* the transmitter's flaws, 20 and 40 MHz: fpvos_bend.h */

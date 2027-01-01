@@ -28,7 +28,7 @@ changed, **always whole** (at most 5 times a second, about 5 KB; at most 64 KB).
 | `service` | id, name | the lines below belong to it, until the next `service` |
 | `phase` | `off` `waiting` `starting` `on` `stopping` `failed` | `waiting`: for what it needs. `status` says for what and what the user can do; when it is empty, for the network. Switch shown as on: `waiting`, `starting`, `on` |
 | `why` | text | only with `failed`: the reason, for the user |
-| `status` | tone, text, detail | tone: `quiet` `good` `warning` `bad`. Text is short; both may be empty |
+| `status` | tone, text, detail | tone: `quiet` `good` `warning` `bad`. Text is short; both may be empty. With `off` the text says why one that the user has on does not run (`Wi-Fi off`); without a text it is off because the user wants it so |
 | `power_on` | `0` `1` | starts at power-on |
 | `follows` | | in place of `power_on`: it has no switch, and is on while a service is on that it works for |
 | `setting` | key, kind, label | kind: `switch` `choice` `number` `text` `secret` |
@@ -49,7 +49,7 @@ Each line begins with a number that Home chooses. The answer has the same one: `
 
 | Request | Fields | |
 |---|---|---|
-| `on` `off` | id | switch it. Again `on` after `failed` tries again |
+| `on` `off` | id | switch it. Again `on` after `failed` tries again; `off` then ends that: it is `off`, and does not come back at the next start |
 | `power_on` | id, `0` or `1` | start at power-on |
 | `set` | id, key, value | checked and kept; a running service gets it at once. An empty secret deletes it. Emptying a name also deletes the secret that goes with it |
 | `set` | `goggles`, `user` or `password`, value | the login of the whole device. Services that let others in with it start again, which ends open connections. Empty: `goggles`, and no password: then they let nobody in |
@@ -59,7 +59,7 @@ Each line begins with a number that Home chooses. The answer has the same one: `
 
 - **No core** (`ENOENT`, `ECONNREFUSED`, or the connection closed): Home forgets its copy, shows the services as "not available", and
   tries again every second. Everything else in Home goes on. A request without an answer counts as not done; it is not repeated.
-- **The core restarted:** services that ran are `off` or `failed`. Nothing starts again by itself: that could be what ended it.
+- **The core restarted:** what was on comes back, also after the first crash in a power-on. After another one it is `failed`, "Not started: crash", see "Another start of the core" in PLUGIN.md.
 - **No Home:** the core does not care. Services go on.
 - **Home does not read:** the core never waits. Only the newest state is kept for it; when nothing gets through for 5 s, it closes.
 - Home connects and reads without waiting too (`O_NONBLOCK`), once per turn of its loop: a line may arrive in two parts.

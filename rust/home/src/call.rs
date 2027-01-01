@@ -23,6 +23,8 @@ const LINKED: u8 = 1;
 const ARMED: u8 = 2;
 
 const SECRET: usize = 32;
+/// As somebody types it
+pub const KEY_DIGITS: usize = 2 * SECRET;
 
 /// The key that the goggles share with one radio. It never says what it is, but to `hex`
 #[derive(Clone, PartialEq, Eq)]

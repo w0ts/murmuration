@@ -20,11 +20,11 @@ use crate::parts::HOME;
 use crate::rows::{Page, Row};
 use crate::settings;
 
-/// The panels over DJI's picture: the display part's
+/// The left panel over DJI's picture: the display part's
 const PANELS: (&str, &str) = ("core.display", "dji_panels");
 pub const SWITCH: &str = "dji_receiver";
 /// Of Home's own settings, those about DJI's picture
-const FIELDS: [&str; 5] = [SWITCH, "dji_strip", "dji_settings", "dji_camera", "dji_link"];
+const FIELDS: [&str; 2] = [SWITCH, "dji_strip"];
 const LIST_PART: &str = "aircraft_list";
 
 const LEFT: i32 = 90;
@@ -33,7 +33,7 @@ const GAP: i32 = 30;
 const SHOWN: usize = 4;
 const TILE: (i32, i32) = ((WIDE - 3 * GAP) / 4, 286);
 const TILES_Y: i32 = 330;
-const BUTTONS: [(&str, &str); 2] = [("DJI screen", "Menus, updates, no OSD"), ("Settings", "OSD, panels, model list")];
+const BUTTONS: [(&str, &str); 2] = [("DJI screen", "Menus, updates, no OSD"), ("Settings", "OSD, left panel, model list")];
 const BUTTONS_Y: i32 = 700;
 
 pub fn is_on(h: &Home) -> bool {
@@ -67,6 +67,11 @@ fn screen(craft: Craft) -> Wish {
 /// Those in the list that DJI's link receives
 fn crafts<'a>(h: &'a Home) -> impl Iterator<Item = &'a Craft> {
     h.fleet.crafts.iter().filter(|c| c.source == Source::Dji)
+}
+
+/// The photos that the page needs
+pub fn shown(crafts: &[Craft], sel: usize) -> impl Iterator<Item = &Craft> {
+    crafts.iter().filter(|c| c.source == Source::Dji).skip(first(sel)).take(SHOWN)
 }
 
 fn first(sel: usize) -> usize {
@@ -293,8 +298,9 @@ pub fn settings<'a>(h: &'a Home) -> Page<'a> {
             page.rows.extend(panels(h).map(|(_, f)| row(OVER, f)));
         }
     }
-    if home.field(FIELDS[1]).is_some_and(Field::is_on) {
-        page.rows.push(osd_page::row(OSD));
+    match home.field(FIELDS[1]) {
+        Some(strip) if strip.is_on() => page.rows.push(osd_page::row(OSD)),
+        strip => page.waits = strip.is_some(),
     }
     page
 }
@@ -329,7 +335,7 @@ mod tests {
             value: if on { "on" } else { "off" }.into(),
             ..Field::default()
         };
-        let home = Part { id: HOME.into(), fields: vec![field(SWITCH, on), field("dji_strip", true), field("dji_link", false)], ..Part::default() };
+        let home = Part { id: HOME.into(), fields: vec![field(SWITCH, on), field("dji_strip", true)], ..Part::default() };
         Home {
             parts: Parts { list: vec![home], known: true, ..Parts::default() },
             fleet: parse("craft=analog|R1|robin\ncraft=none||Mini\ncraft=none||Avata\n"),
@@ -384,14 +390,14 @@ mod tests {
     fn its_settings() {
         let h = with(true, false);
         let ids: Vec<i32> = settings(&h).rows.iter().map(|r| r.id).collect();
-        assert_eq!(ids, [FIELD, FIELD + 1, FIELD + 4, OSD]);
-        assert_eq!(press_settings(&h, FIELD + 4, Key::Right), [Wish::Set(0, vec![("dji_link".into(), "on".into())])]);
+        assert_eq!(ids, [FIELD, FIELD + 1, OSD]);
+        assert_eq!(press_settings(&h, FIELD + 1, Key::Right), [Wish::Set(0, vec![("dji_strip".into(), "off".into())])]);
         assert_eq!(press_settings(&h, OSD, Key::Ok), [Wish::Enter(Place::Osd, 4)]);
         assert_eq!(press_settings(&h, FIELD + 9, Key::Ok), []);
         let mut h = h;
         let panels = Field { kind: Kind::Switch, key: PANELS.1.into(), value: "on".into(), ..Field::default() };
         h.parts.list.push(Part { id: PANELS.0.into(), fields: vec![panels], ..Part::default() });
-        assert_eq!(settings(&h).rows.iter().map(|r| r.id).collect::<Vec<_>>(), [FIELD, FIELD + 1, OVER, FIELD + 4, OSD]);
+        assert_eq!(settings(&h).rows.iter().map(|r| r.id).collect::<Vec<_>>(), [FIELD, FIELD + 1, OVER, OSD]);
         assert_eq!(press_settings(&h, OVER, Key::Ok), [Wish::Set(1, vec![(PANELS.1.into(), "off".into())])]);
         assert!(crate::places::rows(&h).is_empty(), "one row, not a second one in General");
     }

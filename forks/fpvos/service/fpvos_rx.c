@@ -291,6 +291,7 @@ static void push_video_bytes(fpvos_rx *rx, const uint8_t *data, size_t len) {
 
 static void push_osd_bytes(fpvos_rx *rx, const uint8_t *data, size_t len) {
     if (!data || len == 0u) return;
+    if (rx->cfg.on_osd_bytes) rx->cfg.on_osd_bytes(data, len, rx->cfg.cb_ctx);
     const int fresh = ar8030_osd_push(&rx->osd, data, len);
     rx->stats.osd_screens = rx->osd.screen.count;
     rx->stats.air = rx->osd.air;
@@ -561,6 +562,7 @@ static int take_packet(fpvos_rx *rx, const uint8_t *data, size_t n, size_t parts
         for (size_t b = 8u * i; b < 8u * i + 8u; b++) v = v << 1 | (unsigned)(data[b] ^ rx->scrambler[b]);
         raw[i] = (uint8_t)v;
     }
+    if (n < 2u) return 0; /* never so short; without it gcc -fsanitize warns that raw may be unset */
     const size_t len = (size_t)raw[0] << 8 | raw[1];
     const size_t body = part - FPVOS_PART_HEADER - FPVOS_PART_CRC;
     for (size_t k = 0u; k < parts; k++) {

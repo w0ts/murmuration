@@ -42,7 +42,7 @@ assert n == 1
 pathlib.Path(sys.argv[2]).write_text("".join(l for l in text.splitlines(True) if not l.startswith("default-members")))
 PY
 # the demo's own changes. Each names the file and the text it looks for
-for change in steps rounds narrow wearer programs; do
+for change in rounds narrow wearer programs; do
     python3 "$here/web/$change.py" "$tree" || { echo "demo: web/$change.py does not fit this version any more: the place is named above. Mend it there" >&2; exit 1; }
 done
 

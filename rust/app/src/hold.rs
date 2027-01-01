@@ -1,36 +1,97 @@
-//! Back held stops the receiver (back.rs): from Home at once, from its picture or a panel over it with a question when its aircraft may be in the air.
+//! Back held stops the receiver (back.rs): from Home at once, from its picture or a panel over it with a question when its aircraft is armed.
 
 use home_pages::back::Step;
+use home_pages::channels::Source;
 use home_pages::home::Place;
+use home_ui::button::Press;
 use home_ui::{tg, Key};
 
 use crate::App;
+
+/// Behind the receivers' pictures: Raven's has -16, and those that decode it come before all of these
+const HURRIES: i32 = -10;
+/// The question has it for so long, from the last key on: it may wait for hours
+const ASKS_MS: i64 = 5000;
 
 impl App {
     pub(crate) fn hold_takes(&self) -> i64 {
         i64::from(self.fleet.hold) * 1000
     }
 
+    fn stops_here(&self) -> bool {
+        matches!(self.place, Place::Home | Place::Live | Place::Bar | Place::Hold) && !self.search.is_open()
+    }
+
     fn may_stop(&mut self) -> bool {
-        let here = matches!(self.place, Place::Home | Place::Live | Place::Bar | Place::Hold) && !self.search.is_open();
-        here && self.receive.receives() && self.act(|r, _, t, _| r.in_flight(t)) == Some(false)
+        self.stops_here() && self.receive.receives() && (self.flies() == Some(false) || self.receive.page_asks)
+    }
+
+    /// Something is armed. `None`: nobody knows
+    fn flies(&mut self) -> Option<bool> {
+        self.act(|r, _, t, _| r.in_flight(t))
+    }
+
+    /// What Back held stops now
+    fn stoppable(&self) -> Option<(Source, String)> {
+        self.receive.receives().then(|| (self.receive.running.source, self.engine.clone()))
     }
 
     /// Every round while Home is on the screen, and while a picture of ours hides it
     pub(crate) fn hold_tick(&mut self) {
-        if !self.receive.receives() && !self.backs.hold.is_down() {
+        self.backs.looked = true;
+        self.hold_look();
+        self.backs.of = self.stoppable();
+        self.backs.was_here = self.backs.of.is_some() && self.stops_here();
+        let asks = self.place == Place::Stop && self.now - self.receive.stop_asked_at < ASKS_MS;
+        self.hurry(self.backs.hold.counts() || asks);
+    }
+
+    /// At the end of every round. In one that was DJI's panel's or another program's nobody has looked: what Back did there was for them, and is
+    /// not kept for a receiver that starts later
+    pub(crate) fn hold_rest(&mut self) {
+        if std::mem::take(&mut self.backs.looked) {
             return;
         }
-        let down = self.back.is_down(self.now) == Some(true) || self.remote.down() == Some(Key::Back);
-        let (may, takes) = (down && self.may_stop(), self.hold_takes());
+        let press = self.back.look(self.now).fresh(self.now);
+        let takes = self.hold_takes();
+        self.backs.hold.look(self.now, press, false, takes);
+        (self.backs.of, self.backs.was_here) = (None, false);
+        self.hurry(false);
+    }
+
+    /// Raven leaves Home a look a second: before all that is less than the picture while a hold counts, and when the question comes
+    fn hurry(&mut self, hurries: bool) {
+        if self.backs.hurries != hurries {
+            self.backs.hurries = hurries;
+            if let Err(why) = tg::nice(if hurries { HURRIES } else { 0 }) {
+                tg::log('W', &format!("Back held: no more of the processor: {why}"));
+            }
+        }
+    }
+
+    fn hold_look(&mut self) {
+        let (of, awaited) = (self.stoppable(), self.backs.hold.is_awaited());
+        // also when none runs: a press is for what was there then
+        let mut press = self.back.look(self.now).fresh(self.now);
+        if press.down != Some(true) && self.remote.down() == Some(Key::Back) {
+            press = Press::from(true);
+        }
+        let down = press.down == Some(true);
+        // who is logged in is asked, and not refused, also with a drone armed
+        self.receive.page_asks |= (of.is_some() || awaited) && self.remote.down() == Some(Key::Back) && self.is_of_the_known();
+        // pressed since the last look, on a page that is gone now: that press was for it. And before this receiver ran: for something else
+        let is_of_here = of == self.backs.of && (press.since.is_none() && press.ended.is_none() || self.backs.was_here);
+        let may = is_of_here && (down || press.ended.is_some()) && self.may_stop();
+        let takes = self.hold_takes();
         let mut hold = self.backs.hold;
-        if let Some(gap) = hold.blind(self.now).filter(|_| down) {
+        if let Some(gap) = hold.blind(self.now, press).filter(|_| down) {
             tg::log('W', &format!("Back held: not looked at for {gap} ms, so it does not count"));
         }
-        if let Some((ms, seen)) = hold.too_short(self.now).filter(|_| !down) {
-            tg::log('I', &format!("Back held for {ms} ms, {seen} of them seen, of {takes}: nothing is stopped"));
+        let too_short = hold.too_short(self.now, press).filter(|_| !down);
+        let step = hold.look(self.now, press, may, takes);
+        if let Some((ms, seen)) = too_short.filter(|_| step != Step::Stops) {
+            tg::log('I', &format!("Back held for {ms} ms, {seen} of them count, of {takes}: nothing is stopped"));
         }
-        let step = hold.look(self.now, down, may, takes);
         self.backs.hold = hold;
         match step {
             Step::Nothing | Step::LetGo => {}
@@ -52,8 +113,10 @@ impl App {
     }
 
     fn held_long_enough(&mut self) {
-        let at_once = self.place == Place::Home || self.act(|r, _, t, _| r.is_safe_to_stop(t)) == Some(true);
-        tg::log('I', &format!("Back held: {}", if at_once { "the receiver is stopped" } else { "it may be in the air, so it asks" }));
+        let is_calm = !self.receive.page_asks || self.flies() == Some(false);
+        let at_once = is_calm && (self.place == Place::Home || self.act(|r, _, t, _| r.is_armed(t)) == Some(false));
+        tg::log('I', &format!("Back held: {}", if at_once { "the receiver is stopped" } else { "it asks" }));
+        self.receive.stop_asked_at = self.now;
         self.go(if at_once { Place::Home } else { Place::Stop }, 0);
         if at_once {
             self.stop();

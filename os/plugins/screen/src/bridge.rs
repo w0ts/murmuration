@@ -1,7 +1,7 @@
 //! PC Display's program (`mods/pcdisplay`): it has the hardware decoder, takes the screen and gives it back. It holds a lock
 //! while it runs. One that a service started is never pushed away by another one (`mods/pcdisplay/bridge/owner.h`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use rustix::process::{kill_process, Pid, Signal};
+use tg_receivers::modules::installed;
 
 /// It has this time twice: after a word, and after a signal. The second one is for when the core waits for us: it ends
 /// everything after 4 s.
@@ -29,7 +30,7 @@ pub struct Bridge {
 impl Bridge {
     pub fn goggles() -> Self {
         Bridge {
-            program: "/vendor/tinkerglass/current/mods/pcdisplay/bin/pcdisplay_bridge".into(),
+            program: installed(Path::new("/"), "mods/pcdisplay/bin/pcdisplay_bridge"),
             run: "/data/tinkerglass/run".into(),
             hurry: Arc::default(),
         }

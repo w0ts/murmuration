@@ -1,7 +1,9 @@
 //! What a visitor gets: a receiver's picture, and nothing else.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::*;
-use crate::feed::tests::{Goggles, CAMERA, OTHER, OTHERS, PICTURE, SECOND};
+use crate::feed::tests::{Goggles, CAMERA, MIXED, OTHER, OTHERS, PICTURE, SECOND};
 use crate::serve::VISITORS;
 
 const OURS: &str = "X-Goggles: 1\r\n";
@@ -20,7 +22,7 @@ fn visited(g: &Goggles, change: impl FnOnce(&mut Config)) -> Bench {
     config.idle = SOON;
     change(&mut config);
     Bench {
-        server: Server::start(config).unwrap(),
+        server: started(config).unwrap(),
         all,
     }
 }
@@ -50,7 +52,7 @@ fn once(b: &Bench, line: &str, headers: &str) -> (TcpStream, String) {
 }
 
 /// The next record. `None`: it has ended.
-fn next(stream: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
+fn next(stream: &mut impl Read) -> Option<(u8, Vec<u8>)> {
     let mut long = [0; 4];
     stream.read_exact(&mut long).ok()?;
     let mut all = vec![0; u32::from_le_bytes(long) as usize];
@@ -87,7 +89,7 @@ fn a_visitor_gets_nothing_but_the_page_and_the_video() {
     }
     let page = b.as_guest("GET /", "").body();
     assert!(page.contains("/video.js") && page.contains("href=\"/login\""));
-    let address = b.server.address.ip().to_string();
+    let address = b.at().ip().to_string();
     let private = [
         "Mia", "attic", "4a1f", "MP4", "token", "R5", "5806", &*address,
     ];
@@ -112,6 +114,7 @@ fn a_visitor_gets_nothing_but_the_page_and_the_video() {
         "/settings/ask",
         "/logs",
         "/mac-app",
+        "/mac-app/Murmuration-Screen-Mirroring.zip",
         "/about",
         "/login",
         "/f/a.MP4",
@@ -148,7 +151,7 @@ fn a_visitor_gets_nothing_but_the_page_and_the_video() {
     }
     for body in ["\npage", "\nkeys\nok", "\nset"] {
         let more = format!("{OURS}Content-Length: {}\r\n\r\n{body}", body.len());
-        let host = b.server.address;
+        let host = b.at();
         let post = format!("POST /settings/ask HTTP/1.1\r\nHost: {host}\r\n{more}");
         assert_eq!(rest(b.send(&post)).status(), "401");
     }
@@ -166,7 +169,7 @@ fn switched_off_all_is_as_before() {
         assert_eq!(got.status(), "401", "{path}");
         assert!(got.body().contains("href=\"/\">Log in"));
     }
-    for path in ["/video.js", "/video/live", "/login"] {
+    for path in ["/video/live", "/x"] {
         assert_eq!(
             b.ask(&format!("GET {path}"), OURS).status(),
             "404",
@@ -185,6 +188,7 @@ fn with_the_login_it_is_the_whole_page() {
         .body()
         .contains("href=\"/login\">Log in"));
     let goes = b.get("/login");
+    // a receiver runs with no video beside it: there is nothing to watch
     assert_eq!((goes.status(), goes.header("Location")), ("303", "/"));
     let without = visited(&g, |c| c.video = false);
     // but for the token, which is another one each time, and the page's address
@@ -207,7 +211,7 @@ fn with_the_login_it_is_the_whole_page() {
 fn not_for_the_pages_of_others() {
     let g = Goggles::new("foreign");
     let b = visited(&g, |_| {});
-    let port = b.server.address.port();
+    let port = b.at().port();
     let of = |path: &str, host: &str, more: &str| {
         let head = format!("GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\n{OURS}{more}\r\n");
         rest(b.send(&head)).status().to_string()
@@ -253,6 +257,328 @@ fn the_receivers_picture_comes_and_nothing_with_it() {
     drop((video, whole));
     // nobody is there: nothing is made
     b.hears(Event::Watched(0));
+}
+
+/// Small pictures and panels are the goggles view: the cable gets them, a guest of a trusted network does not.
+#[test]
+fn a_guest_gets_no_small_pictures() {
+    let g = Goggles::new("still");
+    let b = visited(&g, |c| {
+        let folder = c.cable.as_ref().unwrap().parent().unwrap();
+        fs::write(folder.join("wifi"), HOME).unwrap();
+        let socket = wifi_in(folder);
+        c.trusted = Some(Trusted {
+            socket,
+            network: Some(1),
+        });
+    });
+    for path in ["/screen/live", "/screen/film", "/watch/goggles-view/film"] {
+        let got = b.as_guest(&format!("GET {path}"), OURS);
+        assert_eq!((got.status(), &*got.body()), ("503", "Password needed"));
+    }
+    let mut cable = super::link::cable(&b, "/screen/live", OURS);
+    until(&mut cable, b'P');
+    until(&mut cable, b'O');
+}
+
+/// All records of one kind that come until then: the row of each strip, and what is in it.
+fn of_kind(stream: &mut impl Read, wanted: u8, until: Instant) -> Vec<(u16, Vec<u8>)> {
+    let mut all = vec![];
+    while Instant::now() < until {
+        match next(stream) {
+            Some((kind, data)) if kind == wanted => {
+                all.push((u16::from_le_bytes([data[4], data[5]]), data[6..].to_vec()));
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
+    all
+}
+
+/// Home's panels are apart from the receiver's picture: small and often that one, and they only when they change
+#[test]
+fn beside_a_receiver_the_panels_come_by_themselves() {
+    let g = Goggles::new("apart");
+    let b = visited(&g, |_| {});
+    let mut cable = super::link::cable(&b, "/screen/live", OURS);
+    // the panel's 1280 x 720 are its quarter in the picture, and its half over it
+    let first = until(&mut cable, b'P');
+    assert_eq!(first[..4], [320u16, 180].map(u16::to_le_bytes).concat());
+    let first = until(&mut cable, b'O');
+    assert_eq!(first[..4], [640u16, 360].map(u16::to_le_bytes).concat());
+    // the picture changes all the time, the panels do not
+    let change = |g: &Goggles, n: u64| g.shows([PICTURE, SECOND][n as usize % 2]);
+    of_kind(
+        &mut cable,
+        b'O',
+        Instant::now() + Duration::from_millis(500),
+    );
+    let is_over = Arc::new(AtomicBool::new(false));
+    let g = Arc::new(g);
+    let (goes, ends) = (g.clone(), is_over.clone());
+    let video = std::thread::spawn(move || {
+        for n in 0.. {
+            if ends.load(Ordering::Relaxed) {
+                break;
+            }
+            change(&goes, n);
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    });
+    let panels = of_kind(&mut cable, b'O', Instant::now() + Duration::from_secs(2));
+    assert_eq!(panels.len(), 0);
+    // a key press: the panel is there soon, though the picture goes on
+    g.menus(90);
+    g.draws_menus();
+    let begun = Instant::now();
+    until(&mut cable, b'O');
+    assert!(
+        begun.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        begun.elapsed()
+    );
+    is_over.store(true, Ordering::Relaxed);
+    video.join().unwrap();
+    // the receiver is gone: all of it in one again, and nothing is left over it
+    let radio = g.all.path("data/tinkerglass/run/analog/radio");
+    fs::remove_file(radio).unwrap();
+    let begun = Instant::now();
+    loop {
+        let whole = until(&mut cable, b'P');
+        if whole[..2] == (1280u16 / 2).to_le_bytes() {
+            break;
+        }
+        assert!(begun.elapsed() < SOON);
+    }
+    let cleared = until(&mut cable, b'O');
+    assert_eq!(cleared.len(), 6, "nothing in it");
+}
+
+/// Analog draws into the picture that is on the panel already: the display says nothing of it. So many first strips came a second.
+fn seen_in_one_place(name: &str, connect: impl FnOnce(&Bench) -> Box<dyn Read>) -> f32 {
+    const TIME: Duration = Duration::from_secs(3);
+    let g = Arc::new(Goggles::new(name));
+    let b = visited(&g, |_| {});
+    let mut stream = connect(&b);
+    // a visitor gets the first one only when the receiver has put up a second one
+    until(&mut stream, b'P');
+    g.draws.store(false, Ordering::Relaxed);
+    let is_over = Arc::new(AtomicBool::new(false));
+    let (goes, ends) = (g.clone(), is_over.clone());
+    let receiver = std::thread::spawn(move || {
+        for n in 0u8.. {
+            if ends.load(Ordering::Relaxed) {
+                break;
+            }
+            goes.paint(PICTURE, 40 + n % 100);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let all = of_kind(&mut stream, b'P', Instant::now() + TIME);
+    is_over.store(true, Ordering::Relaxed);
+    receiver.join().unwrap();
+    all.iter().filter(|(top, _)| *top == 0).count() as f32 / TIME.as_secs_f32()
+}
+
+#[test]
+fn a_receiver_that_draws_into_one_place_is_seen_moving() {
+    let rate = seen_in_one_place("place", |b| {
+        Box::new(super::link::cable(b, "/screen/live", OURS))
+    });
+    assert!(rate >= 4.0, "{rate} a second");
+}
+
+/// A visitor has less of the processor, but does not wait for the display's word either
+#[test]
+fn a_visitor_sees_it_moving_too() {
+    let rate = seen_in_one_place("place-visit", |b| Box::new(stream(b, VIDEO, OURS)));
+    assert!(rate >= 2.0, "{rate} a second");
+}
+
+/// Something moves in the panels all the time: they come twice a second, five times after a press of a button, and the picture goes on
+#[test]
+fn panels_that_always_move_leave_room() {
+    let g = Arc::new(Goggles::new("moves"));
+    g.all
+        .write("sys/class/input/event0/device/name", b"gpio_keys\n");
+    g.all.write("dev/input/event0", b"");
+    let b = visited(&g, |_| {});
+    let mut cable = super::link::cable(&b, "/screen/live", OURS);
+    until(&mut cable, b'O');
+    let is_over = Arc::new(AtomicBool::new(false));
+    let (goes, ends) = (g.clone(), is_over.clone());
+    let home = std::thread::spawn(move || {
+        for n in (0..=255u8).cycle() {
+            if ends.load(Ordering::Relaxed) {
+                break;
+            }
+            goes.menus(100 + n % 100);
+            goes.paint(PICTURE, 40 + n % 100);
+            goes.draws_menus();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let mut count = |presses: bool| {
+        let (mut panels, mut pictures) = (0, 0);
+        let begun = Instant::now();
+        while begun.elapsed() < Duration::from_secs(3) {
+            if presses {
+                let mut event = [0; 24];
+                event[16] = 1;
+                let file = g.all.path("dev/input/event0");
+                let mut file = fs::File::options().append(true).open(file).unwrap();
+                file.write_all(&event).unwrap();
+            }
+            match next(&mut cable).unwrap() {
+                (b'O', data) if data[4..6] == [0, 0] => panels += 1,
+                (b'P', data) if data[4..6] == [0, 0] => pictures += 1,
+                _ => {}
+            }
+        }
+        (panels, pictures)
+    };
+    let (calm, pressed) = (count(false), count(true));
+    is_over.store(true, Ordering::Relaxed);
+    home.join().unwrap();
+    assert!((3..=7).contains(&calm.0) && calm.1 >= 9, "{calm:?}");
+    assert!(
+        (9..=17).contains(&pressed.0) && pressed.1 >= 9,
+        "{pressed:?}, {calm:?}"
+    );
+}
+
+/// DJI's drone is armed and no receiver runs: the display says when something was drawn, so it is not looked at all the time
+#[test]
+fn with_djis_drone_armed_nothing_is_made_that_was_not_drawn() {
+    let g = Goggles::new("armed");
+    g.draws.store(false, Ordering::Relaxed);
+    g.layer(OTHER);
+    fs::remove_dir_all(g.all.path("data/tinkerglass/run/analog")).unwrap();
+    g.dji("linked=1\narmed=1\nlost=0\nlosses=1");
+    let b = visited(&g, |c| c.look = Duration::from_millis(100));
+    let mut cable = super::link::cable(&b, "/screen/live", OURS);
+    until(&mut cable, b'P');
+    std::thread::sleep(Duration::from_millis(500));
+    let (begun, mut light, mut first) = (Instant::now(), 0, 0);
+    while begun.elapsed() < Duration::from_secs(4) {
+        light = (light + 40) % 200;
+        g.paint(PICTURE, 40 + light);
+        let (kind, strip) = next(&mut cable).unwrap();
+        first += usize::from(kind == b'P' && strip[4..6] == [0, 0]);
+    }
+    // it looks once a second all the same
+    assert!((1..=6).contains(&first), "{first}");
+}
+
+/// The receiver's video, where the sharing service lets it go: nothing small beside it but what lies over it
+#[test]
+fn over_the_receivers_video_come_only_the_panels() {
+    use crate::testing::{both, Studio};
+    use plugin_share::rules::Mode;
+    let g = Goggles::new("laid");
+    let studio = Arc::new(Studio::default());
+    let share = g.all.shares(g.all.path(""), studio);
+    g.all.set_all(both(Mode::Password, Mode::Password));
+    g.put(
+        "proc/meminfo",
+        "MemAvailable: 60000 kB
+",
+    );
+    g.put(
+        "sys/devices/platform/soc/f8100000.apb/f8046000.omc/temp0",
+        "54000
+",
+    );
+    g.put(
+        "data/tinkerglass/run/share/bench",
+        "this-start analog feed 160
+",
+    );
+    // where Analog itself notes it
+    fs::remove_dir_all(g.all.path("data/tinkerglass/run/analog")).unwrap();
+    g.put("data/tinkerglass/data/analog/radio", "this-start\n");
+    let source = g.all.feeds();
+    let b = visited(&g, |c| {
+        c.share = share;
+        c.look = Duration::from_millis(30);
+    });
+    let mut cable = super::link::cable(&b, "/screen/film", OURS);
+    let is_over = Arc::new(AtomicBool::new(false));
+    let ends = is_over.clone();
+    let video = std::thread::spawn(move || {
+        while !ends.load(Ordering::Relaxed) {
+            super::link::send_feed(&source, "feed");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    });
+    let said = until(&mut cable, b'S');
+    assert_eq!(said[4], 2, "something comes over it");
+    until(&mut cable, b'O');
+    // the page is told, but not while its panels cannot be shown: nobody presses what he does not see
+    let page = |stream: &mut UnixStream| String::from_utf8(until(stream, b'N')).unwrap();
+    g.put("data/tinkerglass/run/home/shown", "7");
+    assert_eq!(page(&mut cable), "7");
+    g.put(MIXED, "");
+    assert_eq!(until(&mut cable, b'O').len(), 6);
+    assert_eq!(page(&mut cable), "");
+    fs::remove_file(g.all.path(MIXED)).unwrap();
+    assert!(until(&mut cable, b'O').len() > 6);
+    assert_eq!(page(&mut cable), "7");
+    // the panels are all there: from now on only the video, and a panel that is drawn anew
+    let kinds = |stream: &mut UnixStream, time: u64| {
+        let begun = Instant::now();
+        let mut all = vec![];
+        while begun.elapsed() < Duration::from_millis(time) {
+            all.push(next(stream).unwrap().0);
+        }
+        all
+    };
+    kinds(&mut cable, 500);
+    let rest = kinds(&mut cable, 1500);
+    let text = String::from_utf8_lossy(&rest);
+    assert!(text.contains('V') && !text.contains(['P', 'O']), "{text}");
+    g.menus(90);
+    g.draws_menus();
+    let begun = Instant::now();
+    until(&mut cable, b'O');
+    assert!(
+        begun.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        begun.elapsed()
+    );
+    // also when its own drone flies
+    g.put("data/tinkerglass/data/analog/flying", "");
+    g.says("signal=3\n", "signal=3\narmed=1\n");
+    kinds(&mut cable, 1500);
+    g.menus(120);
+    g.draws_menus();
+    let begun = Instant::now();
+    assert!(until(&mut cable, b'O').len() > 6);
+    assert!(
+        begun.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        begun.elapsed()
+    );
+    // who wants only the receiver's picture gets nothing over it
+    let mut alone = super::link::cable(&b, "/screen/feed", OURS);
+    assert_eq!(until(&mut alone, b'S')[4], 1);
+    let rest = kinds(&mut alone, 1000);
+    assert!(rest.contains(&b'V') && !rest.contains(&b'O'));
+    is_over.store(true, Ordering::Relaxed);
+    video.join().unwrap();
+}
+
+/// The next one of this kind, without its letter.
+fn until(stream: &mut impl Read, wanted: u8) -> Vec<u8> {
+    let begun = Instant::now();
+    while let Some((kind, data)) = next(stream) {
+        if kind == wanted {
+            return data;
+        }
+        assert!(begun.elapsed() < SOON, "no {}", wanted as char);
+    }
+    panic!("it has ended");
 }
 
 #[test]
@@ -411,7 +737,7 @@ fn the_end_of_the_server_is_the_end_of_the_video() {
 fn a_trusted_network_and_the_cable_have_the_whole_page() {
     let g = Goggles::new("trusted");
     let b = visited(&g, |_| {});
-    let page = over_cable(&b, "GET /", CABLE, "");
+    let page = over_cable(&b, "GET /", BY_ADB, "");
     assert!(page.status() == "200" && page.body().contains("home.js"));
     let b = trusting("t-video", |c| c.video = true);
     assert!(b.as_guest("GET /", "").body().contains("home.js"));

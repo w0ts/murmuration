@@ -20,7 +20,17 @@
  *   layout|data|boot_so <value>        not used here
  *
  * Unknown record types, duplicates, bad paths or missing references make the
- * whole index invalid. SPDX-License-Identifier: AGPL-3.0-or-later */
+ * whole index invalid.
+ *
+ * A module's list (modules.h) has the same records and these; paths are inside its own folder, it has no
+ * loader, no tgd and no boot_rc, and a record this tgd does not know is skipped: one that must not be
+ * skipped comes with a higher number to need.
+ *
+ *   tinkerglass-module 1
+ *   needs <name> <number>                the lowest that will do
+ *   offers <name> <number> <oldest>      the number it has, and the oldest it still serves
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later */
 #ifndef INDEX_H
 #define INDEX_H
 
@@ -60,6 +70,12 @@ typedef struct {
     char rc[TG_LIMIT_MAX_PATH + 1];   /* empty: no boot start */
 } idx_t;
 
+/* What a module needs and offers. */
+#define IDX_MAX_APIS 8
+typedef struct { char name[32]; int number, oldest; } idx_api;
+typedef struct { int nneeds, noffers; idx_api needs[IDX_MAX_APIS], offers[IDX_MAX_APIS]; } idx_apis;
+
+#define IDX_MODULE_HEADER "tinkerglass-module"
 #ifdef TG_FLAT
 #define IDX_HEADER "tinkerglass-flat"
 #define IDX_LOADER TG_FLAT_LOADER
@@ -74,6 +90,10 @@ typedef struct {
 int idx_load(idx_t *x, const char *path, char *err, int errlen);
 /* idx_load without the SDK check: for reading what an install of any version is (status). */
 int idx_read(idx_t *x, const char *path, char *err, int errlen);
+/* A module's list, with the SDK check of idx_load. */
+int idx_load_module(idx_t *x, idx_apis *a, const char *path, char *err, int errlen);
+/* "<name> <number>[ <oldest>]" of a needs (n 2) or offers (n 3) record. 0 ok. */
+int idx_api_parse(char *const *tok, int n, idx_api *out);
 void idx_free(idx_t *x);
 const idx_file *idx_find(const idx_t *x, const char *relpath);
 /* The SELinux context for a label key, or NULL */

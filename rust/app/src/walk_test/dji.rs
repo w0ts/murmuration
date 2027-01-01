@@ -4,12 +4,12 @@
 use super::*;
 
 const PAGES: [Place; 3] = [Place::Dji, Place::DjiPair, Place::DjiSettings];
-const FILE: &str = "vendor/tinkerglass/current/settings";
+pub(super) const FILE: &str = "vendor/tinkerglass/current/settings";
 
 const KEPT: &str = "data/tinkerglass/config/home.conf";
 
 /// As on the goggles: off as delivered, and what the user has chosen is kept in another file
-fn switch(w: &World, on: bool) {
+pub(super) fn switch(w: &World, on: bool) {
     let text = fs::read_to_string(w.0.join(FILE)).unwrap();
     let others: String = text.lines().filter(|l| !l.contains("dji_receiver")).map(|l| format!("{l}\n")).collect();
     w.put(FILE, &(others + "bool\thome\tdji_receiver\t0\tExtended DJI mode\nlive\thome\tdji_receiver\n"));

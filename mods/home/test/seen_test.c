@@ -1,4 +1,4 @@
-/* Which paired aircraft is on, whose it is, and what DJI's link says. SPDX-License-Identifier: AGPL-3.0-or-later */
+/* What DJI's link says, and the id of the aircraft on it. What Home makes of an id: rust/home/src/seen.rs. SPDX-License-Identifier: AGPL-3.0-or-later */
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -6,13 +6,10 @@
 #include "dji_id.h"
 #include "dji_say.h"
 #include "ground.h"
-#include "seen.h"
 #include "status.h"
 
 static int g_n, g_bad;
 #define CHECK(x) do { g_n++; if (!(x)) { g_bad++; printf("%s:%d: %s\n", __FILE__, __LINE__, #x); } } while (0)
-#define FPV "boot=b1 seq=7 source=fpvos\n"
-#define ONE "seen id=a1b2 channel=CH 15 mhz=5839 dbm=-60 age_ms=80 state=free name=\n"
 
 /* linked, lost, armed: and what each means for the radio */
 static ground of(const dji_track *t, int lost_ok) {
@@ -382,10 +379,11 @@ static void serials(void) {
     dji_id_of(key, SN, c);
     CHECK(strlen(a) == 17 && a[0] == 'd' && strcmp(a, b) && strcmp(a, c) && !strstr(a, "1581"));
     dji_seen_say(text, sizeof text, "b1", a);
-    const seen_list l = seen_parse(text, "b1");
-    CHECK(l.whole && l.n == 1 && l.src == SRC_DJI && l.seq == 0 && !strcmp(l.id[0], a) && !strstr(text, SN));
+    char must[256];                                                             /* as seen.rs reads it */
+    snprintf(must, sizeof must, "boot=b1 seq=0 source=none\nseen id=%s channel=- mhz=0 dbm=- age_ms=0 state=busy name=\nend=ok listened_ms=0\n", a);
+    CHECK(!strcmp(text, must) && !strstr(text, SN));
     dji_seen_say(text, sizeof text, "b1", "");
-    CHECK(seen_parse(text, "b1").whole && seen_parse(text, "b1").n == 0);
+    CHECK(!strcmp(text, "boot=b1 seq=0 source=none\nend=nothing listened_ms=0\n"));
 }
 
 static void secrets(const char *dir) {
@@ -400,43 +398,56 @@ static void secrets(const char *dir) {
     CHECK(dji_key_load(p, a) == -1);                                            /* it cannot be kept: no secret */
 }
 
+/* Only one that was surely armed when its link went locks anything. Seen: a drone that is linked with picture, motors off, switched off */
+static void sure(void) {
+    enum { MINI = 126 };
+    int64_t now = 1000;
+    char text[DJI_SAY_MOST];
+    dji_track t = look(look(look(dji_track_again(0, 0, 0, 0, 0), 0, MINI, 1, 0, &now, 1000), 1, MINI, 0, 0, &now, 5000), 0, MINI, 1, 0, &now, 20000);
+    dji_say(text, sizeof text, "b1", 77, &t, MINI, 0, "");
+    CHECK(strstr(text, "linked=0\narmed=-1\nlost=1\naloft=0\nlosses=1\nunit=0\nowes=1\ntype=126\naircraft=Mini 4 Pro\n"));
+    /* its motors were on when the link went */
+    now += 250;
+    t = dji_track_wait(dji_track_step(t, 1, 1, now), MINI, 0, 0, now);
+    CHECK(t.aloft == 0);
+    t = look(t, 0, MINI, 1, 0, &now, 3600000);
+    CHECK(t.armed == -1 && t.lost == 2 && t.aloft == 2);
+    CHECK(look(t, 0, MINI, 1, 1, &now, 500).aloft == 2);                        /* the answer to the loss before */
+    CHECK(look(t, 0, MINI, 1, 2, &now, 500).aloft == 0);
+    CHECK(look(t, 1, MINI, 0, 0, &now, 500).aloft == 0);                        /* the link is back */
+    CHECK(look(t, -1, MINI, 0, 0, &now, 500).aloft == 2);                       /* DJI's UI stands still */
+    /* DJI's UI starts again: beside an armed one, after a loss, and beside one that was not */
+    CHECK(dji_track_aloft(dji_track_again(1, 0, 1, 0, 0), 1, 0).aloft == 2);
+    CHECK(dji_track_aloft(dji_track_again(0, 2, 2, 0, 2), -1, 2).aloft == 2);
+    CHECK(dji_track_aloft(dji_track_again(1, 0, 1, 0, 0), -1, 0).aloft == 0);
+    CHECK(dji_track_aloft(dji_track_again(0, 0, 0, 0, 0), 0, 0).aloft == 0);
+    /* no answer: whether one was linked at its last sure word */
+    #define SAYS_WAS(t) (dji_say(text, sizeof text, "b1", 77, &(t), MINI, 0, ""), strstr(text, "was=1\n") != NULL)
+    dji_track w = look(dji_track_again(0, 0, 0, 0, 0), -1, MINI, 0, 0, &now, 500);
+    CHECK(!SAYS_WAS(w));                                                        /* never since power-on */
+    w = look(look(w, 1, MINI, 0, 0, &now, 500), -1, MINI, 0, 0, &now, 500);
+    CHECK(SAYS_WAS(w) && w.lost == 1 && !w.aloft);
+    w = look(w, 0, MINI, 0, 0, &now, 500);
+    CHECK(!SAYS_WAS(w));
+    w = look(w, -1, MINI, 0, 0, &now, 500);
+    CHECK(!SAYS_WAS(w) && w.lost == 1);                                         /* surely gone, and then no answer */
+    w = dji_track_was(dji_track_again(1, 0, 1, 0, 0), 1, 0);
+    CHECK(SAYS_WAS(w));                                                         /* DJI's UI starts again beside one */
+    w = dji_track_was(dji_track_again(-1, 1, 1, 0, 1), -1, 1);
+    CHECK(SAYS_WAS(w));
+    w = dji_track_was(dji_track_again(0, 1, 1, 0, 1), 0, 0);
+    CHECK(!SAYS_WAS(w));
+    /* an air unit that does not come back: the loss ends, and this with it */
+    now += 250;
+    t = dji_track_wait(dji_track_step(dji_track_again(0, 0, 0, 0, 0), 1, 1, now), O4, 0, 0, now);
+    t = look(t, 0, O4, 1, 0, &now, 1000);
+    CHECK(t.lost == 1 && t.aloft == 1);
+    t = look(t, 0, O4, 1, 0, &now, DJI_GONE_MS + 1000);
+    CHECK(t.lost == 0 && t.aloft == 0);
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
-    const seen_list l = seen_parse(FPV ONE "end=ok listened_ms=900\n", "b1");
-    CHECK(l.whole && l.n == 1 && l.src == SRC_FPVOS && l.seq == 7 && !strcmp(l.id[0], "a1b2"));
-    CHECK(!seen_parse(FPV ONE, "b1").whole);                                    /* still being looked for */
-    CHECK(!seen_parse(FPV ONE "end=failed listened_ms=0\n", "b1").whole);
-    CHECK(!seen_parse(FPV ONE "end=ok listened_ms=900\n", "b2").whole);         /* another power-on */
-    CHECK(!seen_parse("", "").whole && !seen_parse("nonsense", "b1").whole);
-    const seen_list none = seen_parse(FPV "end=nothing listened_ms=2000\n", "b1");
-    CHECK(none.whole && none.n == 0);
-
-    const fleet f = fleet_parse("craft=none||mini\ncraft=fpvos|CH 15|Martin\n");
-    CHECK(!seen_has(&l, &f.c[1]));
-    const fleet g = seen_bind(&f, &l);                                      /* the only fpvOS one */
-    CHECK(!strcmp(g.c[1].id, "a1b2") && seen_has(&l, &g.c[1]) && !seen_has(&l, &g.c[0]) && !seen_has(&none, &g.c[1]));
-    const fleet two = fleet_parse("craft=fpvos|CH 15|a\ncraft=fpvos|CH 24|b\n"), t = seen_bind(&two, &l);
-    CHECK(!t.c[0].id[0] && !t.c[1].id[0]);                                      /* which one? not guessed */
-
-    const seen_list d = seen_parse("boot=b1 seq=0 source=none\nseen id=S1 channel=- mhz=0 dbm=- age_ms=0 state=busy name=\nend=ok listened_ms=0\n", "b1");
-    CHECK(d.whole && d.src == SRC_DJI);
-    CHECK(!seen_bind(&f, &d).c[0].id[0]);                                       /* linked, but the user did not say who it is */
-    CHECK(seen_who(&f, &d, -1) == 0 && seen_who(&f, &l, -1) == -1 && seen_who(&f, &none, -1) == -1);
-    const fleet m = seen_tie(&f, 0, "S1", 1), no = seen_tie(&f, 0, "S1", 0);
-    CHECK(!strcmp(m.c[0].id, "S1") && seen_who(&m, &d, -1) == -1);
-    CHECK(!no.c[0].id[0] && seen_who(&no, &d, 0) == -1);                        /* asked about once */
-    const seen_list e = seen_parse("boot=b1 seq=0 source=none\nseen id=S2 channel=-\nend=ok listened_ms=0\n", "b1");
-    CHECK(seen_who(&m, &e, 0) == -1 && seen_who(&no, &e, -1) == 0);             /* a second aircraft does not take the first one's place */
-    const fleet p = fleet_parse("craft=analog|R5|x\ncraft=none||a\ncraft=none||b\n");
-    CHECK(seen_who(&p, &d, -1) == 1 && seen_who(&p, &d, 2) == 2 && seen_who(&p, &d, 0) == 1 && seen_who(&p, &d, 99) == 1);
-    const seen_list pair = seen_parse("boot=b1 seq=0 source=none\nseen id=S1 channel=-\nseen id=S2 channel=-\nend=ok listened_ms=0\n", "b1");
-    CHECK(seen_who(&p, &pair, -1) == -1);                                       /* two at once: DJI has one */
-    CHECK(!strcmp(seen_tie(&p, 99, "S1", 1).c[1].id, ""));
-
-    craft c = { .later = 5000 };
-    CHECK(seen_later(&c, 4000) && !seen_later(&c, 5000));
-    CHECK(!seen_later(&c, 5000 - SEEN_LATER_S - 1));                            /* the clock was set back */
-
     char text[DJI_SAY_MOST];
     dji_track k = { .linked = 1, .armed = 0 };
     dji_say(text, sizeof text, "b1", 77, &k, 152, 60, "d0123456789abcdef");
@@ -454,6 +465,7 @@ int main(int argc, char **argv) {
     secrets(argv[1]);
     answers(argv[1]);
     waits();
+    sure();
     lives();
     CHECK(dji_bars(0) == 0 && dji_bars(1) == 1 && dji_bars(75) == 3 && dji_bars(76) == 4 && dji_bars(100) == 4);
     printf("%d checks, %d failed\n", g_n, g_bad);

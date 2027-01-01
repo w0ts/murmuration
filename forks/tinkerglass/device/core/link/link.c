@@ -55,6 +55,7 @@
  * Host test builds (-DTG_HOST) put every device path under $TG_ROOT (tgc_path).
  */
 #include "link_internal.h"
+#include "armed.h"
 
 #define MAX_ENTRIES 32
 #define MAX_ARGS_TOTAL 12
@@ -114,7 +115,7 @@ static int version_dir(char *out, size_t n) {
 static int load_entries(entry *e, int max) {
     char path[TGC_PATH_MAX], dir[TGC_PATH_MAX];
     if (version_dir(dir, sizeof dir) < 0) return 0;
-    snprintf(path, sizeof path, "%s/%s", dir, TG_FILE_MENU);
+    if (!tgc_modules_list(path, sizeof path, TG_FILE_MENU)) snprintf(path, sizeof path, "%s/%s", dir, TG_FILE_MENU);
     FILE *f = fopen(path, "re");
     if (!f) return 0;
     char line[1024];
@@ -131,7 +132,9 @@ static int load_entries(entry *e, int max) {
         char *dot = strrchr(x->mod, '.');          /* mod id: the entry id before its last '.' */
         if (dot) *dot = 0;
         snprintf(x->label, sizeof x->label, "%s", field[2]);
-        snprintf(x->run, sizeof x->run, "%s/%s", dir, field[5]);
+        char at[TGC_PATH_MAX];
+        if (!strncmp(tgc_installed(at, sizeof at, field[5]), TGC_PATH_MODULES "/", strlen(TGC_PATH_MODULES "/"))) tgc_path(x->run, sizeof x->run, at);
+        else snprintf(x->run, sizeof x->run, "%s/%s", dir, field[5]);
     }
     fclose(f);
     return n;
@@ -456,11 +459,18 @@ static void do_set_config(const tinkerglass_control_v1_SetConfig *q, response *r
     }
     const char *keys[32], *vals[32];
     pb_size_t n = q->values_count > 32 ? 32 : q->values_count;
-    for (pb_size_t i = 0; i < n; i++) { keys[i] = q->values[i].key; vals[i] = q->values[i].value; }
+    int ends = 0;       /* applied now, one of them may reload the UI */
+    for (pb_size_t i = 0; i < n; i++) {
+        keys[i] = q->values[i].key; vals[i] = q->values[i].value;
+        tgc_cfg_field f;
+        ends |= q->apply && tgc_cfg_field_get(q->mod, keys[i], &f) && !f.live;
+    }
+    if (ends && refused_armed(r)) return;
     int reload = 0;
     char bad[TGC_CFG_KEY];
     if (tgc_cfg_set(q->mod, (int)n, keys, vals, &reload, bad, sizeof bad) < 0) {
         if (bad[0]) set_msg(r, tinkerglass_control_v1_Code_CODE_NOT_FOUND, "%s has no setting \"%s\"", q->mod, bad);
+        else if (errno == EILSEQ) set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "a value for %s is not plain text", q->mod);
         else set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "cannot save the settings of %s: %s", q->mod, strerror(errno));
         return;
     }
@@ -478,6 +488,7 @@ static void do_set_config(const tinkerglass_control_v1_SetConfig *q, response *r
 }
 
 static void do_reload(response *r) {
+    if (refused_armed(r)) return;
     if (request_reload() < 0) {
         if (errno == ESRCH) set_msg(r, tinkerglass_control_v1_Code_CODE_NO_UI, "no session runs: start the mods");
         else set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "cannot request the reload: %s", strerror(errno));
@@ -741,7 +752,7 @@ static void *say_closing(void *arg) {
     ev.which_body = tinkerglass_control_v1_Event_closing_tag;
     snprintf(ev.body.closing.reason, sizeof ev.body.closing.reason, "the server stops (the session stops or restarts)");
     send_event(f, &ev);
-    atomic_store(&f->greeted, 0);
+    greet(f, 0);
     return NULL;
 }
 
@@ -749,7 +760,7 @@ static void closing_all(void) {
     for (int i = 0; i < NIF; i++) {
         pthread_t t;
         if (!atomic_load(&g_if[i].greeted) || pthread_create(&t, NULL, say_closing, &g_if[i]) != 0) {
-            atomic_store(&g_if[i].greeted, 0);
+            greet(&g_if[i], 0);
             continue;
         }
         pthread_detach(t);
@@ -809,6 +820,7 @@ static int iface_init(iface *f, int n, const char *name) {
     pthread_cond_init(&f->qcv, NULL);
     pthread_mutex_init(&f->smu, NULL);
     pthread_mutex_init(&f->lmu, NULL);
+    pthread_mutex_init(&f->used_mu, NULL);
     for (int i = 0; i < STREAMS_MAX; i++) atomic_init(&f->streams[i].fd, -1);
     f->q = malloc(QUEUE * sizeof *f->q);
     return f->q ? 0 : -1;
@@ -907,6 +919,7 @@ static int serve_socket(const char *name) {
     int started = pthread_create(&f->ev_thread, NULL, event_thread, f) == 0 ? 1 << NIF : 0;
     atomic_store(&f->done, 1);
     serve(f);
+    greet(f, 0);
     g_term = 1;
     wake_and_wait(started);
     return 0;
@@ -943,6 +956,7 @@ int main(int argc, char **argv) {
         _exit(1);
     }
     lg('I', "started (protocol %d, build %s)", PROTOCOL, TG_BUILD_VERSION);
+    used_sweep();
 
     int started = 0;
     for (int i = 0; i < NIF; i++) {
@@ -957,7 +971,10 @@ int main(int argc, char **argv) {
             atomic_store(&g_if[i].ev_done, 1);
         } else started |= 1 << (i + NIF);
     }
-    while (!g_term) tgc_sleep_ms(200);
+    while (!g_term) {
+        tgc_sleep_ms(200);
+        for (int i = 0; i < NIF; i++) used_look(&g_if[i]);
+    }
     closing_all();
     wake_and_wait(started);
     lg('I', "stopped");

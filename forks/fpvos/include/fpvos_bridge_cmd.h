@@ -27,6 +27,7 @@
 #define FPVS_TX_PWR_OP_SET     2u
 #define FPVS_TX_PWR_OP_CAL_SET 3u
 #define FPVS_TX_PWR_OP_LOOPBACK 4u
+#define FPVS_TX_PWR_OP_ANT_SW  5u
 #define FPVS_SCHED_OP_CONFIG   1u
 #define FPVS_SCHED_OP_START    2u
 #define FPVS_SCHED_OP_ANCHOR   3u

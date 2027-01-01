@@ -16,19 +16,36 @@ assets/*.jpg                 the pictures of mods/background
 
 The finished program also has tinkerglass's drawing toolkit (device/lib/ui), its SDK and its common runtime in it.
 
+The HUD in fpvOS's look is a program of its own (home_hud):
+
+hud/authors/                 the HUD of tinkerglass-mod-fpvos v0.2.0-beta.1, AGPL-3.0-or-later, with parts of fpvOS's kestrel-gnd
+                             (https://github.com/gehee/kestrel-gnd), GPL-3.0-only (assets/LICENSE-GPL3.txt). Their notice:
+                             hud/authors/NOTICE. Changed on 31 December 2026: hud/authors/hook.patch is the whole change
+assets/hud_*.tgf             its letters, SIL Open Font License 1.1: assets/hud_font_OFL.txt
+
 Learned from other projects, all AGPL-3.0-or-later:
 
 preload/dji.c                where DJI's UI keeps the chosen aircraft: tinkerglass-mod-aircraft-list, by Zuim. The names of DJI's
                              functions for link and motors are also used by tinkerglass-mod-qol (by 0x796935) and by fpvOS
                              (preload/stock_osd.c); some short lines around them are the same
-ui/channels.c                the channels, as Analog, Raven, fpvOS and OpenOFDM have them
+preload/recorder.c, rec_files.c
+                             built on record.c of tinkerglass-mod-analog (MacieGx, LeoArs06 and others), with the times of
+                             OpenOFDM's record.c and rec_times.c, by fpvdangy, and Raven's way to look whether a rate was taken
+preload/movtime.c, rec_dji.c, capture.c
+                             from movtime.c, record.c and capture.c of tinkerglass-mod-analog (MacieGx and others)
+ui/channels.c                the channels, as Analog, fpvOS and OpenOFDM have them
 rust/player/edge             names, offsets and order of calls of DJI's decoder and display: tinkerglass's PC Display
-                             (mods/pcdisplay, by Zuim) and fpvOS (service/video_out.c)
+                             (mods/pcdisplay, by Zuim) and fpvOS (service/video_out.c, fpvos_enlarge.c)
+rust/ear/air/fpvos_air.c     a tool, not in the program: from fpvOS's test generator (test/ar8030_burst_test.c)
 
 The OSD letters in assets/ are not under the AGPL. assets/FONTS.md says which file is from where:
 
 INAV's and Betaflight's      GPL-3.0, assets/LICENSE-GPL3.txt
 Atkinson Hyperlegible        SIL Open Font License 1.1, assets/OFL.txt. Copyright 2020 Braille Institute of America, Inc.
+
+A logo, cut out of its ground and made small:
+
+assets/logo-fpvos.tgl        fpvOS (https://github.com/gehee/fpvOS, assets/fpvos-logo.png), GPL-3.0, assets/LICENSE-GPL3.txt
 
 The notice of tinkerglass follows unchanged.
 

@@ -31,13 +31,16 @@
 #include <poll.h>
 #include <unistd.h>
 
+#include "tg_module.h"
+
 #define OWNER_ARGS_MAX 32
 #define OWNER_NOBODY 3                  /* its exit status: there is no such service */
-/* below mods/, in the same version as this file */
-#define OWNER_PLUGINS "screencast/bin/tinkerglass_plugins"
+/* in the same version as this file, or the module on /data that brings the services (tg_module.h) */
+#define OWNER_SERVICES "screencast"
+#define OWNER_PLUGINS "bin/tinkerglass_plugins"
 #define OWNER_PAIR "tg-pcdisplay-pair=1"          /* os/plugins/pcdisplay/src/lib.rs has the same */
 
-/* A file of the services next to ours: <version>/mods/pcdisplay/bin/pcdisplay_bridge. 0, or -1: not there. */
+/* A file of the services: next to ours, <version>/mods/pcdisplay/bin/pcdisplay_bridge, or their module's. 0, or -1: not there. */
 static int owner_file(char *out, size_t n, const char *name) {
     char self[512];
     ssize_t k = readlink("/proc/self/exe", self, sizeof self - 1);
@@ -48,8 +51,9 @@ static int owner_file(char *out, size_t n, const char *name) {
         if (!slash) return -1;
         *slash = 0;
     }
-    int r = snprintf(out, n, "%s/%s", self, name);
-    return r > 0 && (size_t)r < n && access(out, F_OK) == 0 ? 0 : -1;
+    int r = snprintf(out, n, "%s/" OWNER_SERVICES "/%s", self, name);
+    if (r > 0 && (size_t)r < n && access(out, F_OK) == 0) return 0;
+    return access(tg_module_file(out, n, TG_PATH_CURRENT, TG_PATH_RUN, OWNER_SERVICES, name), F_OK) == 0 ? 0 : -1;
 }
 
 static void owner_exec(const char *program, int argc, char **argv, const char *log) {

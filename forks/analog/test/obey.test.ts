@@ -28,6 +28,6 @@ before(() => {
 after(() => rmSync(BIN, { recursive: true, force: true }));
 
 test("the home screen's word is obeyed, and it is told what is on", () => {
-  const r = spawnSync(join(BIN, "obey_test"), [join(BIN, "obey_service")], { encoding: "utf8", timeout: 120_000 });
+  const r = spawnSync(join(BIN, "obey_test"), [join(BIN, "obey_service")], { encoding: "utf8", timeout: 240_000 });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });

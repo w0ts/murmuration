@@ -51,8 +51,12 @@ impl Files {
         if self.program.exists() {
             let child = self.command("down").stdout(Stdio::null()).spawn();
             let mut child = child.map_err(|e| format!("down: {e}"))?;
-            if wait(&mut child, DOWN_IN).is_none() {
-                return Err("down: takes too long".into());
+            match wait(&mut child, DOWN_IN) {
+                None => return Err("down: takes too long".into()),
+                Some(status) if status.code() == Some(NOT_BACK) => {
+                    return Err("down: the Wi-Fi is not given back".into())
+                }
+                Some(_) => {}
             }
         }
         phrase

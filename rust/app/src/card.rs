@@ -5,7 +5,7 @@ use std::mem::take;
 use std::ops::Range;
 use std::path::Path;
 
-use home_pages::clips::{self, Clip};
+use home_pages::clips::{self, Clips};
 use home_pages::first;
 use home_pages::gallery::{self, Gallery};
 use home_pages::home::{Ground, Place};
@@ -17,6 +17,7 @@ use home_pages::previews::{self, Album, Quiet};
 use home_pages::readings::heat;
 use home_pages::recorded_by::HERE_MS;
 use home_pages::recorder::card_free;
+use home_pages::recordings::MISSING;
 use home_pages::scan::cut;
 use home_pages::services::Tone;
 use home_pages::storage::{self, Room};
@@ -24,9 +25,11 @@ use home_pages::{cable_card, lease, slot};
 use home_radio::Phase;
 use home_ui::{tg, Canvas, Key};
 
+use crate::card_look::{is_grown, known, missing, Look, Looking};
 use crate::picture::row;
 use crate::press::filled;
 use crate::receiver::wall;
+use crate::web::{Reads, READ_AT_ONCE};
 use crate::{App, Recordings};
 
 /// The joystick is held so long: not a press any more
@@ -40,6 +43,7 @@ const ROOM_BYTES: f64 = 200e6;
 /// A card that comes later, or a note that could not be written, is looked for again
 const CARD_MS: i64 = 2000;
 const SLOT_MS: i64 = 1000;
+const WATCH_MS: i64 = 3000;
 const ROOM_MS: i64 = 5000;
 const SLOT_SOON_MS: i64 = 200;
 /// Checking and opening a large card
@@ -76,18 +80,26 @@ impl App {
     }
 
     pub(crate) fn draw_gallery(&mut self, c: &mut impl Canvas) {
-        let (g, sel) = (self.gallery(), row(self.sel));
+        let (g, sel, on_setting) = (self.gallery(), row(self.sel), self.sel == gallery::SETTING);
         let shown = &mut self.recordings.shown;
         shown.scroll = g.follow(sel, shown.scroll);
         shown.seen = g.seen(shown.scroll);
         let (scroll, moves, holds, notice) = (shown.scroll, shown.moved_at.is_some(), self.lets_go[1].is_told(), self.notice.clone());
-        let (fills, trouble) = (filled(self.recordings.shown.pressed_at, self.now, holds), self.recordings.slot_trouble);
-        self.with_home(|h| gallery::draw(c, h, &g, gallery::View { sel, scroll, moves, holds, fills, notice: &notice, trouble }));
+        let at = self.recordings.shown.pressed_at;
+        let (held, trouble) = (at.map(|_| filled(at, self.now, holds)), self.recordings.slot_trouble);
+        self.with_home(|h| gallery::draw(c, h, &g, gallery::View { sel, scroll, moves, holds, held, on_setting, notice: &notice, trouble }));
     }
 
     pub(crate) fn gallery_key(&mut self, key: Key) {
         self.notice.clear();
         let before = self.recordings.shown.pressed_at.take();
+        if self.sel == gallery::SETTING && !matches!(key, Key::Back) {
+            if key == Key::Down {
+                self.sel = 0;
+            }
+            let wishes = self.with_home(|h| gallery::setting_key(h, key));
+            return self.grant_all(wishes);
+        }
         if key == Key::Ok && !self.recordings.slot_trouble.is_empty() {
             (self.recordings.slot_trouble, self.recordings.slot_tried, self.dirty) = ("", false, true);
             return self.use_card();
@@ -104,7 +116,9 @@ impl App {
         }
         let g = self.gallery();
         let to = g.step(row(self.sel).min(self.recordings.clips.list.len().saturating_sub(1)), key);
-        self.sel = to as i32;
+        // from the first line up; held, it stops on the pictures (gallery_goes_on)
+        let is_up = key == Key::Up && (g.is_empty() || to == row(self.sel));
+        self.sel = if is_up { gallery::SETTING } else { to as i32 };
         let shown = &mut self.recordings.shown;
         let scroll = g.follow(to, shown.scroll);
         if scroll != shown.scroll {
@@ -114,7 +128,7 @@ impl App {
 
     pub(crate) fn gallery_goes_on(&self, key: Key) -> bool {
         let sel = row(self.sel);
-        self.gallery().step(sel, key) != sel
+        self.sel != gallery::SETTING && self.gallery().step(sel, key) != sel
     }
 
     fn open_pressed(&mut self, long: bool) {
@@ -124,6 +138,7 @@ impl App {
 
     /// Let go it plays; held it opens its page. `held`: the joystick is still pressed
     pub(crate) fn press_tick(&mut self, held: bool) {
+        self.crop_tick(held);
         let shown = &mut self.recordings.shown;
         if shown.moved_at.is_some_and(|at| self.now - at >= MONTH_MS) {
             (shown.moved_at, self.dirty) = (None, true);
@@ -136,6 +151,7 @@ impl App {
         }
         shown.pressed_at = None;
         if self.place == Place::Clips {
+            self.dirty = true;
             self.open_pressed(held && told);
         }
     }
@@ -179,10 +195,10 @@ impl App {
         let Some(asked) = self.recordings.slot_asked else { return };
         let late = self.now - asked >= TAKES_BACK_MS;
         match is {
-            slot::Is::Ready if self.recordings.lends => self.say("SD card in goggles. Reconnect USB for computer access"),
+            slot::Is::Ready if self.recordings.lends => self.say("SD card on goggles. Replug USB to hand to computer"),
             // it stays here anyway, and came by itself
             slot::Is::Ready if self.place != Place::Clips => {}
-            slot::Is::Ready => self.say("SD card in goggles"),
+            slot::Is::Ready => self.say("SD card on goggles"),
             slot::Is::AtTheComputer => {}
             // it is being checked or opened, or has got stuck, which is told soon
             slot::Is::Looks => return,
@@ -204,9 +220,7 @@ impl App {
         if !(is_told || self.wants_card() || self.recordings.slot_asked.is_some() || self.is_owed()) || self.now < self.next.slot {
             return;
         }
-        if self.now >= self.next.room {
-            self.look_at_room();
-        }
+        self.look_at_room_again();
         let was = self.recordings.slot;
         let is = self.slot_now();
         self.card_is_awaited(is.is);
@@ -222,6 +236,13 @@ impl App {
         let is_told = !self.recordings.clips.list.is_empty();
         if is.is != slot::Is::Looks && is_told != (is.is == slot::Is::Ready) {
             self.look_at_card();
+        }
+    }
+
+    /// Every few seconds, however often it is asked for
+    pub(crate) fn look_at_room_again(&mut self) {
+        if self.now >= self.next.room {
+            self.look_at_room();
         }
     }
 
@@ -247,21 +268,81 @@ impl App {
     pub(crate) fn look_at_card(&mut self) {
         self.slot_now();
         self.look_at_room();
-        let now = clips::load(&self.places.card);
+        #[cfg(test)]
+        crate::card_look::sleeps();
+        let (now, r) = (clips::load(&self.places.card), &mut self.recordings);
+        let was = &r.clips.list;
+        if now.list.iter().any(|c| was.contains(c)) {
+            r.gone.extend(missing(was, &now.list));
+        } else {
+            // none, or another card
+            r.gone.clear();
+            r.positions.forget();
+        }
+        let movies = now.list.iter().map(|c| known(was, &r.movies.borrow(), c, &self.places.card).unwrap_or_default()).collect();
+        self.take_with_home(now, movies);
+        self.note_who(true);
+        self.find_open();
+    }
+
+    /// The joystick stays on its recording. When that is gone nothing plays that was not pressed
+    fn take_list(&mut self, now: Clips, movies: Vec<Movie>) {
         if self.place == Place::Clips {
-            let focus = self.recordings.clips.list.get(row(self.sel));
-            let at = focus.and_then(|was| now.list.iter().position(|c| c.name == was.name));
+            let focus = usize::try_from(self.sel).ok().and_then(|sel| self.recordings.clips.list.get(sel)).map(|c| &c.name);
+            let at = focus.and_then(|was| now.list.iter().position(|c| c.name == *was));
             self.sel = at.map_or(self.sel, |at| at as i32);
+            if usize::try_from(self.sel).ok().and_then(|sel| now.list.get(sel)).map(|c| &c.name) != focus {
+                (self.recordings.shown.pressed_at, self.dirty) = (None, true);
+            }
         }
         let r = &mut self.recordings;
-        let known = |c: &Clip| r.clips.list.iter().position(|was| was == c).map(|i| r.movies.borrow()[i].clone());
-        let movies = now.list.iter().map(|c| known(c).unwrap_or_default()).collect();
+        if let Some(open) = r.open.as_mut() {
+            if let Some(grown) = now.list.iter().find(|c| r.clips.list.iter().zip(&*r.movies.borrow()).any(|(was, m)| was == open && is_grown(was, m, c))) {
+                *open = grown.clone();
+            }
+        }
         r.movies.replace(movies);
         r.clips = now;
+        r.nth = r.nth.wrapping_add(1);
+    }
+
+    /// `reads`: also those that nobody has read yet
+    fn note_who(&mut self, reads: bool) {
+        let r = &mut self.recordings;
         let mut by = take(&mut r.by);
-        let noted = by.collect(&r.clips.list, |i| r.movie(&self.places.card, i));
+        let noted = by.collect(&r.clips.list, |i| if reads { r.movie(&self.places.card, i) } else { r.movies.borrow()[i].clone() });
         r.by = by;
         say_when_not_noted(noted);
+    }
+
+    /// A page of the nth, or the question before it is deleted, is opened
+    pub(crate) fn open_nth(&mut self, i: usize) {
+        self.recordings.open = self.recordings.clips.list.get(i).cloned();
+    }
+
+    /// The pages count in the list, and it is another one now: they stay with their recording. One that is gone has no place in it, and
+    /// its pages are left; but not while a computer has the card, as it may come back
+    fn find_open(&mut self) {
+        let r = &self.recordings;
+        self.play.find_again(&r.clips.list);
+        let Some(open) = &r.open else { return };
+        let of_one = |place| matches!(place, Place::Clip | Place::ClipDelete);
+        let found = r.clips.list.iter().position(|c| c == open);
+        let at = found.unwrap_or(r.clips.list.len());
+        let (is_shown, is_asked) = (of_one(self.place), matches!(self.place, Place::Play | Place::PlayAsk) && of_one(self.play.from().0));
+        if is_shown || is_asked {
+            self.at = at;
+        }
+        self.trail.iter_mut().filter(|step| of_one(step.place)).for_each(|step| step.at = at);
+        let is_card_here = r.slot.is == slot::Is::Ready || !r.clips.list.is_empty();
+        if is_shown && found.is_none() && is_card_here {
+            self.recordings.open = None;
+            while self.trail.last().is_some_and(|step| of_one(step.place)) {
+                self.trail.pop();
+            }
+            self.leave();
+            self.say(MISSING);
+        }
     }
 
     /// Also while Home is hidden. A page may be open on a recording: what it shows stays as it is
@@ -327,15 +408,149 @@ impl App {
         self.dirty |= r.album.get_or_insert_with(|| Album::new(self.places.previews())).step(&around);
     }
 
-    /// One file at a time: the page is there at once, the lengths follow, then the pictures. Only of what is seen
+    /// The page is there at once, the lengths follow one by one, then the pictures. Only of what is seen
     pub(crate) fn card_tick(&mut self) {
         self.slot_tick();
         self.previews_tick();
-        let r = &self.recordings;
-        let unknown = self.seen().find(|i| r.movies.borrow().get(*i).is_some_and(|m| m.state == State::Unknown));
-        if let Some(i) = unknown {
-            self.recordings.movie(&self.places.card, i);
+        self.found_tick();
+        self.look_tick();
+    }
+
+    /// Those of which the page says whether they play
+    fn told(&self) -> Range<usize> {
+        match self.place {
+            Place::Clip | Place::ClipDelete if self.at < self.recordings.clips.list.len() => self.at..self.at + 1,
+            _ => self.seen(),
+        }
+    }
+
+    /// A recording that is being made gets its length when it ends, and what somebody else has put on the card or taken away is seen: the
+    /// web page, the share, a cable. The card is listed only while nothing receives and it is known that no drone is on, or when somebody
+    /// asks for the recordings on the web page
+    pub(crate) fn look_tick(&mut self) {
+        if self.recordings.looking.is_some() || self.now < self.next.look {
+            return;
+        }
+        let is = |i: &usize, of: &[State]| self.recordings.movies.borrow().get(*i).is_some_and(|m| of.contains(&m.state));
+        let is_due = self.now >= self.next.ended;
+        let again: Vec<_> = self.told().filter(|i| is_due && is(i, &[State::Recording, State::Broken])).collect();
+        let web = self.web.wants_look;
+        let reads = web == Some(Reads::Files);
+        let all = if reads { 0..self.recordings.clips.list.len() } else { self.seen() };
+        let unknown: Vec<_> = all.filter(|i| is(i, &[State::Unknown])).take(if reads { READ_AT_ONCE } else { 1 }).collect();
+        let lists = self.now >= self.next.watch && self.screen.is_some() && matches!(self.place, Place::Home | Place::Clips);
+        if is_due {
+            self.next.ended = self.now + CARD_MS;
+        }
+        if lists {
+            self.next.watch = self.now + WATCH_MS;
+        }
+        let seeks = is_due && self.recordings.positions.lacks_some(&self.recordings.clips.list);
+        let may_list =
+            (lists || seeks || !again.is_empty()) && self.recordings.slot.is == slot::Is::Ready && !self.has_radio() && self.ground_now() == Ground::Free;
+        // a page that is open on one of them keeps its place in the list
+        let web_lists = web.is_some() && !self.holds_a_clip();
+        let lists = lists && may_list || web_lists;
+        let seeks = may_list && (seeks || lists);
+        if again.is_empty() && unknown.is_empty() && !lists && !seeks && web.is_none() {
+            return;
+        }
+        let r = &mut self.recordings;
+        let look = Look {
+            card: self.places.card.clone(),
+            previews: self.places.previews(),
+            was: r.clips.clone(),
+            movies: r.movies.borrow().clone(),
+            again,
+            unknown,
+            lists,
+            reads: may_list || reads,
+            may_list,
+            gone: if lists { take(&mut r.gone) } else { Vec::new() },
+            positions: seeks.then(|| (r.positions.clone(), r.by.received())),
+        };
+        match Looking::begin(look, r.nth, web.is_some()) {
+            Ok(looking) => {
+                r.looking = Some(looking);
+                self.web.look_begins();
+            }
+            Err(why) => {
+                tg::log('W', &format!("the card is not looked at: {why}"));
+                self.next.look = self.now + CARD_MS;
+            }
+        }
+    }
+
+    /// What the last look has found; nothing when the list is another one since
+    pub(crate) fn found_tick(&mut self) {
+        let Some(looking) = self.recordings.looking.take_if(|l| l.has_ended()) else { return };
+        let nth = looking.nth;
+        self.web.looked += u64::from(looking.for_web);
+        let found = looking.found();
+        let r = &mut self.recordings;
+        if nth != r.nth {
+            return;
+        }
+        let (mut has_ended, mut is_read) = (false, false);
+        for (i, now, movie) in found.ones {
+            let (Some(clip), Some(was)) = (r.clips.list.get_mut(i), r.movies.get_mut().get_mut(i)) else { continue };
+            has_ended |= was.state != State::Unknown && movie.state != State::Recording;
+            is_read |= was.state == State::Unknown;
+            self.dirty |= was.state != movie.state;
+            if r.open.as_ref() == Some(&*clip) {
+                r.open = Some(now.clone());
+            }
+            (*clip, *was) = (now, movie);
+        }
+        if let Some(now) = found.positions {
+            let was = std::mem::replace(&mut r.positions, now);
+            self.dirty |= was.none_in(&r.clips.list) != r.positions.none_in(&r.clips.list);
+        }
+        let is_new = found.list.is_some();
+        if let Some((list, movies)) = found.list {
+            self.take_new(list, movies);
+        }
+        if has_ended || is_new || is_read {
+            self.note_who(false);
+        }
+        if has_ended || is_new {
+            self.find_open();
             self.dirty = true;
+        }
+    }
+
+    /// The recording that is open is the one in focus on Home
+    pub(crate) fn is_open_on_home(&self) -> bool {
+        let shown = self.recordings.clips.list.iter().take(first::CLIPS_SHOWN);
+        let focus = self.focus.at.checked_sub(1).filter(|_| self.focus.line == first::Line::Clip);
+        focus.and_then(|i| shown.skip(i).next()).is_some_and(|c| self.recordings.open.as_ref() == Some(c))
+    }
+
+    /// It is deleted: the joystick is on the next one, or on the one before when it was the last
+    pub(crate) fn home_on_a_neighbour(&mut self) {
+        let shown = self.recordings.clips.list.len().min(first::CLIPS_SHOWN);
+        self.focus.at = self.focus.at.min(shown.max(1));
+    }
+
+    /// Files have come or gone while the list is on the screen
+    fn take_new(&mut self, now: Clips, movies: Vec<Movie>) {
+        self.take_with_home(now, movies);
+        if self.place == Place::Clips {
+            self.sel = self.sel.min((self.recordings.clips.list.len() as i32 - 1).max(0));
+        }
+    }
+
+    /// Home's first page stays on its recording, too
+    fn take_with_home(&mut self, now: Clips, movies: Vec<Movie>) {
+        let focus = self.focus.at.checked_sub(1).filter(|_| self.focus.line == first::Line::Clip);
+        let name = focus.and_then(|i| self.recordings.clips.list.iter().take(first::CLIPS_SHOWN).nth(i)).map(|c| c.name.clone());
+        self.take_list(now, movies);
+        let list = &self.recordings.clips.list;
+        let to = list.len().min(first::CLIPS_SHOWN);
+        if let Some(i) = focus {
+            // on the same recording, or on the tile behind them
+            let at = name.map_or(to, |name| list[..to].iter().position(|c| c.name == name).unwrap_or(i.min(to)));
+            self.focus.at = at + 1;
         }
     }
 
@@ -363,7 +578,7 @@ impl App {
 
     /// `asks`: an answer follows from it, so it is looked whether something is armed
     pub(crate) fn playing<T>(&mut self, asks: bool, then: impl FnOnce(&mut Play, &Around) -> T) -> T {
-        let (stands, armed, off) = (self.stands(), asks && self.says_armed(), self.phase() == Phase::Off);
+        let (stands, armed, off) = (self.stands_screen(), asks && !self.is_of_the_known() && self.says_armed(), self.phase() == Phase::Off);
         let Self { play, recordings, places, bar, receive, .. } = self;
         let around = Around {
             now: self.now,
@@ -374,13 +589,14 @@ impl App {
             movie: &|i| recordings.movie(&places.card, i),
             ground: &|| stands,
             taken: &lease::is_held,
+            camera: self.room.has_screen(&places.root),
             records: &|| bar.recorder.somebody_records(),
             dji: receive.dji.aircraft.clone(),
             receives: receive.receives(),
             off,
             quiet: receive.is_quiet(),
             armed,
-            picture: receive.said.picture,
+            drone_armed: receive.said_armed(self.now),
             craft: receive.running.clone(),
             making: recordings.making.goes_on(),
         };
@@ -418,10 +634,10 @@ impl App {
         now - *m.unknown_since.get_or_insert(now) >= UNKNOWN_MS
     }
 
-    /// The user said that nothing is flying, or it is known
+    /// The user said that DJI's drone is off, or it is known
     pub(crate) fn make(&mut self) {
         self.dirty = true;
-        let Some(clip) = self.recordings.clips.list.get(self.at).cloned() else { return };
+        let Some(clip) = self.recordings.clips.list.get(self.at).cloned() else { return self.say(MISSING) };
         let begun = if self.receive.receives() {
             Err("Stop the receiver first")
         } else if self.dji_is_on() {
@@ -432,7 +648,7 @@ impl App {
         };
         match begun {
             Err(why) => self.say(why),
-            // only after "No drone flying" it comes to this
+            // only after "Drone off" it comes to this
             Ok(()) => self.recordings.making.vouched = self.ground_now() == Ground::Unknown,
         }
     }

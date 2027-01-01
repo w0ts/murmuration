@@ -14,6 +14,9 @@ pub const NAME: &str = "name";
 /// Of the hotspot. See [`known::login_key`].
 pub const AP_LOGIN: &str = "ap_login";
 pub const LAST_ON_2_4: i32 = 14;
+const CHANNEL_CHOICE: &str = "channel_choice";
+const FIXED: &str = "Fixed";
+const AUTOMATIC: &str = "Automatic";
 const COUNTRY: &str = "US";
 const NAME_MAX: usize = 32;
 const PASSWORD_MIN: usize = 8;
@@ -37,6 +40,8 @@ pub enum Link {
         /// It is the hotspot's own one, which the user has to read somewhere.
         own: bool,
         channel: i32,
+        /// The least disturbed channel instead, see [`crate::channel`]. Only on 2.4 GHz.
+        automatic: bool,
         /// Only on 5 GHz: there the driver sends in no country but a named one.
         country: Option<String>,
         /// The one during video.
@@ -47,7 +52,6 @@ pub enum Link {
 }
 
 pub fn describe(info: Info) -> Info {
-    let disturbs = "All known networks. 5 GHz: possible video interference";
     let hotspot = |s: Setting| s.only_with("mode", "hotspot");
     let name_help = "1 to 32 characters.";
     let info = info
@@ -55,23 +59,34 @@ pub fn describe(info: Info) -> Info {
             Setting::text(NAME, "Goggles' name", name::NAME)
                 .help("AirPlay, share, hotspot and .local name"),
         )
-        .setting(Setting::choice("mode", "Mode", &["hotspot", JOIN]))
+        // while nobody can tell what was chosen the goggles open no network of their own
+        .setting(Setting::choice("mode", "Mode", &["hotspot", JOIN]).unsure(JOIN))
         .setting(
-            hotspot(Setting::switch("ap_open", "Open hotspot", false))
+            hotspot(Setting::switch("ap_open", "Open hotspot", false).unsure("off"))
                 .help("On: no password, open access. Off: device password"),
         )
         .setting(
-            hotspot(Setting::switch(AP_LOGIN, "Web page login", true))
+            hotspot(Setting::switch(AP_LOGIN, "Web page login", true).unsure("on"))
                 .only_with("ap_open", "off")
-                .help("Off: no login for hotspot clients"),
+                .help("Off: no login for hotspot devices"),
         )
         .setting(
-            hotspot(Setting::switch("hotspot_5g", "5 GHz hotspot", false))
-                .help("Possible interference with video. Local regulations apply"),
+            hotspot(Setting::switch("hotspot_5g", "5 GHz hotspot", false).unsure("off"))
+                .help("2.4 GHz during video. Local regulations apply"),
+        )
+        .setting(
+            hotspot(Setting::choice(
+                CHANNEL_CHOICE,
+                "Channel choice",
+                &[FIXED, AUTOMATIC],
+            ))
+            .only_with("hotspot_5g", "off")
+            .help("Automatic: scan at hotspot start"),
         )
         .setting(
             hotspot(Setting::number("channel", "2.4 GHz channel", 1, 13, 6))
-                .only_with("hotspot_5g", "off"),
+                .only_with("hotspot_5g", "off")
+                .only_with(CHANNEL_CHOICE, FIXED),
         )
         .setting(
             hotspot(Setting::choice("channel_5g", "5 GHz channel", &CHANNELS_5))
@@ -82,7 +97,7 @@ pub fn describe(info: Info) -> Info {
                 .only_with("hotspot_5g", "on")
                 .help("Two-letter code"),
         );
-    known::describe(info, name_help, disturbs)
+    known::describe(info, name_help)
 }
 
 impl Link {
@@ -111,6 +126,7 @@ impl Link {
                     None => own()?,
                 },
                 channel: number(channel)?,
+                automatic: !is_5 && setting(CHANNEL_CHOICE) == AUTOMATIC,
                 channel_24: number(setting("channel"))?,
                 country: is_5.then(|| country(setting("country"))).transpose()?,
             }
@@ -226,33 +242,18 @@ pub fn hostapd(
 
 /// What wpa_supplicant reads; a network's place in `known` is its number there. It takes the first one that is here, or
 /// `now` when that is; within one name the strongest. It scans and joins only in the bands, and never scans while it is connected: that would send on
-/// every channel. `held`: those that may be on 5 GHz wait until they are enabled. `low`: all of them are on
-/// 2.4 GHz for now.
-pub fn wpa_supplicant(
-    sockets: &str,
-    known: &[Known],
-    now: Option<usize>,
-    held: bool,
-    low: bool,
-) -> String {
+/// every channel. `low`: all of them are on 2.4 GHz for now.
+pub fn wpa_supplicant(sockets: &str, known: &[Known], now: Option<usize>, low: bool) -> String {
     let mut text =
         format!("ctrl_interface={sockets}\nupdate_config=0\np2p_disabled=1\nap_scan=1\n");
-    // one that may be anywhere: then it has to look everywhere
-    if known.iter().all(|one| one.band != Band::Both) {
-        // during video each may go to 2.4 GHz, and back
-        let bands = known.iter().map(|one| one.band);
-        let mut all: Vec<i32> = bands
-            .chain([Band::Two4])
-            .flat_map(Band::frequencies)
-            .collect();
-        all.sort_unstable();
-        all.dedup();
-        writeln!(text, "freq_list={}", list(&all)).expect("a text takes any text");
-    }
+    // the widest: after a video each may go to 5 GHz again
+    let on_5 = known.iter().any(|one| one.band.reaches_5());
+    let widest = if on_5 { Band::Both } else { Band::Two4 };
+    writeln!(text, "freq_list={}", list(&widest.frequencies())).expect("a text takes any text");
     let blocks = known.iter().enumerate();
     text.extend(blocks.map(|(i, one)| {
         let first = usize::from(now == Some(i)) * known.len();
-        network(one, priority(known.len(), i) + first, held, low)
+        network(one, priority(known.len(), i) + first, low)
     }));
     text
 }
@@ -267,19 +268,14 @@ pub fn list(frequencies: &[i32]) -> String {
     all.join(" ")
 }
 
-fn network(one: &Known, priority: usize, held: bool, low: bool) -> String {
+fn network(one: &Known, priority: usize, low: bool) -> String {
     let mut text = format!(
         "network={{\nssid=\"{}\"\nscan_ssid=1\npriority={priority}\n",
         one.name
     );
     let band = if low { Band::Two4 } else { one.band };
-    if held && band.reaches_5() {
-        text += "disabled=1\n";
-    }
     let list = list(&band.frequencies());
-    if !list.is_empty() {
-        write!(text, "scan_freq={list}\nfreq_list={list}\n").expect("a text takes any text");
-    }
+    write!(text, "scan_freq={list}\nfreq_list={list}\n").expect("a text takes any text");
     text += "bgscan=\"\"\n";
     text += &match one.password.as_str() {
         "" => "key_mgmt=NONE\n".to_string(),
@@ -340,6 +336,21 @@ mod tests {
             (name.as_str(), password.as_str(), channel, country),
             ("Goggles", "made-up-own", 6, None)
         );
+    }
+
+    #[test]
+    fn the_channel_is_only_automatic_on_2_4_and_when_chosen() {
+        let is = |changes: &[(&str, &str)]| match read(changes) {
+            Ok(Link::Hotspot {
+                automatic, channel, ..
+            }) => (automatic, channel),
+            _ => panic!(),
+        };
+        let automatic = ("channel_choice", "Automatic");
+        assert_eq!(is(&[]), (false, 6));
+        assert_eq!(is(&[automatic, ("channel", "9")]), (true, 9));
+        assert_eq!(is(&[automatic, ("hotspot_5g", "on")]), (false, 36));
+        assert!(read(&[]) != read(&[automatic]), "it starts again");
     }
 
     #[test]
@@ -411,7 +422,8 @@ mod tests {
         let joined = [("mode", "join"), ("ssid", "Home")];
         let with = |more: (&'static str, &'static str)| read(&[joined[0], joined[1], more]);
         assert!(
-            read(&joined) == with(("channel", "7")) && read(&joined) != with(("band", "5 GHz"))
+            read(&joined) == with(("channel", "7"))
+                && read(&joined) != with(("band", "2.4 + 5 GHz"))
         );
         assert!(read(&[]) == read(&[("country", "DE")]) && read(&[]) != read(&[("channel", "7")]));
     }
@@ -443,49 +455,48 @@ mod tests {
 
     #[test]
     fn wpa_supplicant_file() {
+        let low = "2412 2417 2422 2427 2432 2437 2442 2447 2452 2457 2462 2467 2472";
         assert_eq!(
-            wpa_supplicant("/s", &[one(1, "Home", "secret12", Band::Low5)], None, false, false),
-            "ctrl_interface=/s\nupdate_config=0\np2p_disabled=1\nap_scan=1\n\
-             freq_list=2412 2417 2422 2427 2432 2437 2442 2447 2452 2457 2462 2467 2472 5180 5200 5220 5240\n\
-             network={\nssid=\"Home\"\nscan_ssid=1\npriority=1\nscan_freq=5180 5200 5220 5240\nfreq_list=5180 5200 5220 5240\n\
-             bgscan=\"\"\nkey_mgmt=WPA-PSK\npsk=\"secret12\"\n}\n"
+            wpa_supplicant("/s", &[one(1, "Home", "secret12", Band::Two4)], None, false),
+            format!(
+                "ctrl_interface=/s\nupdate_config=0\np2p_disabled=1\nap_scan=1\nfreq_list={low}\n\
+                 network={{\nssid=\"Home\"\nscan_ssid=1\npriority=1\nscan_freq={low}\nfreq_list={low}\n\
+                 bgscan=\"\"\nkey_mgmt=WPA-PSK\npsk=\"secret12\"\n}}\n"
+            )
         );
-        let open = wpa_supplicant("/s", &[one(1, "Home", "", Band::Both)], None, false, false);
-        assert!(
-            open.contains("key_mgmt=NONE\n}") && !open.contains("freq") && !open.contains("psk")
-        );
+        let open = wpa_supplicant("/s", &[one(1, "Home", "", Band::Both)], None, false);
+        assert!(open.contains("key_mgmt=NONE\n}") && !open.contains("psk"));
+        // each list ends below the video
+        assert_eq!(open.matches(" 5180 ").count(), 3);
+        assert_eq!(open.matches(" 5700\n").count(), 3);
     }
 
     #[test]
     fn wpa_supplicant_file_during_video() {
         let all = [
-            one(1, "Home", "", Band::Five),
+            one(1, "Home", "", Band::Both),
             one(2, "Barn", "", Band::Both),
         ];
-        let text = wpa_supplicant("/s", &all, None, true, true);
-        let (_, blocks) = text.split_once("network=").unwrap();
-        assert!(!blocks.contains(" 5") && !blocks.contains("disabled=1"));
+        let text = wpa_supplicant("/s", &all, None, true);
+        let (all, blocks) = text.split_once("network=").unwrap();
+        assert!(all.ends_with(" 5700\n"), "it may go back later");
+        assert!(!blocks.contains(" 5"));
         assert_eq!(blocks.matches("\nfreq_list=2412 ").count(), 2);
     }
 
     #[test]
     fn wpa_supplicant_file_of_several() {
-        let barn = one(2, "Barn", "made-up-2", Band::Low5);
+        let barn = one(2, "Barn", "made-up-2", Band::Two4);
         let attic = one(1, "Attic", "made-up-1", Band::Two4);
-        let text = wpa_supplicant("/s", &[barn.clone(), attic.clone()], None, false, false);
-        let (all, blocks) = text.split_once("network=").unwrap();
-        assert!(all.contains("freq_list=2412 ") && all.ends_with(" 5240\n"));
+        let text = wpa_supplicant("/s", &[barn.clone(), attic.clone()], None, false);
+        let (_, blocks) = text.split_once("network=").unwrap();
         let (first, second) = blocks.split_once("network=").unwrap();
-        assert!(first.contains("\"Barn\"\nscan_ssid=1\npriority=2\nscan_freq=5180 "));
+        assert!(first.contains("\"Barn\"\nscan_ssid=1\npriority=2\n"));
         assert!(second.contains("\"Attic\"\nscan_ssid=1\npriority=1\n"));
-        assert!(!second.contains("5180") && second.contains("made-up-1"));
-        let now = wpa_supplicant("/s", &[barn.clone(), attic], Some(1), false, false);
+        assert!(!text.contains(" 5") && second.contains("made-up-1"));
+        let now = wpa_supplicant("/s", &[barn, attic], Some(1), false);
         assert!(now.contains("\"Barn\"\nscan_ssid=1\npriority=2\n"));
         assert!(now.contains("\"Attic\"\nscan_ssid=1\npriority=3\n"));
-        let cellar = one(3, "Cellar", "", Band::Both);
-        let anywhere = wpa_supplicant("/s", &[barn, cellar], None, false, false);
-        let (all, blocks) = anywhere.split_once("network=").unwrap();
-        assert!(!all.contains("freq") && blocks.contains("\nfreq_list=5180 "));
     }
 
     #[test]

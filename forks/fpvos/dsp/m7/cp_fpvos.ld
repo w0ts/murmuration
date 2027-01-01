@@ -1,5 +1,5 @@
 /*
- * cp_fpvos.ld — Standalone Sparrow2 CP (416 MHz Cortex-M7) MRC/IRC coprocessor linker script.
+ * cp_fpvos.ld — Standalone Sparrow2 CP (624 MHz Cortex-M7) MRC/IRC coprocessor linker script.
  *
  * Verified Goggles 3 CP memory map:
  *   - Local ITCM: 0x00000000 (staged by LK at global 0x70000000, max 440 KiB)

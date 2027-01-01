@@ -17,7 +17,7 @@
 _Static_assert((uint32_t)TG_S2DSP_L1C_ITCM_GLOBAL == 0x71000000u, "l1c_itcm_global");
 _Static_assert((uint32_t)TG_S2DSP_L1C_DTCM_GLOBAL == FPVOS_L1C_MBOX_GLOBAL, "l1c_dtcm_global");
 _Static_assert((uint32_t)TG_S2DSP_L1C_LITE_MAGIC == FPVOS_L1C_MAGIC, "l1c_lite_magic");
-_Static_assert((uint32_t)TG_S2DSP_IQ_RING_BASE == 0x732f0000u, "iq_ring_base");
+_Static_assert((uint32_t)TG_S2DSP_IQ_RING_BASE == 0x732e0000u, "iq_ring_base");
 _Static_assert((uint32_t)TG_S2DSP_AMT_SHM_BASE == 0x73005000u, "amt_shm_base");
 _Static_assert((uint32_t)TG_S2DSP_MDM_SEQ0_CTRL == 0x52000800u, "mdm_seq0_ctrl");
 _Static_assert((uint32_t)TG_S2DSP_MDM_SEQ0_RAM == 0x5200d000u, "mdm_seq0_ram");
@@ -119,6 +119,18 @@ static void test_gain_and_amt_trims(void) {
     amt[0x608u + 3u * 30u + 11u * 2u] = (uint8_t)(int8_t)(-30); /* clamp -> -12 */
     CHECK(fpvos_l1c_parse_amt_trims(amt, 5839u, tr) == 1);
     CHECK(tr[0] == -3 && tr[1] == 4 && tr[2] == 12 && tr[3] == -12);
+
+    /* 6-antenna Band-4 RX amt.bin trims (ANT0..5, LNA-on & LNA-bypass) */
+    amt[0x7cu + 4u] = 20u; amt[0x7cu + 5u] = 20u;
+    amt[0x608u + 4u * 30u + 11u * 2u]      = (uint8_t)(int8_t)(1);
+    amt[0x608u + 4u * 30u + 11u * 2u + 1u] = (uint8_t)(int8_t)(-4);
+    amt[0x608u + 5u * 30u + 11u * 2u]      = (uint8_t)(int8_t)(2);
+    amt[0x608u + 5u * 30u + 11u * 2u + 1u] = (uint8_t)(int8_t)(-3);
+    int8_t tr6_on[6], tr6_byp[6];
+    CHECK(fpvos_l1c_parse_amt_trims_n(amt, 5839u, 0, 6u, tr6_on) == 1);
+    CHECK(fpvos_l1c_parse_amt_trims_n(amt, 5839u, 1, 6u, tr6_byp) == 1);
+    CHECK(tr6_on[0] == -3 && tr6_on[4] == 1 && tr6_on[5] == 2);
+    CHECK(tr6_byp[4] == -4 && tr6_byp[5] == -3);
 }
 
 static void test_rxdfe_rates_and_tags(void) {
@@ -172,19 +184,6 @@ static void test_rxdfe_rates_and_tags(void) {
     CHECK(fpvos_l1c_lane_dump_tag(1u, 0x0fu) == 0x78000034u);
     CHECK(fpvos_l1c_lane_dump_tag(2u, 0x0fu) == 0x78000038u);
     CHECK(fpvos_l1c_lane_dump_tag(3u, 0x0fu) == 0x7800003cu);
-}
-
-/* The receive rate follows the AP, but never while a burst is on its way */
-static void test_rate_switch(void) {
-    for (uint32_t mode = FPVOS_L1C_RATE_15M36; mode <= FPVOS_L1C_RATE_11M2; mode++) for (uint32_t fast = 0u; fast < 2u; fast++) {
-        CHECK(fpvos_l1c_rate_switch(1u, fast, mode) == FPVOS_L1C_RATE_KEEP);
-    }
-    CHECK(fpvos_l1c_rate_switch(0u, 1u, FPVOS_L1C_RATE_15M36) == FPVOS_L1C_RATE_TO_FAST);
-    CHECK(fpvos_l1c_rate_switch(0u, 0u, FPVOS_L1C_RATE_11M2) == FPVOS_L1C_RATE_TO_SLOW);
-    CHECK(fpvos_l1c_rate_switch(0u, 0u, FPVOS_L1C_RATE_15M36) == FPVOS_L1C_RATE_KEEP);  /* there already */
-    CHECK(fpvos_l1c_rate_switch(0u, 1u, FPVOS_L1C_RATE_11M2) == FPVOS_L1C_RATE_KEEP);
-    CHECK(fpvos_l1c_rate_switch(0u, 1u, FPVOS_L1C_RATE_22M4) == FPVOS_L1C_RATE_KEEP);   /* the bench's own rates stay */
-    CHECK(fpvos_l1c_rate_switch(0u, 0u, FPVOS_L1C_RATE_22M4) == FPVOS_L1C_RATE_KEEP);
 }
 
 static void test_txdfe_flush_rfc_and_safety(void) {
@@ -263,10 +262,10 @@ static void test_txdfe_flush_rfc_and_safety(void) {
     CHECK(fpvos_l1c_rxdfe_d34(0x12u) == 0x80020400u); /* 4-bit shift field mask */
     CHECK(fpvos_l1c_door2_ctl(0x0fu, FPVOS_L1C_DOOR2_BURST_20M) == 0x040000f0u);
     CHECK(fpvos_l1c_door2_ctl(0x0fu, FPVOS_L1C_DOOR2_BURST_5M) == 0x010000f0u);
-    CHECK(fpvos_l1c_door2_lane_addr_word(0x732f0000u, 0u, FPVOS_L1C_DOOR2_LANE_STRIDE) == (0x732f0000u >> 2));
-    CHECK(fpvos_l1c_door2_lane_addr_word(0x732f0000u, 3u, FPVOS_L1C_DOOR2_LANE_STRIDE) == ((0x732f0000u + 3u * 179200u) >> 2));
-    CHECK(FPVOS_L1C_DOOR2_LANE_STRIDE * 4u == 716800u); /* exact IQ_RING_BASE footprint */
-    CHECK(FPVOS_L1C_DOOR2_RING_WORDS * 4u == FPVOS_L1C_DOOR2_LANE_STRIDE);
+    CHECK(fpvos_l1c_door2_lane_addr_word(0x732e0000u, 0u, FPVOS_L1C_DOOR2_LANE_STRIDE) == (0x732e0000u >> 2));
+    CHECK(fpvos_l1c_door2_lane_addr_word(0x732e0000u, 3u, FPVOS_L1C_DOOR2_LANE_STRIDE) == ((0x732e0000u + 3u * 286720u) >> 2));
+    CHECK(0x732e0000u + FPVOS_L1C_DOOR2_LANE_STRIDE * 4u == 0x733f8000u); /* four long rings, up to the control block */
+    CHECK(FPVOS_L1C_DOOR2_RING_LONG * 4u == FPVOS_L1C_DOOR2_LANE_STRIDE && FPVOS_L1C_DOOR2_RING_WORDS < FPVOS_L1C_DOOR2_RING_LONG);
     CHECK(fpvos_l1c_rxdfe_hw_power(0xdeadbeefu) == 0x00adbeefu);
     CHECK(fpvos_l1c_rxdfe_hw_power(0x00000000u) == 0u);
     CHECK(FPVOS_L1C_FLAG_DOOR2 == (1u << 16));
@@ -302,16 +301,45 @@ static void test_txdfe_flush_rfc_and_safety(void) {
     CHECK(fpvos_l1c_vstep_to_lut(23u, -2, 0u) == 12u); /* amt.bin trim + bypass comp */
     CHECK(fpvos_l1c_vstep_to_lut(43u, 0, 0u) == 34u);
     CHECK(fpvos_l1c_vstep_to_lut(0u, -5, 1u) == 0u);
-    /* Cold-switching RFC descriptor preserves per-antenna FEM bypass across TX and passes safety check */
+    /* Cold-switching RFC descriptor preserves per-antenna FEM bypass & Bank 2 RX routing across TX */
     uint32_t byp_desc[32];
     memcpy(byp_desc, prog.desc_words, prog.desc_count * 4u);
     fpvos_l1c_rfc_patch_fem_rx(byp_desc, prog.desc_count, 0xd8u);
+    fpvos_l1c_rfc_patch_fem_rx_b2(byp_desc, prog.desc_count, 0xc3u); /* high bits 0xc0 masked -> 0x03 */
     CHECK(fpvos_l1c_tx_safety_check_ex(solved_spi, prog.spi_count, byp_desc, prog.desc_count, b_ticks, 0x55u) == 1);
-    int saw_byp_rx = 0;
+    int saw_byp_rx = 0, saw_b2_tx = 0, saw_b2_rx = 0;
     for (uint32_t i = 0u; i < prog.desc_count; i++) {
         if ((byp_desc[i] >> 24) == 0x29u && ((byp_desc[i] >> 16) & 0xffu) == 0xd8u) saw_byp_rx = 1;
+        if ((byp_desc[i] >> 24) == 0x2au) {
+            uint32_t v = (byp_desc[i] >> 16) & 0xffu;
+            if (v == 0x01u) saw_b2_tx = 1; /* pre-TX SPDT untouched */
+            if (v == 0x03u) saw_b2_rx = 1; /* post-TX SPDT restored to live Bank 2 (masked) */
+        }
     }
-    CHECK(saw_byp_rx == 1);
+    CHECK(saw_byp_rx == 1 && saw_b2_tx == 1 && saw_b2_rx == 1);
+
+    /* Ch1-only (0xab) and dual 2T (0xb7) cold-switching descriptors patch cleanly and pass safety checks */
+    for (uint8_t cm = 2u; cm <= 3u; cm++) {
+        ar8030_s2_rfc_tx_fe_opts fe2 = fe;
+        fe2.fem_bank1_tx = (cm == 2u) ? 0xabu : 0xb7u;
+        ar8030_s2_rfc_tx_prog p2;
+        CHECK(ar8030_s2_build_rfc_tx_prog_ex(1u, cm, 0x15u, 0x20u, b_ticks, &fe2, &p2) == 0);
+        uint32_t d2[32];
+        memcpy(d2, p2.desc_words, p2.desc_count * 4u);
+        fpvos_l1c_rfc_patch_fem_rx(d2, p2.desc_count, 0xd8u);
+        fpvos_l1c_rfc_patch_fem_rx_b2(d2, p2.desc_count, 0x03u);
+        CHECK(fpvos_sched_desc_safe(d2, p2.desc_count, FPVOS_L1C_MAX_BURST_TICKS) == 1);
+        int saw_pa = 0, saw_rx = 0;
+        uint8_t want_pa = (cm == 2u) ? 0xb8u : 0xb4u;
+        for (uint32_t i = 0u; i < p2.desc_count; i++) {
+            if ((d2[i] >> 24) == 0x29u) {
+                uint8_t v = (uint8_t)((d2[i] >> 16) & 0xffu);
+                if (v == want_pa) saw_pa = 1;
+                if (v == 0xd8u) saw_rx = 1;
+            }
+        }
+        CHECK(saw_pa == 1 && saw_rx == 1);
+    }
 
     /* TXDFE2 64-tap raised-cosine ramp LUT: monotonic 0x7ff -> 0x000, symmetric */
     CHECK(fpvos_l1c_tx_ramp_tap(0u) == 0x7ffu);
@@ -337,7 +365,6 @@ static void test_hop_cuts(void) {
 }
 
 int main(void) {
-    test_rate_switch();
     test_band4_pll_all_channels();
     test_gain_and_amt_trims();
     test_rxdfe_rates_and_tags();

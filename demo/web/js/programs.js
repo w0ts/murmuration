@@ -4,7 +4,7 @@
 
 function makePrograms(M, world) {
   // says where it is so often, as the simulator's (mods/home/sim/player.c); the screen changes after Home's page has
-  const TELLS_MS = 50, LINGERS_MS = 150, LOCK = `${ROOT}/data/tinkerglass/run/display/over.lock`;
+  const TELLS_MS = 50, LINGERS_MS = 150, LOCK = `${ROOT}/data/tinkerglass/run/display/over.lock`, CAMERAS = "run/display/cameras";
   const words = new TextDecoder(), text = new TextEncoder();
   let film = null, room = null, before = 0;
 
@@ -45,10 +45,11 @@ function makePrograms(M, world) {
     line.send(text.encode(`at ${Math.floor(film.at)} ${is}\n`));
   }
 
-  /** It holds its lock for as long as Home is seen over the room */
+  /** It holds its lock for as long as Home is seen over the room. The front cameras are there whenever Home asks, and go with it */
   function over(line) {
     const mine = { line, held: world.hold(LOCK), until: Infinity };
     room = mine;
+    world.put(CAMERAS, "");
     const ends = () => {
       if (mine.until < Infinity) return;
       M._page_let_go(mine.held);
@@ -80,7 +81,11 @@ function makePrograms(M, world) {
     // after a hidden tab it goes on where it was
     const passed = Math.min(now - before, 100);
     before = now;
-    if (room && now >= room.until) { room.line.close(); room = null; }
+    if (room && now >= room.until) {
+      room.line.close();
+      room = null;
+      if (world.there(CAMERAS)) M.FS.unlink(`${ROOT}/${CAMERAS}`);
+    }
     if (film) { play(now, passed); return "film"; }
     return room ? "room" : "";
   }

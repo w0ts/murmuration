@@ -801,6 +801,38 @@ static void who_moves(void) {
     (void)unlink(RADIO_ROOT "/" RECORDER_MOVED_FILE);
 }
 
+/* fpvOS's own program: only its lock says that it runs */
+static void by_its_lock(void) {
+    ui_again();
+    fresh();
+    (void)mkdir(RADIO_ROOT "/run/fpvos", 0755);
+    fpvos_says(picture);
+    CHECK(!g_on);
+    const int fd = open(FPVOS_LOCK, O_RDWR | O_CREAT, 0644);
+    CHECK(fd >= 0);
+    fpvos_says(picture);
+    CHECK(!g_on);                               /* nobody has it */
+    CHECK(flock(fd, LOCK_EX) == 0 && pwrite(fd, "look drones\n", 12, 0) == 12);
+    fpvos_says(picture);
+    CHECK(!g_on);                               /* somebody who only listens */
+    CHECK(ftruncate(fd, 0) == 0);
+    for (int i = 0; i < 40; i++) { fpvos_says(picture); round_step(g_ms); g_ms += 250; }
+    CHECK(g_on && g_keys && !strcmp(In.me, "fpvos") && In.p.slowest_us == 11800);     /* longer than SILENT_MS */
+    const int before = dji_starts;
+    key();
+    for (int i = 0; i < 20; i++) { fpvos_says(picture); round_step(g_ms); g_ms += 250; }
+    CHECK(dji_starts == before + 1 && runs());
+    close(fd);
+    for (int i = 0; i < 40; i++) { fpvos_says(picture); round_step(g_ms); g_ms += 250; }
+    CHECK(!g_on && !g_keys && !runs());
+    on(&g_an, 1);
+    rounds(2);
+    fpvos_says(picture);
+    CHECK(g_on && !strcmp(In.me, "analog"));    /* another's picture is not ended by it */
+    on(&g_an, 0);
+    rounds(8);
+}
+
 int main(void) {
     H = &HOST;
     dji_up();
@@ -808,7 +840,7 @@ int main(void) {
     CHECK(radio_text_store(RADIO_BOOT_ID, "b1\n") == 0);
     CHECK(rec_dji_find());
     nobody_asks(); djis_own(); a_press(); homes_bar(); locked_panel(); slow_start(); hold(); refusals(); it_ends_by_itself(); the_receiver_dies(); not_ours();
-    ui_restarts(); nobody_ends_it(); late_starts(); late_at_djis_rate(); late_but_not_ours(); gives_source_back(); power_cut(); cannot_write(); broken_movies(); giving_back(); unlocked_times(); rules(); asks_itself(); who_moves();
+    ui_restarts(); nobody_ends_it(); late_starts(); late_at_djis_rate(); late_but_not_ours(); gives_source_back(); power_cut(); cannot_write(); broken_movies(); giving_back(); unlocked_times(); rules(); asks_itself(); who_moves(); by_its_lock();
     printf("recorder: %d checks, %d failed\n", g_n, g_bad);
     return g_bad != 0;
 }

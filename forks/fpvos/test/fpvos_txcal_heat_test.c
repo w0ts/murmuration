@@ -42,14 +42,23 @@ int t_pwr_set(uint32_t khz, uint8_t ant, uint8_t mode, uint8_t mimo, uint8_t pap
     out->temp_flags = R.flags;
     return 0;
 }
+static int g_deaf; /* the radio does not answer */
 int t_pwr_query(struct fpvos_l1c_tx_tlm *out, int ms) {
     (void)ms;
     memset(out, 0, sizeof *out);
     out->magic = FPVOS_L1C_TX_TLM_MAGIC;
     out->temp_flags = R.last;
+    return g_deaf;
+}
+static double g_rms; /* of what was sent to the radio last */
+int t_stage(const void *iq, size_t n, int ms) {
+    const int16_t *v = iq;
+    double sum = 0.0;
+    (void)ms;
+    for (size_t i = 0; i < 2u * n; i++) sum += (double)v[i] * v[i];
+    g_rms = sqrt(sum / (double)n);
     return 0;
 }
-int t_stage(const void *iq, size_t n, int ms) { (void)iq; (void)n; (void)ms; return 0; }
 int t_tx_info(s2_tx_info *out, int ms) { (void)ms; memset(out, 0, sizeof *out); return 0; }
 int t_fire(uint32_t sf, const uint32_t *spi, size_t spi_n, const uint32_t *desc, size_t desc_n, const uint32_t txdfe[36], s2_rfc_splice_res *out, int ms) {
     (void)sf; (void)spi; (void)spi_n; (void)desc; (void)desc_n; (void)txdfe; (void)out; (void)ms;
@@ -94,6 +103,21 @@ int main(void) {
 
     assert(shots(1u, 7u) == 1 && fpvos_was_hot()); /* cut off by its own shots */
     assert(shots(3u, 3u) == 0);
+    assert(fpvos_hot_note(0) == 0);
+    g_deaf = -1; /* nobody knows: the next one has to look */
+    assert(shots(1u, 1u) == 1 && fpvos_was_hot());
+    g_deaf = 0;
+
+    /* the power that was solved for is that of a reply's level: no waveform is louder, and none of a file is sent */
+    assert(fpvos_hot_note(0) == 0);
+    assert(shots(1u, 1u) == 1 && g_rms > 400.0 && g_rms <= 501.0);
+    char *file[] = { (char *)"x", (char *)"tx-cal", (char *)"--live-tx", (char *)"--no-lock", (char *)"--region=ce", (char *)"--shots=1", (char *)"--wave=loud", NULL };
+    FILE *f = fopen("loud", "w");
+    for (int i = 0; i < 60000; i++) assert(f && fputs("AAAA", f) >= 0);
+    assert(fclose(f) == 0);
+    memset(&R, 0, sizeof R);
+    R.flags = R.last = 1u;
+    assert(cmd_tx_cal(7, file) == 2 && !R.shots && !R.pwr_sets && !R.stocks);
     printf("fpvos_txcal_heat_test: ok\n");
     return 0;
 }

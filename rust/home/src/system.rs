@@ -5,7 +5,7 @@ use home_ui::Key;
 use crate::health::State;
 use crate::home::{Home, Wish};
 use crate::kit::{BAD, DIM, GOOD, WARN};
-use crate::parts::CAMERA_VIEW;
+use crate::parts::{CAMERA_VIEW, UPDATE_BLOCKER};
 use crate::readings::{Tone, What};
 use crate::rows::{Page, Row};
 use crate::services::{password, rename, user_name};
@@ -44,7 +44,7 @@ fn stopped(id: i32, label: &'static str, state: &'static str, on: Option<bool>) 
     (on == Some(false)).then(|| Row::new(id, label).state(state).value("Stopped").color(BAD))
 }
 
-/// For Status, below its tiles: what they do not say
+/// For Status, below its tiles: what they do not say, and only what is not as it should be
 pub fn rows<'a>(h: &'a Home) -> Vec<Row<'a>> {
     let s = &h.health;
     let mut rows = Vec::new();
@@ -56,22 +56,18 @@ pub fn rows<'a>(h: &'a Home) -> Vec<Row<'a>> {
             rows.extend(stopped(HEALTH + 2, "Computer link", "Installer, over USB", s.link));
         }
     }
-    let detail = |what: What| h.readings.get(what as usize).map(|r| &*r.detail).filter(|d| !d.is_empty());
-    rows.extend(detail(What::Battery).map(|d| Row::new(READING, "Battery temperature").value(d)));
-    rows.extend(detail(What::Processor).map(|d| Row::new(READING + 1, "CPU load").value(d)));
-    rows.extend(h.readings.get(What::Vendor as usize).map(|r| {
-        let color = tone_color(r.tone());
-        Row { color, ..Row::new(READING + 2, What::Vendor.label()).state(&r.detail).value(&r.value) }
-    }));
-    if !s.boot.is_empty() {
-        rows.push(Row::new(HEALTH + 4, "Last boot").value(if s.boot == "ok" { "OK" } else { &s.boot }));
+    let vendor = h.readings.get(What::Vendor as usize).filter(|r| r.tone() != Tone::Fine);
+    rows.extend(vendor.map(|r| Row { color: tone_color(r.tone()), ..Row::new(READING, What::Vendor.label()).state(&r.detail).value(&r.value) }));
+    if !["", "ok"].contains(&&*s.boot) {
+        rows.push(Row::new(HEALTH + 4, "Last boot").value(&s.boot).color(WARN));
     }
     rows
 }
 
 /// The name and the login: page "Device"
 pub fn page<'a>(h: &'a Home) -> Page<'a> {
-    let mut page = Page::new("Device", "");
+    // all three come with the core
+    let mut page = Page { waits: true, ..Page::new("Device", "") };
     if let Some(f) = h.services.goggles_name() {
         page.rows.push(Row::new(NAMED, &f.label).help("AirPlay, share, hotspot and .local name").value(f.say()));
     }
@@ -102,7 +98,6 @@ fn author(id: &str) -> &'static str {
     match id {
         "home" => "w0ts",
         "analog" => "MacieGx, yi5, LAP87 and others",
-        "twotoz_analog" => "Twotoz",
         "fpvos" => "Benedikt Kleiner",
         "open_ofdm" => "fpvdangy, yi5, earlynerd, Spacebug",
         "background" => "grom-labs, Zuim",
@@ -111,6 +106,7 @@ fn author(id: &str) -> &'static str {
         "backpack" => "FLORIANSV35, LeoArs06",
         "bfconfig" => "kalabayevaltair",
         "aircraft_list" => "Zuim",
+        UPDATE_BLOCKER => "tfourj",
         _ if id.starts_with("core.") => "tinkerglass",
         _ => "",
     }

@@ -1,63 +1,73 @@
-This is a modified version of https://github.com/bkleiner/tinkerglass-mod-fpvos
-based on commit 3b70b1efb6bf96fc799d3813ff729abf4c8e544f of 2026-12-28.
+This is a modified version of https://github.com/OpenOFDM/tinkerglass-mod-fpvos (before: bkleiner/tinkerglass-mod-fpvos)
+based on commit dfc9c6e43106c15359064210f0d78ef0e6fe4cbb of 2026-12-31.
 Changed by w0ts in December 2026. New files and changes: Copyright (c) 2026 w0ts, under the licence of this folder,
 or that of the file where it names another one.
 
   changed  .github/workflows/ci.yml
+  new      LICENSES/MIT-OpenOFDM.txt
   changed  NOTICE
+  changed  README.md
   changed  THIRD-PARTY-NOTICES
   new      assets/probe.txt
   changed  channels.c
   changed  contract.json
-  new      docs/bench-settings.json
-  new      docs/bench-settings.md
+  changed  docs/architecture.md
+  changed  docs/n3.md
+  changed  docs/status.md
   changed  docs/tx_power_and_cal.md
   changed  dsp/m7/ap_fpvos.c
+  changed  dsp/m7/l1c/rfic.c
+  new      dsp/m7/l1c/rfic_chip0.h
   changed  dsp/m7/l1c/txdfe.c
   changed  dsp/m7/l1c_fpvos.c
   changed  dsp/m7/l1c_fpvos.ld
   changed  gen/tg_fpvos_contract.h
-  changed  include/ar8030_fastmath.h
   changed  include/ar8030_osd.h
-  changed  include/ar8030_stream.h
-  new      include/camera_back.h
-  new      include/camera_first.h
   new      include/camera_view.h
-  new      include/console.h
   changed  include/fpvos_air.h
   new      include/fpvos_bars.h
-  changed  include/fpvos_channels.h
-  changed  include/fpvos_cp_mrc.h
+  new      include/fpvos_by_home.h
+  new      include/fpvos_disarmed.h
   changed  include/fpvos_enlarge.h
+  new      include/fpvos_fc_said.h
+  new      include/fpvos_front.h
   new      include/fpvos_goggles_heat.h
   new      include/fpvos_heat.h
-  new      include/fpvos_home.h
+  new      include/fpvos_heat_log.h
+  new      include/fpvos_heat_told.h
+  changed  include/fpvos_hud.h
   changed  include/fpvos_l1c_lite.h
+  new      include/fpvos_left_behind.h
+  new      include/fpvos_power_ask.h
+  new      include/fpvos_power_files.h
+  new      include/fpvos_power_held.h
+  new      include/fpvos_power_keep.h
+  new      include/fpvos_power_ours.h
+  new      include/fpvos_power_say.h
+  new      include/fpvos_power_use.h
   new      include/fpvos_probe.h
-  changed  include/fpvos_rate.h
+  new      include/fpvos_readings.h
+  new      include/fpvos_region.h
+  new      include/fpvos_screen.h
   changed  include/fpvos_session.h
-  new      include/fpvos_thermal.h
+  new      include/fpvos_sure.h
+  new      include/fpvos_tx_antenna.h
+  new      include/fpvos_tx_limit.h
+  new      include/fpvos_tx_lock.h
+  changed  include/fpvos_tx_pwr.h
   changed  include/fpvos_tx_sched.h
-  new      include/leftover.h
-  new      include/osd_say.h
+  changed  include/fpvos_ui.h
+  changed  include/fpvos_ui_air.h
+  changed  include/fpvos_ui_menu.h
+  changed  include/fpvos_ui_settings.h
+  new      include/fpvos_unhang.h
+  changed  include/fpvos_unit.h
   new      include/panel_blur.h
-  new      include/picture_places.h
-  new      include/radio_between.h
-  new      include/radio_hung.h
-  new      include/radio_listener.h
-  new      include/radio_obey.h
-  new      include/radio_pause.h
-  new      include/radio_rec.h
-  new      include/radio_signs.h
-  new      include/radio_start.h
-  new      include/radio_status.h
-  new      include/radio_unhang.h
-  new      include/radio_want.h
-  new      include/recorder.h
   changed  include/s2_loader.h
   changed  include/video_out.h
   changed  mod.json
   changed  preload/aircraft.c
+  new      preload/camera_back.h
   new      preload/camera_guard.h
   new      preload/camera_view.c
   changed  preload/guard.c
@@ -65,53 +75,89 @@ or that of the file where it names another one.
   changed  preload/record.c
   changed  preload/stock_osd.c
   changed  service/ar8030_osd.c
-  changed  service/ar8030_stream.c
   changed  service/fpvos_cmd_txcal.c
   changed  service/fpvos_enlarge.c
+  new      service/fpvos_heat_watch.h
+  changed  service/fpvos_hud.c
   changed  service/fpvos_join.c
+  new      service/fpvos_join_chip0.h
+  new      service/fpvos_join_front.h
+  new      service/fpvos_join_heat.h
+  new      service/fpvos_join_region.h
+  new      service/fpvos_join_screen.h
   new      service/fpvos_look.c
+  new      service/fpvos_power_files.c
+  new      service/fpvos_power_keep.c
+  new      service/fpvos_power_ours.c
+  new      service/fpvos_power_say.c
   new      service/fpvos_probe.c
   changed  service/fpvos_session.c
+  new      service/fpvos_session_heat.h
   changed  service/fpvos_tx_cal.c
+  changed  service/fpvos_ui.c
+  changed  service/fpvos_ui_air.c
+  changed  service/fpvos_ui_menu.c
   changed  service/fpvos_view.c
   changed  service/s2_loader.c
-  new      service/slot_ring.h
   changed  service/video_out.c
-  changed  test/ar8030_codecs_test.c
-  new      test/console_test.c
-  changed  test/fpvos_air_set_test.c
+  new      service/video_out_lend.h
+  new      service/video_out_soft.h
+  new      test/by_home_want.txt
+  changed  test/duml_stub.c
   changed  test/fpvos_air_test.c
+  changed  test/fpvos_aircraft_test.c
+  new      test/fpvos_asset_test.c
   new      test/fpvos_bars_test.c
-  changed  test/fpvos_channels_test.c
-  changed  test/fpvos_cp_mrc_test.c
-  new      test/fpvos_fem_test.c
+  new      test/fpvos_camera_test.c
+  new      test/fpvos_country_test.c
+  new      test/fpvos_disarmed_test.c
+  new      test/fpvos_fc_said_test.c
+  new      test/fpvos_front_test.c
   new      test/fpvos_goggles_heat_test.c
+  new      test/fpvos_guard_crash_test.c
   new      test/fpvos_heat_ap_test.c
-  new      test/fpvos_home_test.c
+  new      test/fpvos_heat_watch_test.c
+  changed  test/fpvos_hud_test.c
   new      test/fpvos_join_heat_test.c
-  changed  test/fpvos_l1c_lite_test.c
-  new      test/fpvos_lease_test.c
+  changed  test/fpvos_l1c_n3_test.c
+  new      test/fpvos_last_test.c
+  new      test/fpvos_left_behind_test.c
   new      test/fpvos_lend_test.c
+  changed  test/fpvos_n3_host_test.c
   changed  test/fpvos_osd_test.c
-  new      test/fpvos_places_test.c
+  new      test/fpvos_place_armed_test.c
+  new      test/fpvos_power_list_test.c
   new      test/fpvos_probe_symbols.sh
   new      test/fpvos_probe_test.c
-  changed  test/fpvos_rate_test.c
+  new      test/fpvos_record_test.c
+  new      test/fpvos_region_test.c
+  changed  test/fpvos_relink_test.c
+  new      test/fpvos_screen_test.c
   changed  test/fpvos_session_test.c
+  new      test/fpvos_signs_test.c
   new      test/fpvos_slot_heat_test.c
   new      test/fpvos_soft_test.c
   changed  test/fpvos_supervisor_test.c
-  new      test/fpvos_thermal_test.c
+  new      test/fpvos_sure_core_test.c
+  new      test/fpvos_tx_limit_test.c
+  new      test/fpvos_tx_lock_test.c
+  changed  test/fpvos_tx_pwr_test.c
   changed  test/fpvos_tx_sched_test.c
   new      test/fpvos_txcal_heat_test.c
+  changed  test/fpvos_ui_menu_test.c
+  new      test/fpvos_ui_run_test.c
+  changed  test/fpvos_ui_settings_test.c
   changed  test/fpvos_unit_test.c
-  changed  test/fpvos_video_fixes_test.c
-  new      test/no_room_test.c
-  new      test/picture_places_test.c
-  new      test/radio_hung_test.c
-  new      test/radio_listener_test.c
-  new      test/radio_start_test.c
-  new      test/radio_status_test.c
-  new      test/radio_unhang_test.c
-  new      test/slot_gone_test.c
-  new      test/slot_ring_test.c
+  changed  test/fpvos_video_out_test.c
+  new      test/power/faults.h
+  new      test/power/fpvos_held_session.c
+  new      test/power/fpvos_power_files_test.c
+  new      test/power/fpvos_power_keep_test.c
+  new      test/power/fpvos_power_ours_test.c
+  new      test/power/fpvos_power_use_test.c
+  new      test/power/frames.h
+  new      test/power/setup.h
+  new      test/power/word.h
+  left out assets/icon.rgba
+  left out assets/idle_bg.bin
+  left out assets/tile.rgba

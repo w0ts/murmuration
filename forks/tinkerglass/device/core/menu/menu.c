@@ -166,9 +166,9 @@ static int add_menu_line(char *line) {
     s->priority = atoi(field[1]);
     snprintf(s->label, sizeof s->label, "%s", field[2]);
     snprintf(s->subtitle, sizeof s->subtitle, "%s", field[3]);
-    if (field[4][0]) snprintf(s->icon, sizeof s->icon, "%s/%s", tgc_current_dir(), field[4]);
+    if (field[4][0]) tgc_installed(s->icon, sizeof s->icon, field[4]);
     if (field[5][0] == '/') snprintf(s->run, sizeof s->run, "%s", field[5]);   /* flat /vendor exec (N3) */
-    else snprintf(s->run, sizeof s->run, "%s/%s", tgc_current_dir(), field[5]);
+    else tgc_installed(s->run, sizeof s->run, field[5]);
     /* mod id: the part of the entry id before the last '.' */
     snprintf(s->mod, sizeof s->mod, "%s", field[0]);
     char *dot = strrchr(s->mod, '.');
@@ -182,19 +182,33 @@ static int add_menu_line(char *line) {
     return 1;
 }
 
-/* Parse the generated menu file. Malformed lines are skipped and logged. */
-static void load_menu_file(void) {
-    char path[300];
-    snprintf(path, sizeof path, "%s/%s", tgc_current_dir(), TG_FILE_MENU);
-    FILE *f = fopen(path, "re");
-    if (!f) return;
+/* How many entries were added. A line that does not fit is skipped whole: its rest is no line of its own. */
+static int load_menu_stream(FILE *f) {
     char line[1024];
     int n = 0, r = 0;
     while (r >= 0 && fgets(line, sizeof line, f)) {
+        if (!strchr(line, '\n')) {
+            int c = fgetc(f);
+            if (c != EOF && c != '\n') {
+                while (c != '\n' && c != EOF) c = fgetc(f);
+                TG_LOG(H, TG_WARN, "menu: line too long, skipped");
+                continue;
+            }
+        }
         line[strcspn(line, "\n")] = 0;
         r = add_menu_line(line);
         n += r > 0;
     }
+    return n;
+}
+
+/* Parse the generated menu file. Malformed lines are skipped and logged. */
+static void load_menu_file(void) {
+    char path[300];
+    if (!tgc_modules_list(path, sizeof path, TG_FILE_MENU)) snprintf(path, sizeof path, "%s/%s", tgc_current_dir(), TG_FILE_MENU);
+    FILE *f = fopen(path, "re");
+    if (!f) return;
+    const int n = load_menu_stream(f);
     fclose(f);
     sort_slots();
     TG_LOG(H, TG_INFO, "%d menu entr%s from manifests", n, n == 1 ? "y" : "ies");

@@ -429,6 +429,7 @@ dependencies = [
  "tg-panel",
  "tg-plugin",
  "tg-sys",
+ "tg-usbnet",
 ]
 
 [[package]]
@@ -458,6 +459,7 @@ dependencies = [
  "rustix",
  "tg-air",
  "tg-plugin",
+ "tg-receivers",
  "tg-sys",
 ]
 
@@ -518,6 +520,7 @@ version = "0.1.0"
 dependencies = [
  "rustix",
  "tg-air",
+ "tg-panel",
  "tg-plugin",
  "tg-sys",
 ]
@@ -825,6 +828,17 @@ name = "tg-sys"
 version = "0.1.0"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "tg-usbnet"
+version = "0.1.0"
+dependencies = [
+ "plugin-firewall",
+ "rustix",
+ "tg-air",
+ "tg-nearby",
+ "tg-sys",
 ]
 
 [[package]]

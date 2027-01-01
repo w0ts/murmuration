@@ -34,6 +34,7 @@
 #include "fpvos_lost.h"
 #include "fpvos_rate.h"
 #include "fpvos_reply_layout.h"
+#include "fpvos_tx_tpc.h"
 #include "fpvos_width.h"
 
 #ifndef FPVOS_LOOP_FN
@@ -66,6 +67,12 @@
 #define FPVOS_SAY_AIR_MOST  25u     /* `count` = the highest level the air unit may be asked for, dBm; 0: it takes no requests now. No message */
 #define FPVOS_SAY_AIR_FIXED 26u     /* `count` = that level and no other (bench); 0: as it suits */
 #define FPVOS_SAY_AIR_SAID  27u     /* `count` = the level it says it sends at, 1/4 dBm */
+#define FPVOS_SAY_TX_MIN    28u     /* `count` = (uint8_t)(int8_t)min_hdb: goggles TX TPC floor (0.5 dB steps) */
+#define FPVOS_SAY_TX_CAP    29u     /* `count` = (uint8_t)(int8_t)max_hdb: goggles TX TPC user cap (0.5 dB steps) */
+#define FPVOS_SAY_TX_START  30u     /* `count` = (uint8_t)(int8_t)start_hdb: goggles TX TPC initial level (0.5 dB steps) */
+#define FPVOS_SAY_TX_MODE   31u     /* `count` = bit 0: auto TPC enabled; bits [2:1]: active TX antenna (0..3) */
+#define FPVOS_SAY_ANT_MODE  32u     /* `count` = bit0:rx_auto | [2:1]:tx_mode | [4:3]:init_tx_cm | [6:5]:init_tx_b2 | bit7:tx_route_en */
+#define FPVOS_LOOP_SPOILT_BLOCKS 12u /* blocks after a spoilt/damaged reply during which whole-block duplicates are expected */
 /* `automatic`: up to rate `max`, else always that one. `linked`: the handshake is over. */
 #define FPVOS_POLICY(on, automatic, max, linked) ((uint32_t)(on) | (uint32_t)(automatic) << 1 | (uint32_t)(max) << 2 | (uint32_t)(linked) << 5)
 #define FPVOS_POLICY_WHO    0x03u   /* on, automatic: another one begins anew. `max` and the profile apply as the link runs */
@@ -98,15 +105,20 @@
 #define FPVOS_PWR_REPORT(is, asked, why, requests, snr) \
     (((uint32_t)(is) & 63u) | ((uint32_t)(asked) & 63u) << 6 | ((uint32_t)(why) & 15u) << 12 | ((uint32_t)(requests) & 0xffu) << 16 | ((uint32_t)(snr) & 63u) << 24)
 
+/* And of our own TX power (fpvos_tx_tpc.h): current level (signed 8-bit hdb), why (4 bits), updates (8 bits),
+ * estimated path loss in dB (8 bits), and unprovoked lost replies detected (4 bits) */
+#define FPVOS_TPC_REPORT(cur_hdb, why, updates, pl_db, lost_rep) \
+    (((uint32_t)(uint8_t)(int8_t)(cur_hdb)) | ((uint32_t)(why) & 15u) << 8 | ((uint32_t)(updates) & 0xffu) << 12 | \
+     ((uint32_t)(pl_db) & 0xffu) << 20 | ((uint32_t)(lost_rep) & 15u) << 28)
+
 /* Too weak: the average of about 8 half bursts. Measured with noise added to recordings: at MCS 3, 6 and 8 alike the first half
  * burst fails where a pair of code words takes a bit more than 3 passes, 0.5 to 1 dB below the limit. A failed one counts
  * as much as it takes for three in a row to be enough, but not for the two of a single burst. */
 #define FPVOS_FALL_LIMIT    12u     /* quarters of a pass a pair */
-#define FPVOS_FALL_LIMIT6   10u     /* at MCS 10, whose passes run out sooner: 1 dB before the first loss */
-#define FPVOS_FALL_LIMIT6_20 6u     /* the same at 20 MHz. One burst lost is enough there, and half a one at 40: MCS 8 carries nearly as much. (7 until 2026-12-27:
-                                     * in flight 38 to 59 passes a half burst, 1.8 a pair, and one burst in nine ran out of time) */
+#define FPVOS_FALL_LIMIT6   10u     /* at MCS 10, 5/10 MHz: 2.5 passes a pair */
+#define FPVOS_FALL_LIMIT6_20 10u    /* at 20 MHz: 2.5 passes a pair (60/half; DSP has ~100+ pass headroom) */
 #define FPVOS_FALL_SEEN6    4u      /* half bursts at MCS 10 until their mean counts. An average that begins at 0 took 8 and more, and the trial had lost a burst */
-#define FPVOS_FALL_LIMIT6_40 4u     /* and at 40, where there is time for little more */
+#define FPVOS_FALL_LIMIT6_40 9u     /* at 40 MHz: 2.25 passes a pair (54/half; silicon finishes 35.5 passes @ 1824 us -> ~84-pass ceiling) */
 #define FPVOS_FALL_FAILED   8u      /* a pair */
 #define FPVOS_FALL_TIMES    3u      /* the request is this many replies long */
 #define FPVOS_FALL_ONE      64u
@@ -139,6 +151,14 @@ typedef struct {
     fpvos_air_pwr pwr;
     uint32_t pwr_left, pwr_level;   /* replies its last request still goes into */
     uint32_t have_pwr[2];           /* bit i: part i has come */
+    uint32_t air_said;              /* last FPVOS_SAY_AIR_SAID (1/4 dBm), even when pwr.on == 0 */
+    uint32_t missed_total, missed_prev; /* running total of missed bursts (wide & 5 MHz), for TPC */
+    uint32_t lost_replies, lost_replies_prev, lost_reply_at, spoilt_until; /* unprovoked duplicate whole blocks (wide link) */
+    struct fpvos_tx_tpc tpc;        /* closed-loop goggles TX power controller */
+    int32_t  tpc_min_hdb, tpc_max_hdb, tpc_start_hdb;
+    uint32_t tpc_ant, tpc_why, tpc_new;
+    uint32_t ant_mode_cfg, ant_mode_new;
+    uint64_t tpc_at;
     uint32_t bit[FPVOS_SAY_BITS][FPVOS_LOOP_WORDS], always[FPVOS_LOOP_WORDS], queue[FPVOS_LOOP_QUEUE][FPVOS_LOOP_WORDS];
     uint32_t turn[FPVOS_SAY_RATE_SETS][FPVOS_RATES][FPVOS_LOOP_WORDS];
     uint32_t pwrs[2][FPVOS_SAY_PWR_PARTS][FPVOS_LOOP_HEAD]; /* a request for the power is in the header's symbols alone */
@@ -167,6 +187,16 @@ static inline void fpvos_loop_reset(fpvos_reply_loop *l) {
     l->pwr_left = 0u;
     l->pwr.on = 0u;
     l->pwr.most = l->pwr.fixed = 0; /* the host says them again */
+    l->air_said = 0u;
+    l->missed_total = l->missed_prev = 0u;
+    l->lost_replies = l->lost_replies_prev = l->lost_reply_at = l->spoilt_until = 0u;
+    l->tpc_min_hdb = FPVOS_TPC_MIN_HDB;
+    l->tpc_max_hdb = FPVOS_TPC_MAX_HDB;
+    l->tpc_start_hdb = FPVOS_TPC_START_HDB;
+    l->tpc_ant = l->tpc_why = l->tpc_new = 0u;
+    l->ant_mode_cfg = l->ant_mode_new = 0u;
+    l->tpc_at = 0u;
+    fpvos_tx_tpc_init(&l->tpc, 0, l->tpc_min_hdb, l->tpc_max_hdb, l->tpc_start_hdb);
     fpvos_loop_policy_off(l);
 }
 
@@ -199,10 +229,32 @@ static inline void fpvos_loop_ask_key(fpvos_reply_loop *l) {
     }
 }
 
+/* Note that a reply was spoilt (fpvos_again.h), a burst was missed, or width changed:
+ * whole-block duplicates arriving in the next few blocks are expected, not lost replies. */
+static inline void fpvos_loop_spoilt(fpvos_reply_loop *l) {
+    l->spoilt_until = l->lost.now + FPVOS_LOOP_SPOILT_BLOCKS;
+}
+
+/* A burst was missed. While the width changes that says nothing about the signal, and it has to be left out here: the change can be over
+ * by the time fpvos_loop_tpc() looks. */
+static inline void fpvos_loop_missed(fpvos_reply_loop *l) {
+    if (!fpvos_loop_changes(l)) l->missed_total++;
+}
+
 /* A block of a wide link's burst, as fpvos_lost_block() takes it. Returns nonzero if it is worth asking for again. No keyframe for one
- * that is given up: in the first session (2026-12-25) 45 were, and 3 pictures were damaged. The host sees which, and asks. */
+ * that is given up: in the first session (2026-12-25) 45 were, and 3 pictures were damaged. The host sees which, and asks.
+ * An unprovoked whole-block repeat (FPVOS_LOST_DUP while we did not spoil a reply) points to a lost reply on the air. */
 static inline uint32_t fpvos_loop_block(fpvos_reply_loop *l, int known, uint8_t seq, int whole) {
-    return fpvos_lost_block(&l->lost, known, seq, whole) & FPVOS_LOST_AGAIN;
+    const uint32_t r = fpvos_lost_block(&l->lost, known, seq, whole);
+    if (!known || !whole) {
+        fpvos_loop_spoilt(l);
+    } else if ((r & FPVOS_LOST_DUP) && l->on && fpvos_loop_linked(l) && !fpvos_loop_changes(l) &&
+               (int32_t)(l->lost.now - l->spoilt_until) > 0 &&
+               (!l->lost_reply_at || l->lost.now - l->lost_reply_at >= 2u)) {
+        l->lost_replies++;
+        l->lost_reply_at = l->lost.now;
+    }
+    return r & FPVOS_LOST_AGAIN;
 }
 
 /* An order has arrived, its message in `in`. They come one after the other; one that is not taken is not reported, and the
@@ -244,6 +296,7 @@ FPVOS_LOOP_FN uint32_t fpvos_loop_order(fpvos_reply_loop *l, uint32_t head) {
         l->on = l->ask_left = l->width_left = l->key_left = l->key_owed = l->pwr_left = 0u;
         l->tail = l->head;
         l->policy &= ~(1u << 5);        /* a login: the host says when it is over */
+        fpvos_loop_spoilt(l);
     } else if (kind == FPVOS_SAY_GO) {
         l->packet = count;
         l->on = 1u;
@@ -266,7 +319,25 @@ FPVOS_LOOP_FN uint32_t fpvos_loop_order(fpvos_reply_loop *l, uint32_t head) {
     } else if (kind == FPVOS_SAY_AIR_FIXED) {
         fpvos_pwr_set(&l->pwr, l->pwr.most, (int32_t)count);
     } else if (kind == FPVOS_SAY_AIR_SAID) {
+        l->air_said = count;
         fpvos_pwr_said(&l->pwr, l->now, (int32_t)count);
+    } else if (kind == FPVOS_SAY_TX_MIN) {
+        l->tpc_min_hdb = (int32_t)(int8_t)count;
+        if (l->tpc.enabled) l->tpc.min_hdb = fpvos_tpc_clamp(l->tpc_min_hdb, FPVOS_TX_MIN_PWR_HDB, l->tpc.max_hdb);
+    } else if (kind == FPVOS_SAY_TX_CAP) {
+        l->tpc_max_hdb = (int32_t)(int8_t)count;
+        if (l->tpc.enabled) l->tpc.max_hdb = fpvos_tpc_clamp(l->tpc_max_hdb, FPVOS_TX_MIN_PWR_HDB, FPVOS_TPC_MAX_HDB);
+    } else if (kind == FPVOS_SAY_TX_START) {
+        l->tpc_start_hdb = (int32_t)(int8_t)count;
+    } else if (kind == FPVOS_SAY_TX_MODE) {
+        l->tpc_ant = (count >> 1) & 3u;
+        fpvos_tx_tpc_init(&l->tpc, (int)(count & 1u), l->tpc_min_hdb, l->tpc_max_hdb, l->tpc_start_hdb);
+        l->tpc_at = 0u;
+        l->tpc_why = (count & 1u) ? (uint32_t)FPVOS_TPC_WHY_INIT : 0u;
+        l->tpc_new = 0u;
+    } else if (kind == FPVOS_SAY_ANT_MODE) {
+        l->ant_mode_cfg = count;
+        l->ant_mode_new = 1u;
     }
     l->last = no;
     return 1u;
@@ -417,6 +488,54 @@ FPVOS_LOOP_FN void fpvos_loop_policy(fpvos_reply_loop *l, uint64_t now, uint32_t
     if (fpvos_loop_changes(l) && l->rate.target >= 0) fpvos_rate_hold(&l->rate, now, l->blocks, l->failed);
     else ask = fpvos_rate_step(&l->rate, now, l->blocks, l->failed, (int)fpvos_loop_linked(l));
     if (ask >= 0 && l->ask_left < FPVOS_RATE_RUN) l->ask_left = FPVOS_RATE_RUN;
+}
+
+/* Every 200 ms: closed-loop goggles TX power control (fpvos_tx_tpc.h). Uses the AP's own live RX AGC step,
+ * burst power (on both 5 MHz and wide links), air unit power (immediately from fpvos_air_pwr when active,
+ * else from FPVOS_SAY_AIR_SAID), unprovoked lost replies, monotonic missed bursts, and L1C cap/thermal flags.
+ * Returns 1 when a new req_pwr_hdb should be dispatched to L1C. */
+FPVOS_LOOP_FN int fpvos_loop_tpc(fpvos_reply_loop *l, uint64_t now,
+                                 int gain_valid, uint32_t atten_step, uint32_t rx_power,
+                                 int32_t extra_margin_hdb, uint32_t missed_streak,
+                                 int32_t reg_cap_hdb, int thermal_throttle) {
+    if (!l->tpc.enabled) return 0;
+    if (l->tpc_at && now - l->tpc_at < FPVOS_TPC_TICK_US) return 0;
+    l->tpc_at = now;
+
+    const uint32_t d_lost = l->lost_replies - l->lost_replies_prev;
+    l->lost_replies_prev  = l->lost_replies;
+    const uint32_t d_miss = l->missed_total - l->missed_prev;
+    l->missed_prev        = l->missed_total;
+    if (fpvos_loop_changes(l)) missed_streak = 0u;
+
+    int32_t air_hdb = 0;
+    if (l->pwr.on && l->pwr.is > 0) {
+        air_hdb = l->pwr.is * 2;
+        if (now - l->pwr.since < FPVOS_PWR_CHANGE_US) gain_valid = 0;
+    } else if (l->air_said) {
+        air_hdb = ((int32_t)l->air_said + 1) / 2;
+    }
+
+    struct fpvos_tx_tpc_in ti;
+    ti.now_us           = now;
+    ti.linked           = (int)fpvos_loop_linked(l);
+    ti.gain_valid       = gain_valid;
+    ti.atten_step       = atten_step;
+    ti.rx_power         = rx_power;
+    ti.air_dbm_hdb      = air_hdb;
+    ti.extra_margin_hdb = extra_margin_hdb;
+    ti.lost_replies     = d_lost;
+    ti.missed_bursts    = d_miss;
+    ti.missed_streak    = missed_streak;
+    ti.reg_cap_hdb      = reg_cap_hdb;
+    ti.thermal_throttle = thermal_throttle;
+
+    struct fpvos_tx_tpc_out to;
+    fpvos_tx_tpc_step(&l->tpc, &ti, &to);
+    if (!to.changed) return 0;
+    l->tpc_why = (uint32_t)to.reason;
+    l->tpc_new = 1u;
+    return 1;
 }
 
 /* What the next reply, packet `n`, says of the rate: the pattern to turn it over with, or 0. As a real receiver does: the request in

@@ -1,5 +1,5 @@
 //! The page over the USB cable, for a computer that is not in the Wi-Fi of the goggles: its `adb` carries a port of the computer to a
-//! socket in our folder. The name in the address line is [`crate::door::CABLE`].
+//! socket in our folder. The names in the address line: `crate::door`.
 
 use std::fs::{self, Permissions};
 use std::io::{self, ErrorKind};

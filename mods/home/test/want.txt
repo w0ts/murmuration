@@ -1,0 +1,50 @@
+# The home screen's request, run/radio/want: who reads it reads the same in it. Read by test/fpvos_session_test.c (include/fpvos_by_home.h) and by
+# Home's own tests. This start of the goggles is b1. ours: fpvOS is asked for; look: only to listen; other: a whole one for another, or for none;
+# not: no whole request, nobody starts and nobody stops for it. \n is a line's end.
+ours  boot=b1\nseq=7\nsource=fpvos\nup=1\nchannel=CH 15\nmhz=5839\n
+ours  boot=b1\nseq=7\nsource=fpvos\nup=0\nchannel=\nmhz=5839\n
+ours  boot=b1\nseq=7\nsource=fpvos\nup=0\nchannel=CH 15\nnext=analog\nmhz=5839\n
+ours  boot=b1\nlater=x\nseq=7\nsource=fpvos\nup=0\nchannel=CH 15\nmhz=5839\n
+look  boot=b1\nseq=7\nsource=fpvos\nup=0\nchannel=probe\nmhz=0\n
+other boot=b1\nseq=8\nsource=none\nup=0\nchannel=\nmhz=0\n
+other boot=b1\nseq=8\nsource=analog\nup=0\nchannel=R1\nmhz=5658\n
+other boot=b1\nseq=8\nsource=fpvos2\nup=0\nchannel=R1\nmhz=5658\n
+# written over a longer one in its place: what stands behind is the old one's
+other boot=b1\nseq=8\nsource=none\nup=0\nchannel=\nmhz=0\nsource=fpvos\nup=1\nchannel=CH 15\nmhz=5839\n
+other boot=b1\nseq=8\nsource=none\nup=0\nchannel=\nmhz=0\n15\nmhz=5839\n
+other boot=b1\nseq=8\nsource=none\nup=0\nchannel=\nmhz=0\nhz=58
+# the same, filled up with line ends to the length of the old one; and cut in the middle of those, as a new file and over the old one (Home no longer
+# leaves that one: see below)
+other boot=b1\nseq=8\nsource=none\nup=0\nchannel=\nmhz=0\n\n\n\n\n\n\n\n\n\n\n\n
+other boot=b1\nseq=8\nsource=none\nup=0\nchannel=\nmhz=0\n\n\n\n
+other boot=b1\nseq=8\nsource=none\nup=0\nchannel=\nmhz=0\n\n\n\n15\nmhz=5839\n
+ours  boot=b1\nseq=8\nsource=fpvos\nup=0\nchannel=CH 1\nmhz=5839\nsource=analog\nboot=b0\nmhz=1\n
+not   
+not   boot=b1
+not   boot=b1\nseq=7\nsource=fpvos\nup=1\nchannel=CH 15\n
+not   boot=b1\nseq=7\nsource=fpvos\nup=1\nchannel=CH 15\nmhz=58
+not   boot=b1\nseq=0\nsource=fpvos\nup=1\nchannel=CH 15\nmhz=5839\n
+not   boot=b1\nseq=0\nsource=none\nup=0\nchannel=\nmhz=0\n
+not   boot=b1\nseq=x\nsource=fpvos\nup=1\nchannel=CH 15\nmhz=5839\n
+not   boot=b1\nsource=fpvos\nup=1\nchannel=CH 15\nmhz=5839\n
+not   boot=b0\nseq=7\nsource=fpvos\nup=1\nchannel=CH 15\nmhz=5839\n
+not   boot=b0\nseq=7\nsource=none\nup=0\nchannel=\nmhz=0\n
+not   seq=7\nsource=fpvos\nup=1\nchannel=CH 15\nmhz=5839\n
+not   boot=b1\nseq=7\nsource=\nup=1\nchannel=CH 15\nmhz=5839\n
+not   boot=b1\nseq=7\nup=1\nchannel=CH 15\nmhz=5839\n
+not   boot=b1\nseq=7\nsource=fpvos\nchannel=CH 15\nmhz=5839\n
+not   boot=b1\nseq=7\nsource=fpvos\nup=1\nmhz=5839\n
+not   boot=b1\nseq=7\nsource=fpvos\nup=1\nchannel=longer than any one\nmhz=5839\n
+not   boot=b1\nseq=7\nsource=longer than any source is\nup=1\nchannel=CH 15\nmhz=5839\n
+# "none" over a longer one in its place, as Home writes it (rust/disk/src/want.rs): the first byte goes, then the rest comes with line ends up to the
+# old length, then the first byte. Cut short anywhere it is no whole request
+not   \noot=b1\nseq=7\nsource=fpvos\nup=1\nchannel=CH 15\nmhz=5839\n
+not   \noot=b1\nseq=8\nsource=fpvos\nup=1\nchannel=CH 15\nmhz=5839\n
+not   \noot=b1\nseq=8\nsource=none\n\nup=1\nchannel=CH 15\nmhz=5839\n
+not   \noot=b1\nseq=8\nsource=none\nup=0\nchannel=\nmhz=0\n5\nmhz=5839\n
+not   \noot=b1\nseq=8\nsource=none\nup=0\nchannel=\nmhz=0\n\n\n\n\n\n\n\n\n\n\n
+other boot=b1\nseq=8\nsource=none\nup=0\nchannel=\nmhz=0\n\n\n\n\n\n\n\n\n\n\n
+not   boot=b1\nseq=8\nsource=none\nup=0\nchannel=\nmhz=0
+not   boot=b1\nseq=8\nsource=none\nup=0\nchannel=\n
+not   boot=b1\nseq=8\nsource=none\n
+not   \n\n\n\n

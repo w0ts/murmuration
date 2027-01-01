@@ -13,7 +13,7 @@ const LENDS_MS: u32 = 12_000;
 impl App {
     pub(crate) fn cable_card(&self) -> Shown {
         let can_give = self.slot.has_computer() && self.recordings.slot.is == Is::Ready;
-        Shown { lends: self.recordings.lends, can_give }
+        Shown { lends: self.recordings.lends, can_give, away: self.recordings.slot.is == Is::AtTheComputer }
     }
 
     /// The card's owner takes it away from everybody here
@@ -40,7 +40,7 @@ impl App {
             (Err(why), _) => self.say(why),
             (Ok(()), To::Once) => self.say("SD card in use by computer. Eject or unplug"),
             // it is not taken away from the computer
-            (Ok(()), To::Goggles) if self.recordings.slot.is == Is::AtTheComputer => self.say("Active after eject on computer"),
+            (Ok(()), To::Goggles) if self.recordings.slot.is == Is::AtTheComputer => self.say("Eject SD card on computer first"),
             (Ok(()), To::Goggles | To::Computer) => {}
         }
         self.look_at_card();

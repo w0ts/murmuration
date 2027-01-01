@@ -63,3 +63,17 @@ test("no gap without a picture before it, without Home, and while the next pictu
   assert.deepEqual(run([...ENDED, "at 10", "lease 1", ...press(OK), ...press(RIGHT)]), ["got", "got", "kept", "kept"]);
   assert.deepEqual(run([...ENDED, "at 10", "lease 1", "busy 1", ...press(RIGHT)]), ["got", "got"]);
 });
+
+// Over DJI's picture only the left panel is ours
+test("over DJI's picture Up, Down, Right and OK are always DJI's; Left opens our panel, also turned as the joystick is", () => {
+  const OURS = 1, DEAF = 2, CALM = 4;
+  for (const code of [UP, DOWN, RIGHT, OK]) {
+    assert.deepEqual(run([`edge ${OURS}`, ...press(code)]), ["got", "got"], `${code}`);
+    assert.deepEqual(run([`edge ${DEAF}`, ...press(code)]), ["got other", "got"], `${code}: it takes our wish back`);
+    assert.deepEqual(run([`edge ${CALM}`, ...press(code)]), ["kept", "kept"], `${code}: right after a warning of DJI's`);
+  }
+  assert.deepEqual(run([`edge ${OURS}`, ...press(LEFT)]), ["kept panel", "kept"]);
+  assert.deepEqual(run([`edge ${DEAF}`, ...press(LEFT)]), ["kept", "kept"]);
+  assert.deepEqual(run(["console 1", `edge ${OURS}`, ...press(LEFT)]), ["kept panel", "kept"], "the panel goes before our page");
+  assert.deepEqual(run(["console 1", "edge 0", ...press(LEFT)]), ["kept settings", "kept"], "without the panel: our page, as before");
+});

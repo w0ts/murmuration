@@ -33,6 +33,8 @@ void see_through_start(const tg_host *host) { (void)host; }
 void clip_poll_start(const tg_host *host) { (void)host; }
 void stock_ui_start(const tg_host *host) { (void)host; }
 void stock_ui_no_lookup(void) {}
+static int codes;
+void stock_ui_code_start(const tg_host *host) { (void)host; codes++; }
 int stock_ui_analog(void) { return 0; }
 void stock_ui_row(int row) { (void)row; }
 int stock_ui_flying(void) { return 0; }
@@ -45,7 +47,7 @@ static int starts(const char *prop)
 {
     static const tg_host host = { .mod_id = "analog", .log = quiet };
     g_prop = prop;
-    entries = 0;
+    entries = codes = 0;
     return tg_mod_init(&host) == 0 ? entries : -1;
 }
 
@@ -53,8 +55,8 @@ int main(void)
 {
     int fails = 0;
 #define CHECK(c, msg) do { if (!(c)) { printf("FAIL: %s\n", msg); fails++; } } while (0)
-    CHECK(starts("ro.product.name=x\nro.build.version.incremental=" TG_STOCK_MENU_BUILD "\n") == 1, "the known build starts");
-    CHECK(starts("ro.build.version.incremental=99999\n") == 0, "another build starts nothing");
+    CHECK(starts("ro.product.name=x\nro.build.version.incremental=" TG_STOCK_MENU_BUILD "\n") == 1 && codes == 1, "the known build starts");
+    CHECK(starts("ro.build.version.incremental=99999\n") == 0 && codes == 0, "another build starts nothing, and its UI gets the types as they are");
     CHECK(starts("") == 0 && starts(NULL) == 0, "an empty or unreadable build.prop starts nothing");
     if (!fails) puts("ok");
     return fails != 0;

@@ -44,6 +44,21 @@ retain GPL-3.0-or-later. See LICENSE.analog-n3 for the GPL v3 text. The
 combined work uses section 13. No additional linking permission is claimed.
 
 ===================================================================
+fpvOS (tinkerglass-mod-fpvos)
+===================================================================
+https://github.com/bkleiner/tinkerglass-mod-fpvos
+include/fpvos_l1c_lite.h and dsp/m7/l1c/rfic.c, both marked MIT there
+
+The synthesizer's formula, the tables of the 5.8 GHz band and of the gain,
+and the order of the registers in view/chip_tune.h, view/side.h and
+view/side_scan.h are from these two files, changed.
+
+Copyright (c) 2026 Benedikt Kleiner, earlynerd and the other fpvOS authors
+
+MIT License: the permission and the disclaimer are those printed above under
+OpenDJI, with this copyright notice.
+
+===================================================================
 Raven
 ===================================================================
 https://github.com/raven-analog/raven (AGPL-3.0-or-later)

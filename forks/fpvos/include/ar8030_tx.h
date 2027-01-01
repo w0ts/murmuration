@@ -53,7 +53,8 @@ extern "C" {
 
 /* Band-4 5.8 GHz TX gain clamp: RFIC bank-0 TX gain register 0x17 (ch0) / 0x3f (ch1) codes.
  * The live Band-4 TX table (rf_nvram + 0x914 + 4 * 0x13c = 0x73003604, idx = 70 - P[0.5 dB])
- * ends with codes 0x15..0x00 (PA state 1, ~+5.5..+0.5 dBm) and 0x14..0x04 (PA state 2, 0..-4 dBm);
+ * has codes 0x00..0x15 with no digital shift at about +6..+12 dBm nominal (0x15: +12 dBm), and ends
+ * with the same codes shifted down digitally for lower powers. None of this is measured here;
  * its high-power part (PA state 0, idx 0..58) starts at 0x41. The bench clamp stays below that.
  * (0x25/0x2d with the 0x16..0x80 table at rf_nvram + 0x354 are the RX gain, not TX.) */
 #define AR8030_S2_TX_GAIN_SAFE_MIN    0x00u
@@ -101,6 +102,14 @@ extern "C" {
 #define AR8030_S2_RX_5G_SPI_PORT          ((uint8_t)(TG_S2DSP_RFIC_RX_5G_SPI_PORT))
 #else
 #define AR8030_S2_RX_5G_SPI_PORT          0u
+#endif
+/* The external 5.8 GHz amplifiers (GPIO bank 1) while antenna 0 transmits, and when all four antennas receive. */
+#ifdef TG_S2DSP_FEM_5G_TX
+#define AR8030_S2_FEM_5G_TX               ((uint8_t)(TG_S2DSP_FEM_5G_TX))
+#define AR8030_S2_FEM_5G_RX               ((uint8_t)(TG_S2DSP_FEM_5G_RX))
+#else
+#define AR8030_S2_FEM_5G_TX               0x57u
+#define AR8030_S2_FEM_5G_RX               0x4bu
 #endif
 /* Wait for an SPI burst to finish before one on the other port: stock leaves 281 ticks after 4 words. */
 #define AR8030_S2_RFC_SPI_WORD_TICKS      72u
@@ -183,10 +192,12 @@ typedef struct {
     uint8_t  fem_bank2_tx;     /* Bank 2 byte during TX */
     uint8_t  fem_bank2_rx;     /* Bank 2 byte restored after TX (G3 idle: 0x02) */
     uint8_t  rx_off;           /* nonzero: 5G RX chain of the transmitting RFIC (ant 2/3) off before TX (0x2000/0x2800),
-                                * restore 0x2001,0x217d,0x217c after; ant 0/1 stay on */
+                                * restore 0x2001,0x217d,0x217c after; ant 0/1 stay on. 1 = the chains that transmit, 2 = both */
     uint8_t  rx_mute;          /* nonzero: both 5G RX chains of the other RFIC (ant 0/1) off during the burst, as stock does
                                 * for its own TX (s2-docs 07), to avoid the DC steps in the 1 ms after our reply. Off right
                                 * after the TXDFE start strobe (the start time stays), on again after TX off */
+    uint8_t  tx_off_first;     /* nonzero (the N3): TX off over SPI, wait AR8030_S2_RFC_SPI_WORD_TICKS a word, and only then
+                                * the front-end pins back to RX, as DJI's N3 L1C orders it. 0: pins first, then TX off */
 } ar8030_s2_rfc_tx_fe_opts;
 
 typedef struct {

@@ -386,9 +386,9 @@ static void test_rate(void) {
         assert(l.falls == is + down && l.failed[stat] == bad + 5u);
         assert(l.rate.target == (down ? fpvos_rate_lower(&l.rate, at) : at)); /* (a wide link does without MCS 5) */
     }
-    /* MCS 10 at 20 MHz as the flight of 2026-12-25 19:22 had it, passes a half burst: it was left after the burst that ran out of time. Now that is seen
-     * at the fourth. One that goes by with less stays, also if it begins with a few more. */
-    static const uint8_t k_flown[] = { 38, 38, 50, 42, 28, 33, 37, 29 }, k_holds[] = { 40, 36, 24, 20, 28, 30, 22, 26 };
+    /* MCS 10 at 20 MHz with passes above FPVOS_FALL_LIMIT6_20 (2.5/pair = 60/half): left at the fourth half burst.
+     * One that goes by with less stays, also if it begins with a few more. */
+    static const uint8_t k_flown[] = { 62, 62, 74, 66, 54, 58, 60, 56 }, k_holds[] = { 50, 46, 36, 32, 40, 42, 34, 38 };
     const uint32_t ten = (uint32_t)k_fpvos_rate[top].stat + 1u;
     for (int good = 0; good < 2; good++) {
         uint32_t left = 0u;
@@ -411,7 +411,10 @@ static void test_rate(void) {
     }
     printf("rate: 40 MHz wanted %.1f s after 20\n", 0.05 * t);
     assert(l.width.step == 2 && l.go_new && l.go == (FPVOS_BURST_ORDER | 40u) && l.width_code == 5u);
-    assert(l.rate.at40 && l.rate.profile == FPVOS_PROFILE_BALANCED && fpvos_rate_top(&l.rate) == fpvos_rate_index(8)); /* MCS 10 is for "Quality" there */
+    assert(l.rate.at40 && l.rate.profile == FPVOS_PROFILE_BALANCED && fpvos_rate_top(&l.rate) == fpvos_rate_index(10)); /* Balanced & Quality allow MCS 10 at 40 MHz */
+    l.rate.profile = FPVOS_PROFILE_LOW;
+    assert(fpvos_rate_top(&l.rate) == fpvos_rate_index(8)); /* Low latency caps 40 MHz at MCS 8 */
+    l.rate.profile = FPVOS_PROFILE_BALANCED;
     l.go_new = 0u;
     mhz = 40u;
     WIDE(8, 0u, 0);
@@ -786,12 +789,103 @@ static void test_headers(void) {
     assert(sum == 0x307a24fb7a16c5b5ull);
 }
 
+/* AP-side TPC inside fpvos_reply_loop: limits via FPVOS_SAY_TX_*, lost-reply detection gated by fpvos_loop_spoilt(),
+ * immediate air-unit power knowledge from fpvos_air_pwr, and downlink block-error immunity. */
+static void test_loop_tpc(void) {
+    static fpvos_reply_loop l;
+    uint32_t no = 0u;
+    fpvos_loop_reset(&l);
+    assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_GO, 0u, ++no)) == 1u);
+    assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_POLICY, FPVOS_POLICY(0, 0, 0, 1), ++no)) == 1u);
+    assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_TX_MIN, (uint8_t)FPVOS_TPC_MIN_HDB, ++no)) == 1u);
+    assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_TX_CAP, (uint8_t)58, ++no)) == 1u);
+    assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_TX_START, (uint8_t)25, ++no)) == 1u);
+    assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_TX_MODE, 1u | (2u << 1), ++no)) == 1u);
+    assert(l.tpc.enabled && l.tpc_ant == 2u && l.tpc.cur_hdb == 25);
+
+    /* Air unit reports +20 dBm (80 quarter-dBm) via FPVOS_SAY_AIR_SAID even with air_pwr off. */
+    assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_AIR_SAID, 80u, ++no)) == 1u);
+    assert(l.air_said == 80u);
+
+    /* Close range (atten=31, rx_power=158000): steps down to +2.0 dBm even if downlink blocks fail and we spoil replies! */
+    uint64_t now = 1000000u;
+    uint8_t seq = 1u;
+    for (int i = 0; i < 80; i++, now += 200000u) {
+        if (i % 10 == 5) {
+            /* Simulated downlink bad block -> we spoil the reply -> air unit repeats the adjacent whole block! */
+            assert(fpvos_loop_block(&l, 1, seq, 1) == 0u);
+            assert(fpvos_loop_block(&l, 1, (uint8_t)(seq + 1u), 0) != 0u);
+            fpvos_loop_spoilt(&l);
+            /* Repeated whole block arrives after spoilt reply -> MUST NOT count as lost reply! */
+            assert(fpvos_loop_block(&l, 1, seq, 1) == 0u);
+            assert(fpvos_loop_block(&l, 1, (uint8_t)(seq + 1u), 1) == 0u);
+            seq = (uint8_t)(seq + 2u);
+        } else {
+            assert(fpvos_loop_block(&l, 1, seq++, 1) == 0u);
+            assert(fpvos_loop_block(&l, 1, seq++, 1) == 0u);
+        }
+        (void)fpvos_loop_tpc(&l, now, 1, 31u, 158000u, 0, 0u, 58, 0);
+    }
+    assert(l.lost_replies == 0u);
+    assert(l.tpc.cur_hdb == FPVOS_TPC_MIN_HDB);
+
+    /* Now advance past spoilt window (12 blocks) with clean blocks, including an MCS-change +1/+2 repeat
+     * (must NOT count as lost reply), then air unit repeats a block from +3 blocks earlier WITHOUT us spoiling! */
+    for (int k = 0; k < 14; k++) assert(fpvos_loop_block(&l, 1, seq++, 1) == 0u);
+    const uint8_t mcs_dup = (uint8_t)(seq - 1u);
+    assert(fpvos_loop_block(&l, 1, mcs_dup, 1) == 0u); /* +1 */
+    assert(fpvos_loop_block(&l, 1, mcs_dup, 1) == 0u); /* +2 */
+    assert(l.lost_replies == 0u);
+    for (int k = 0; k < 4; k++) assert(fpvos_loop_block(&l, 1, seq++, 1) == 0u);
+    const uint8_t prev_seq = (uint8_t)(seq - 3u); /* +3 blocks back: genuine lost-reply repeat */
+    assert(fpvos_loop_block(&l, 1, prev_seq, 1) == 0u);
+    assert(fpvos_loop_block(&l, 1, (uint8_t)(prev_seq + 1u), 1) == 0u); /* second half of same repeated burst deduplicated */
+    assert(l.lost_replies == 1u);
+
+    now += 200000u;
+    assert(fpvos_loop_tpc(&l, now, 1, 31u, 158000u, 0, 0u, 58, 0) == 1);
+    assert(l.tpc_why == (uint32_t)FPVOS_TPC_WHY_REPLY);
+    assert(l.tpc.cur_hdb == FPVOS_TPC_MIN_HDB + FPVOS_TPC_STEP_UP_HDB);
+
+    /* Bursts missed while the width changes are not a fade, also if the change is over before the next look; the same ones without
+     * a change are, and nothing heard (no power): +6 dB */
+    l.tpc.cur_hdb = FPVOS_TPC_MIN_HDB;
+    l.tpc.stress_hdb = 0;
+    l.width.steps = 2;
+    l.width.waits = 1;
+    for (int k = 0; k < 3; k++) fpvos_loop_missed(&l);
+    l.width.waits = 0;
+    now += 200000u;
+    assert(fpvos_loop_tpc(&l, now, 1, 31u, 0u, 0, 0u, 58, 0) == 0);
+    assert(l.tpc.cur_hdb == FPVOS_TPC_MIN_HDB);
+    for (int k = 0; k < 3; k++) fpvos_loop_missed(&l);
+    now += 200000u;
+    assert(fpvos_loop_tpc(&l, now, 1, 31u, 0u, 0, 0u, 58, 0) == 1);
+    assert(l.tpc_why == (uint32_t)FPVOS_TPC_WHY_FADE && l.tpc.cur_hdb == FPVOS_TPC_MIN_HDB + FPVOS_TPC_STEP_FAST_HDB);
+    l.width.steps = 0;
+
+    /* A reply left out for another channel (the bridge's hop_step() says so): the burst that comes again is no lost reply */
+    for (int k = 0; k < 14; k++) assert(fpvos_loop_block(&l, 1, seq++, 1) == 0u);
+    fpvos_loop_spoilt(&l);
+    for (int k = 0; k < 2; k++) assert(fpvos_loop_block(&l, 1, seq++, 1) == 0u);
+    for (int k = 0; k < 2; k++) assert(fpvos_loop_block(&l, 1, (uint8_t)(seq - 4u + (uint8_t)k), 1) == 0u);
+    assert(l.lost_replies == 1u);
+
+    /* Verify FPVOS_TPC_REPORT packs and unpacks cleanly. */
+    const uint32_t rep = FPVOS_TPC_REPORT(l.tpc.cur_hdb, l.tpc_why, l.tpc.updates, 38u, l.lost_replies);
+    assert((int8_t)(rep & 0xffu) == l.tpc.cur_hdb);
+    assert(((rep >> 8) & 15u) == (uint32_t)FPVOS_TPC_WHY_FADE);
+    assert(((rep >> 20) & 0xffu) == 38u);
+    assert(((rep >> 28) & 15u) == 1u);
+}
+
 int main(void) {
     test_short_code();
     test_headers();
     test_wave();
     test_loop();
     test_rate();
+    test_loop_tpc();
     test_link();
     test_ground();
     test_command_layout();

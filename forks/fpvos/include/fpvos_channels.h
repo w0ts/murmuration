@@ -37,24 +37,18 @@ static inline int fpvos_ch_mhz(int index) {
     return row < 0 ? 0 : FPVOS_CH[row].mhz;
 }
 
-/* What is chosen; the default when nothing is, or a channel the list does not have. (In this fork: AUTO moves the air unit, so it has to be chosen.) */
+/* What is chosen; AUTO when nothing is, or a channel the list does not have. */
 static inline int fpvos_ch_load(const char *data_dir) {
     char path[320], line[64];
-    int ch = TG_FPVOS_OPEN8030_DEFAULT_CHANNEL;
+    int ch = FPVOS_CH_AUTO;
     snprintf(path, sizeof path, "%s/" TG_FPVOS_CONF_FILE, data_dir);
     FILE *f = fopen(path, "r");
     while (f && fgets(line, sizeof line, f)) {
         if (strncmp(line, "channel=", 8) != 0) continue;
-        ch = !strncmp(line + 8, "hop", 3) ? FPVOS_CH_HOP : !strncmp(line + 8, "auto", 4) ? FPVOS_CH_AUTO
-             : fpvos_ch_row(atoi(line + 8)) >= 0 ? atoi(line + 8) : TG_FPVOS_OPEN8030_DEFAULT_CHANNEL;
+        ch = !strncmp(line + 8, "hop", 3) ? FPVOS_CH_HOP : fpvos_ch_row(atoi(line + 8)) >= 0 ? atoi(line + 8) : FPVOS_CH_AUTO;
     }
     if (f) fclose(f);
     return ch;
-}
-/* The same for a link that stays where it is: a channel, never AUTO or AUTO HOP */
-static inline int fpvos_ch_fixed(const char *data_dir) {
-    const int ch = fpvos_ch_load(data_dir);
-    return ch > 0 ? ch : TG_FPVOS_OPEN8030_DEFAULT_CHANNEL;
 }
 static inline void fpvos_ch_text(int chosen, char *out, size_t cap) {
     if (chosen > 0) snprintf(out, cap, "channel=%d\n", chosen);
@@ -76,6 +70,13 @@ static inline void fpvos_ch_note(const char *path, int index) {
     if (!f) return;
     (void)fprintf(f, "%d\n", index);
     (void)fclose(f);
+}
+
+/* Where a new link begins, noted there: on the channel of the last one, an air unit that begins anew is on the first; pairing has its own */
+static inline int fpvos_ch_next(const char *path, int pair) {
+    const int last = fpvos_ch_file(path), next = pair ? TG_FPVOS_PAIRING_CHANNEL : last > 0 ? last : TG_FPVOS_OPEN8030_DEFAULT_CHANNEL;
+    fpvos_ch_note(path, next);
+    return next;
 }
 
 /* AUTO: how loud each channel was before the link, dB: on average, and in its quieter moments. */

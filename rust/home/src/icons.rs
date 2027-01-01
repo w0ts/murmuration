@@ -1,5 +1,8 @@
 //! The pictures of the top bar, drawn as lines with smooth edges.
 
+use std::rc::Rc;
+
+use home_ui::redraw;
 use home_ui::{Canvas, HEIGHT, WIDTH};
 
 use crate::kit;
@@ -38,6 +41,12 @@ const HALF: i32 = 28;
 /// Half the width of a line
 const STROKE: f32 = 2.1;
 const DEGREE: f32 = 0.017_453_293;
+/// The ring round an icon: once round in so many steps
+pub const STEPS: i32 = 20;
+const RING: f32 = 35.0;
+const RING_HALF: i32 = 38;
+/// In degrees
+const RING_LONG: f32 = 100.0;
 
 const RESUME: &[Shape] =
     &[Arc([0.0, 0.0, 20.0, -50.0, 230.0]), Line([12.9, -15.3, 14.0, -24.0]), Line([12.9, -15.3, 21.5, -14.0]), Triangle([-5.0, -9.0, 9.0, 0.0, -5.0, 9.0])];
@@ -168,7 +177,7 @@ pub fn draw(c: &mut impl Canvas, icon: Icon, x: i32, y: i32, color: u32) {
     if x < HALF || y < HALF || x >= WIDTH - HALF || y >= HEIGHT - HALF {
         return;
     }
-    c.paint(x - HALF, y - HALF, 2 * HALF, 2 * HALF, &|x, y, under| {
+    let paint = move |x: i32, y: i32, under: u32| {
         let (x, y) = ((x - HALF) as f32 + 0.5, (y - HALF) as f32 + 0.5);
         let far = shapes.iter().map(|s| s.far(x, y)).fold(1e9, f32::min);
         let part = (0.5 - far).min(1.0);
@@ -177,7 +186,29 @@ pub fn draw(c: &mut impl Canvas, icon: Icon, x: i32, y: i32, color: u32) {
         } else {
             under
         }
-    });
+    };
+    c.paint(redraw::mix(1 + icon as u64, color.into()), [x - HALF, y - HALF, 2 * HALF, 2 * HALF], Rc::new(paint));
+}
+
+/// Something starts: a part of a ring that turns, between the icon and the edge of its tile
+pub fn ring(c: &mut impl Canvas, x: i32, y: i32, step: i32, color: u32) {
+    let from = (step * 360 / STEPS) as f32 - 90.0;
+    let arc = Arc([0.0, 0.0, RING, from, from + RING_LONG]);
+    let paint = move |x: i32, y: i32, under: u32| {
+        let (x, y) = ((x - RING_HALF) as f32 + 0.5, (y - RING_HALF) as f32 + 0.5);
+        // most of it is beside the ring
+        if (x.hypot(y) - RING).abs() > STROKE + 0.5 {
+            return under;
+        }
+        let part = (0.5 - arc.far(x, y)).min(1.0);
+        if part > 0.0 {
+            mix(under, color, part)
+        } else {
+            under
+        }
+    };
+    let what = redraw::mix(1000 + u64::from(step.cast_unsigned()), color.into());
+    c.paint(what, [x - RING_HALF, y - RING_HALF, 2 * RING_HALF, 2 * RING_HALF], Rc::new(paint));
 }
 
 #[cfg(test)]

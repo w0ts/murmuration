@@ -89,6 +89,10 @@ test("the More menu: core entries only, and no hidden one", () => {
     ["added", "added", "added", "more 1", "more 0", "more 0", "more 0"]);
 });
 
+test("a menu line that is too long is skipped whole, and the next one still counts", () => {
+  assert.deepEqual(setup().drive("overlong"), ["slots 1 good.0"]);
+});
+
 // Our home screen is the way to everything of ours; the console is in the More menu only while it is none (way_in.h).
 const CONSOLE = "line core.settings.0|100|tinkerglass|||core/bin/s|", HOME = "line home.0|90|Home|||mods/home/bin/home||app|";
 function withHome(...cmds: string[]) {

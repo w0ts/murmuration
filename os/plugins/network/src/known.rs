@@ -7,7 +7,6 @@ use tg_plugin::{Info, Row, Setting, Settings};
 
 use crate::band::{self, Band};
 use crate::settings::{check, AP_LOGIN, JOIN};
-use crate::video;
 
 pub const SLOTS: usize = 8;
 /// Which of them Home shows.
@@ -15,13 +14,14 @@ const SHOWN: &str = "known";
 const NAME: &str = "ssid";
 const PASSWORD: &str = "psk";
 pub const BAND: &str = "band";
-/// Whether the Wi-Fi leaves 5 GHz during video, see [`crate::video`]. The hotspot, too.
-pub const VIDEO: &str = "video_24";
+/// The Wi-Fi leaves 5 GHz by itself, see [`crate::video`].
+const BAND_HELP: &str = "5 GHz off during video";
 /// "off": the web page asks for no login in this network.
 const LOGIN: &str = "login";
 const USE: &str = "use-";
 const UP: &str = "up";
 const DOWN: &str = "down";
+const ALLOW: &str = "allow";
 
 /// An empty password: an open network. It has no `Debug`, so that no message can hold the password.
 #[derive(Clone, PartialEq, Eq)]
@@ -42,18 +42,43 @@ pub enum Trouble {
     Gone,
     /// It was not found on 2.4 GHz during video, and may be on 5 GHz.
     Paused,
-    /// It is outside of its band: where.
+    /// The access point or the chip connected it outside of its band: where.
     Band(String),
+    /// Scans found it only outside of its band.
+    Only {
+        on: String,
+        channels: String,
+        /// The other band would have it.
+        helps: bool,
+    },
 }
 
 impl Trouble {
+    /// `channels`: those it was found on, and none is in `band`.
+    pub fn only(band: Band, channels: &[i32]) -> Self {
+        let all: Vec<String> = channels.iter().map(i32::to_string).collect();
+        let all = all.join(", ");
+        let mut mhz = channels.iter().map(|channel| band::frequency(*channel));
+        let helps = band == Band::Two4 && mhz.any(|mhz| Band::Both.has(mhz));
+        let on = if helps {
+            "5 GHz".into()
+        } else {
+            format!("channel {all}")
+        };
+        Trouble::Only {
+            on,
+            channels: all,
+            helps,
+        }
+    }
     pub fn short(&self) -> String {
         match self {
             Trouble::Password => "Wrong password".into(),
             Trouble::Address => "No IP address".into(),
             Trouble::Gone => "Out of range".into(),
             Trouble::Paused => "5 GHz paused: video".into(),
-            Trouble::Band(place) => format!("On {place}, change band"),
+            Trouble::Band(place) => format!("Steered to {place}"),
+            Trouble::Only { on, .. } => format!("Only on {on}"),
         }
     }
     /// When it is the only one that is known.
@@ -63,7 +88,8 @@ impl Trouble {
             Trouble::Address => "No IP address".into(),
             Trouble::Gone => "Network lost".into(),
             Trouble::Paused => self.short(),
-            Trouble::Band(place) => format!("Network on {place}. Change band"),
+            Trouble::Band(place) => format!("Steered to {place}"),
+            Trouble::Only { channels, .. } => format!("Channel {channels}"),
         }
     }
 }
@@ -90,7 +116,7 @@ pub fn is_login(key: &str) -> bool {
     key == AP_LOGIN || (1..=SLOTS).any(|slot| key == login_key(slot))
 }
 
-pub fn describe(info: Info, name_help: &str, disturbs: &str) -> Info {
+pub fn describe(info: Info, name_help: &str) -> Info {
     let slots: Vec<String> = (1..=SLOTS).map(|n| n.to_string()).collect();
     let slots: Vec<&str> = slots.iter().map(String::as_str).collect();
     let which = Setting::choice(SHOWN, "Known network", &slots)
@@ -98,31 +124,27 @@ pub fn describe(info: Info, name_help: &str, disturbs: &str) -> Info {
         .help("Up to 8. Lowest number: highest priority");
     let band = Setting::choice(BAND, "Band", &band::NAMES)
         .only_with("mode", JOIN)
-        .help(disturbs);
-    let video = Setting::switch(VIDEO, video::SAYS, true).help("5 GHz resumes after 5 min");
-    (1..=SLOTS).fold(
-        info.setting(band).setting(video).setting(which),
-        |info, slot| {
-            let here = |s: Setting| {
-                s.only_with("mode", JOIN)
-                    .only_with(SHOWN, &slot.to_string())
-            };
-            info.setting(
-                here(Setting::text(&name_key(slot), "SSID", ""))
-                    .help(&format!("{name_help} Empty: network removed")),
-            )
-            .setting(
-                here(Setting::secret(&password_key(slot), "Wi-Fi password"))
-                    .help("Empty: open network")
-                    .goes_with(&name_key(slot)),
-            )
-            .setting(
-                here(Setting::switch(&login_key(slot), "Web page login", true))
-                    .help("Off: no login. Password-protected networks only")
-                    .goes_with(&name_key(slot)),
-            )
-        },
-    )
+        .help(BAND_HELP);
+    (1..=SLOTS).fold(info.setting(band).setting(which), |info, slot| {
+        let here = |s: Setting| {
+            s.only_with("mode", JOIN)
+                .only_with(SHOWN, &slot.to_string())
+        };
+        info.setting(
+            here(Setting::text(&name_key(slot), "SSID", ""))
+                .help(&format!("{name_help} Empty: network removed")),
+        )
+        .setting(
+            here(Setting::secret(&password_key(slot), "Wi-Fi password"))
+                .help("Empty: open network")
+                .goes_with(&name_key(slot)),
+        )
+        .setting(
+            here(Setting::switch(&login_key(slot), "Web page login", true))
+                .help("Off: no login. Password Wi-Fi only")
+                .goes_with(&name_key(slot)),
+        )
+    })
 }
 
 /// Those that can be used. `Err`: none, and what the user can do about it. One that cannot be used does not keep the
@@ -228,6 +250,21 @@ fn moves<'a>(setting: &impl Fn(&str) -> &'a str) -> Vec<Row> {
     all.into_iter().flatten().collect()
 }
 
+/// When a network is only on 5 GHz and the user left that out: both bands, for all networks.
+pub fn allow_row() -> Row {
+    Row {
+        id: ALLOW.into(),
+        label: format!("Allow {}", Band::Both.name()),
+        help: BAND_HELP.into(),
+        ..Row::default()
+    }
+}
+
+/// What a press on [`allow_row`] changes. `None`: `row` is another one.
+pub fn allowed(row: &str) -> Option<Settings> {
+    (row == ALLOW).then(|| Settings::from([(BAND.into(), Band::Both.name().into())]))
+}
+
 /// How it stands with a network, for its row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Note {
@@ -310,12 +347,16 @@ mod tests {
 
     #[test]
     fn the_one_of_before_is_the_first() {
-        let old = set(&[("ssid", "Attic"), ("psk", "made-up-1"), ("band", "5 GHz")]);
+        let old = set(&[
+            ("ssid", "Attic"),
+            ("psk", "made-up-1"),
+            ("band", "2.4 + 5 GHz"),
+        ]);
         let known = read(get(&old)).ok().unwrap();
         assert_eq!(slots(&known), [1]);
         assert_eq!(
             (known[0].name.as_str(), known[0].band),
-            ("Attic", Band::Five)
+            ("Attic", Band::Both)
         );
         assert_eq!(known[0].password, "made-up-1");
     }
@@ -326,15 +367,15 @@ mod tests {
         let mut all = set(&[
             ("ssid", "Attic"),
             ("ssid_2", "Barn"),
-            ("band_2", "2.4 and 5 GHz"),
+            ("band_2", "2.4 + 5 GHz"),
         ]);
         let bands = |all: &Set| -> Vec<Band> {
             let known = read(get(all)).ok().unwrap();
             known.iter().map(|k| k.band).collect()
         };
         assert_eq!(bands(&all), [Band::Two4; 2]);
-        all.insert("band".into(), "5 GHz".into());
-        assert_eq!(bands(&all), [Band::Five; 2]);
+        all.insert("band".into(), "2.4 + 5 GHz".into());
+        assert_eq!(bands(&all), [Band::Both; 2]);
     }
 
     #[test]
@@ -445,7 +486,7 @@ mod tests {
         assert!(
             is_login("login_8") && is_login("ap_login") && !is_login("login_9") && !is_login("psk")
         );
-        let info = describe(Info::new("", ""), "", "");
+        let info = describe(Info::new("", ""), "");
         let new = info.settings.iter().filter(|s| is_login(&s.key));
         assert!(
             new.clone().count() == SLOTS
@@ -453,6 +494,30 @@ mod tests {
                     .clone()
                     .all(|s| s.default == "on" && !s.goes_with.is_empty())
         );
+    }
+
+    #[test]
+    fn only_on_another_band() {
+        let said = |band, channels: &[i32]| {
+            let only = Trouble::only(band, channels);
+            (only.short(), only.alone())
+        };
+        let of = |short: &str, alone: &str| (short.to_string(), alone.to_string());
+        assert_eq!(
+            said(Band::Two4, &[64, 128]),
+            of("Only on 5 GHz", "Channel 64, 128")
+        );
+        assert_eq!(
+            said(Band::Two4, &[149]),
+            of("Only on channel 149", "Channel 149"),
+            "the other band has not got that either"
+        );
+        assert_eq!(
+            said(Band::Both, &[149]),
+            of("Only on channel 149", "Channel 149")
+        );
+        assert_eq!(allowed("allow").unwrap(), set(&[("band", "2.4 + 5 GHz")]));
+        assert!(allowed("up").is_none() && allow_row().value.is_empty());
     }
 
     #[test]
@@ -479,9 +544,8 @@ mod tests {
         let info = describe(
             Info::new("", ""),
             "1 to 32 characters, no quotes or backslashes.",
-            "5 GHz can interfere with DJI and analog video.",
         );
-        assert_eq!(info.settings.len(), 3 + 3 * SLOTS);
+        assert_eq!(info.settings.len(), 2 + 3 * SLOTS);
         // Home keeps 159 letters of a help, and 4 conditions
         assert!(info
             .settings

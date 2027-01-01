@@ -23,7 +23,7 @@ typedef struct {
 } ui_font;
 
 #define UI_FRAMES 3
-#define UI_HITS 64
+#define UI_HITS 128
 /* pointer travel after a button before hovering takes the selection again */
 #define UI_HOVER_SLACK 40
 
@@ -44,6 +44,15 @@ typedef struct { uint64_t hash; ui_box box; } ui_part;
 #define UI_PARTS 96
 #define UI_DAMAGE 4
 
+/* The coverage of one corner of a filled rounded rect (width 0) or of a ring: the other three are the same, mirrored */
+#define UI_ROUND 40
+#define UI_ROUNDS 6
+typedef struct {
+    int radius, width, side;         /* side: of the square that the corner takes, 0: not filled in */
+    uint8_t from[UI_ROUND], to[UI_ROUND];   /* in each of its rows: the first pixel with any, and the one after the last */
+    uint8_t cov[UI_ROUND][UI_ROUND];
+} ui_round;
+
 struct tg_ui {
     char app[32];
     uint32_t *px;                    /* canvas */
@@ -53,7 +62,10 @@ struct tg_ui {
     ui_box clip;                     /* drawing stays inside */
     ui_box damage[UI_DAMAGE];        /* drawn on since the last published popup frame */
     int ndamage;
+    int wake;                        /* tg_ui_wake: its number and one more, 0: none */
     const uint64_t *lines;           /* tg_ui_present_lines, while it runs: what of the damage can differ */
+    ui_round round[UI_ROUNDS];       /* the last ones that were drawn */
+    unsigned rounds;
     int in_pane, rec;                /* drawing a pane; rec: only noting its parts, no pixels */
     int pane_ok;                     /* the canvas still is the last pane, as `part` describes it */
     ui_part part[UI_PARTS], was[UI_PARTS];
@@ -103,6 +115,7 @@ struct tg_ui {
     long first_tid;                  /* the thread that draws and takes the buttons */
     int stale;                       /* presses went to DJI's menu: no repeat counts before the next press */
     int64_t waited_ms;               /* it last waited for a button */
+    int64_t pressed_us;              /* tg_ui_pressed_us */
     int64_t counted_ms;              /* it last gave a sign of life */
     /* display */
     void *ion, *dev, *disp;

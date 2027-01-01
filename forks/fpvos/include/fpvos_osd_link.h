@@ -20,13 +20,14 @@
 #define FPVOS_OSD_MAGIC    0x32534f46u /* "FOS2" */
 #define FPVOS_OSD_LOST_MS  3000        /* the preload gives the UI back after this long without a message */
 
-enum { FPVOS_OSD_SCREEN = 1, FPVOS_OSD_ALIVE = 2, FPVOS_OSD_BYE = 3, FPVOS_OSD_SAY = 4, FPVOS_OSD_ARMED = 5 };
+enum { FPVOS_OSD_SCREEN = 1, FPVOS_OSD_ALIVE = 2, FPVOS_OSD_BYE = 3, FPVOS_OSD_SAY = 4, FPVOS_OSD_ARMED = 5, FPVOS_OSD_TONE = 6 };
 
 typedef struct {
     uint32_t magic;
     uint32_t type;
     int32_t  kbps, quality;  /* only with FPVOS_OSD_ALIVE: video rate, 0..100 for the signal bars. With FPVOS_OSD_SAY: a
-                              * FPVOS_AIR_SAY_* and its value (fpvos_air.h). With FPVOS_OSD_ARMED: a FPVOS_ARMED_* (fpvos_rec.h) */
+                              * FPVOS_AIR_SAY_* and its value (fpvos_air.h). With FPVOS_OSD_ARMED: a FPVOS_ARMED_* (fpvos_rec.h).
+                              * With FPVOS_OSD_TONE: a FPVOS_TONE_* (fpvos_beep.h) */
     uint8_t  cell[AR8030_OSD_ROWS][AR8030_OSD_COLS]; /* only with FPVOS_OSD_SCREEN */
     uint8_t  page[AR8030_OSD_ROWS][AR8030_OSD_COLS]; /* font page, 0..3 */
 } fpvos_osd_msg;
@@ -51,6 +52,8 @@ int  fpvos_osd_link_tick(fpvos_osd_link *l, int kbps, int quality);
 int  fpvos_osd_link_say(fpvos_osd_link *l, int what, int value);
 /* Whether the aircraft is armed, FPVOS_ARMED_*; some times a second while there is a link. Needs no screen before either. */
 int  fpvos_osd_link_armed(fpvos_osd_link *l, int armed);
+/* A tone on the goggles' buzzer, FPVOS_TONE_*. Nor does this */
+int  fpvos_osd_link_tone(fpvos_osd_link *l, int tone);
 void fpvos_osd_link_close(fpvos_osd_link *l);
 
 #endif /* FPVOS_OSD_LINK_H */

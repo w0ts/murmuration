@@ -7,14 +7,16 @@ use tg_sys::mdc::{Buffer, Receive, Service, What};
 use super::*;
 use crate::client::{is_late, Share, NOT_THERE};
 use crate::reel::CHANNEL;
-use crate::rules::{NEEDS_PASSWORD, OFF};
+use crate::rules::{Wanted, NEEDS_LOGIN, OFF};
 use crate::source;
 use crate::testing::{until, Goggles, Studio, SOON};
 
 const WORD: &str = "abcdefghjkmn";
 const FEED_WORD: &str = "nmkjhgfedcba";
+const STAYS: Duration = Duration::from_millis(1500);
 
 struct Bench {
+    lack: Arc<crate::lack::Lack>,
     server: Option<Server>,
     share: Share,
     studio: Arc<Studio>,
@@ -49,6 +51,7 @@ impl Bench {
         let config = Config {
             idle: Duration::from_millis(600),
             lingers: Duration::from_millis(200),
+            stays: STAYS,
             rests: Duration::from_millis(300),
             ..Config::usual(
                 g.root().join("run/share").join(crate::SOCKET),
@@ -57,7 +60,9 @@ impl Bench {
                 LOOK,
             )
         };
+        let lack = config.lack.clone();
         Bench {
+            lack,
             server: Some(Server::start(config, set(mode, false)).unwrap()),
             share: Share::beside(&own),
             studio,
@@ -81,6 +86,8 @@ impl Bench {
 #[derive(Default)]
 struct Seen {
     all: Mutex<Vec<(Vec<u8>, bool)>>,
+    /// Those of them that are not for everybody.
+    secret: Mutex<Vec<Vec<u8>>>,
     died: AtomicU32,
 }
 
@@ -119,6 +126,9 @@ impl Receive for Seen {
             assert!(!memory.read(extra_at as usize, &mut vec![0; extra_len as usize + 1]));
         });
         let is_key = extra == crate::testing::KEY;
+        if buffer.is_secret() {
+            self.secret.lock().unwrap().push(data.clone());
+        }
         self.all.lock().unwrap().push((data, is_key));
     }
     fn died(&self) {
@@ -192,15 +202,16 @@ fn each_setting_counts_at_once() {
         "off is off for the link, too"
     );
     b.set(Mode::Open, false);
-    let (page, pc) = (b.watch(Who::Page).unwrap(), b.watch(Who::Pc).unwrap());
+    let page = b.watch(Who::Page).unwrap();
+    for who in [Who::Pc, Who::PcTrusted] {
+        assert_eq!(refused(who), NEEDS_LOGIN, "nobody asks its user for it");
+    }
+    assert_eq!(b.share.rights().unwrap().view.mode, Mode::Password);
     b.studio.key(b"one");
     page.gets(b"one");
-    pc.gets(b"one");
     b.set(Mode::Password, false);
-    assert_eq!(pc.ends(), NEEDS_PASSWORD);
     b.studio.next(b"two");
     page.gets(b"two");
-    assert!(!pc.has(b"two"));
     b.set(Mode::Off, false);
     assert_eq!(page.ends(), OFF);
     until("nobody reads", || !b.studio.is_read());
@@ -212,47 +223,65 @@ fn nothing_with_a_dji_drone() {
     let page = b.watch(Who::Page).unwrap();
     b.g.dji("linked=1\narmed=0\nlost=0\nlosses=1");
     assert_eq!(page.ends(), "DJI drone connected");
-    assert_eq!(b.watch(Who::Pc).err().unwrap(), "DJI drone connected");
+    assert_eq!(b.watch(Who::PcUsb).err().unwrap(), "DJI drone connected");
     assert_eq!(b.share.rights().unwrap().view.why, "DJI drone connected");
     // it comes in without any password, so it does not get the camera of a flight either
-    let camera = |who| b.share.may(who, false);
+    let camera = |who| b.share.may(who, Wanted::Camera);
+    let mut open = set(Mode::Open, false);
+    open.rules.feed = Mode::Open;
+    b.server.as_ref().unwrap().set(open);
     assert_eq!(camera(Who::Pc), Err("DJI drone connected".into()));
     assert!(camera(Who::PcUsb).is_ok() && camera(Who::PcTrusted).is_ok());
-    // nobody has chosen on these goggles yet: PC and TV get what they got
+    // nobody has chosen on these goggles yet: the cable and TV get what they got
     b.set(Mode::Password, true);
-    let (pc, tv) = (b.watch(Who::Pc).unwrap(), b.watch(Who::Tv).unwrap());
+    assert_eq!(b.watch(Who::Pc).err().unwrap(), NEEDS_LOGIN);
+    let (pc, tv) = (b.watch(Who::PcUsb).unwrap(), b.watch(Who::Tv).unwrap());
     b.studio.key(b"one");
     pc.gets(b"one");
     tv.gets(b"one");
     assert!(b.watch(Who::Page).is_err());
     b.set(Mode::Password, false);
-    assert_eq!(
-        (pc.ends(), tv.ends()),
-        (NEEDS_PASSWORD.into(), "DJI drone connected".into())
-    );
+    assert_eq!(pc.ends(), "DJI drone connected");
+    assert_eq!(tv.ends(), "DJI drone connected");
 }
 
+/// The web page gets all, and is told which pictures are not for everybody: it knows its viewers. A TV stands where others see it.
 #[test]
-fn login_data_is_seen_by_nobody() {
+fn login_data_is_only_for_the_cable_and_for_who_is_in() {
     let b = Bench::new("secret", Mode::Open);
     b.set(Mode::Open, true);
-    let all = [Who::Page, Who::Pc, Who::Tv].map(|who| b.watch(who).unwrap());
+    let known = [Who::Page, Who::PcUsb].map(|who| b.watch(who).unwrap());
+    let others = [Who::Tv].map(|who| b.watch(who).unwrap());
+    let all = || known.iter().chain(&others);
     b.studio.key(b"before");
-    all.iter().for_each(|v| v.gets(b"before"));
-    b.g.secret(true);
-    b.studio.next(b"password");
-    b.studio.key(b"password");
-    let late = b.watch(Who::Page).unwrap();
-    std::thread::sleep(Duration::from_millis(100));
-    b.g.secret(false);
-    // it needs what nobody got
-    b.studio.next(b"useless");
-    std::thread::sleep(Duration::from_millis(100));
-    b.studio.key(b"after");
-    for viewer in all.iter().chain([&late]) {
-        viewer.gets(b"after");
-        assert!(!viewer.has(b"password") && !viewer.has(b"useless"));
+    all().for_each(|v| v.gets(b"before"));
+    for round in 0..3 {
+        b.g.secret(true);
+        b.studio.next(b"password");
+        known.iter().for_each(|v| v.gets(b"password"));
+        b.studio.key(format!("password{round}").as_bytes());
+        let late = b.watch(Who::Tv).unwrap();
+        known
+            .iter()
+            .for_each(|v| v.gets(format!("password{round}").as_bytes()));
+        b.g.secret(false);
+        // it needs what the others did not get
+        b.studio.next(b"useless");
+        known.iter().for_each(|v| v.gets(b"useless"));
+        let after = format!("after{round}");
+        // one key picture may still count as hidden: it was looked before that whether it is over
+        b.studio.key(b"soon");
+        std::thread::sleep(Duration::from_millis(100));
+        b.studio.key(after.as_bytes());
+        for viewer in others.iter().chain([&late]) {
+            viewer.gets(after.as_bytes());
+            assert!(!viewer.has(b"password") && !viewer.has(b"useless"));
+            assert!(!viewer.has(format!("password{round}").as_bytes()));
+        }
     }
+    let page = known[0].seen.secret.lock().unwrap();
+    assert!(page.contains(&b"password".to_vec()) && page.contains(&b"useless".to_vec()));
+    assert!(!page.contains(&b"before".to_vec()) && !page.contains(&b"after2".to_vec()));
 }
 
 #[test]
@@ -324,11 +353,66 @@ fn it_knows_whether_the_web_page_is_there() {
     assert_eq!(last.last(), Some(Event::Web(None)));
 }
 
+#[test]
+fn it_says_whether_the_view_is_watched() {
+    let b = Bench::new("viewed", Mode::Password);
+    let events = Webs(&b.server.as_ref().unwrap().events);
+    let one = b.watch(Who::Page).unwrap();
+    assert_eq!(events.recv_timeout(SOON), Ok(Event::Viewed(true)));
+    let two = b.watch(Who::Page).unwrap();
+    drop(one);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(events.try_recv().is_err(), "one still watches");
+    // who comes and goes is said once
+    let mut last = two;
+    for _ in 0..4 {
+        drop(last);
+        std::thread::sleep(STAYS / 3);
+        last = b.watch(Who::Page).unwrap();
+        std::thread::sleep(LOOK * 3);
+    }
+    let said = events.try_recv();
+    assert!(said.is_err(), "it comes again and again: {said:?}");
+    let left = Instant::now();
+    drop(last);
+    assert_eq!(events.recv_timeout(SOON), Ok(Event::Viewed(false)));
+    assert!(left.elapsed() >= STAYS - LOOK * 2, "{:?}", left.elapsed());
+    // the receiver's picture is another layer
+    let _feed = b.see(Who::Page, Picture::Feed);
+    std::thread::sleep(Duration::from_millis(400));
+    let mut said = std::iter::from_fn(|| events.try_recv().ok());
+    assert!(!said.any(|event| matches!(event, Event::Viewed(_))));
+}
+
+/// Not a moment longer than who watched last may see it.
+#[test]
+fn the_view_is_no_longer_watched_when_it_may_not_be_seen() {
+    let ends = |name: &str, end: &dyn Fn(&Bench)| {
+        for is_there in [true, false] {
+            let b = Bench::new(name, Mode::Open);
+            let events = Webs(&b.server.as_ref().unwrap().events);
+            let guest = b.watch(Who::Tv).unwrap();
+            assert_eq!(events.recv_timeout(SOON), Ok(Event::Viewed(true)));
+            let guest = is_there.then_some(guest);
+            std::thread::sleep(LOOK * 3);
+            let begun = Instant::now();
+            end(&b);
+            assert_eq!(events.recv_timeout(SOON), Ok(Event::Viewed(false)));
+            assert!(begun.elapsed() < STAYS / 2, "{name}: {:?}", begun.elapsed());
+            drop(guest);
+        }
+    };
+    ends("viewed-off", &|b| b.set(Mode::Off, false));
+    ends("viewed-dji", &|b| {
+        b.g.dji("linked=1\narmed=0\nlost=0\nlosses=1")
+    });
+}
+
 /// The file that says what DJI's link has gives its text only after a while, each time.
 #[test]
 fn a_slow_check_makes_no_gap_and_without_an_answer_it_ends() {
     let b = Bench::new("slow", Mode::Open);
-    let viewers = [Who::Page, Who::Pc, Who::PcUsb].map(|who| b.watch(who).unwrap());
+    let viewers = [Who::Page, Who::Tv, Who::PcUsb].map(|who| b.watch(who).unwrap());
     let slow = b.g.slow_dji(Duration::from_millis(80));
     let mut longest = Duration::ZERO;
     let begun = Instant::now();
@@ -364,7 +448,7 @@ fn without_it_nobody_sees_anything() {
     assert_eq!(page.ends(), NOT_THERE);
     assert!(b.share.rights().is_err_and(|e| !is_late(&e)));
     assert_eq!(b.watch(Who::PcUsb).err().unwrap(), NOT_THERE);
-    assert!(b.share.may(Who::PcUsb, false).is_err());
+    assert!(b.share.may(Who::PcUsb, Wanted::Camera).is_err());
 }
 
 #[test]
@@ -388,7 +472,9 @@ fn nonsense_gets_a_no() {
         ("view page\n", "no\n"),
         ("view page nothing\n", "no\n"),
         ("web x\n", "no\n"),
-        ("may pc camera\n", "yes\n"),
+        ("may pc-usb camera\n", "yes\n"),
+        ("may pc-usb nothing\n", "no\n"),
+        ("may pc-usb\n", "no\n"),
     ] {
         let mut stream = UnixStream::connect(&socket).unwrap();
         stream.write_all(line.as_bytes()).unwrap();
@@ -410,7 +496,7 @@ fn beside_a_receiver_only_the_pair_that_is_unlocked_also_while_it_is_armed() {
     b.studio.key(b"one");
     page.gets(b"one");
     b.g.receiver("analog", true);
-    let locked = "Not tested beside Analog yet";
+    let locked = "Locked beside Analog";
     assert_eq!(page.ends(), locked);
     let rights = b.share.rights().unwrap();
     assert_eq!((&*rights.view.why, &*rights.feed.why), (locked, locked));
@@ -509,7 +595,7 @@ fn all_copies_over_the_wifi_share_one_limit() {
         "{}",
         room()
     );
-    assert_eq!(b.watch(Who::Pc).err().unwrap(), TOO_MUCH);
+    assert_eq!(b.watch(Who::Tv).err().unwrap(), TOO_MUCH);
     drop(tv);
     until("free", || room() == MOST_BESIDE);
     // the web page's browsers have it
@@ -544,7 +630,7 @@ fn the_feed_is_asked_to_be_ready_before_somebody_watches() {
     until("there is one", || says(""));
     // beside a receiver where it is locked no encoder may be opened
     b.g.receiver("analog", true);
-    until("locked", || says("Not tested beside Analog yet"));
+    until("locked", || says("Locked beside Analog"));
     // one that was on its way
     std::thread::sleep(LOOK * 3);
     let asked = source.ahead();
@@ -575,4 +661,36 @@ fn nothing_is_left_of_it() {
     b.server = None;
     assert!(!socket.exists() && !b.studio.is_read());
     drop(viewer);
+}
+
+/// The front cameras are open, and their video cannot be made. Home closes them; when it does not the viewers hear why.
+#[test]
+fn without_a_video_of_the_front_cameras_the_page_says_why() {
+    const LOW: &str = "Paused: memory is low";
+    let b = Bench::new("no-room", Mode::Open);
+    b.g.write(
+        "proc/display/plane",
+        include_str!("../../panel/testdata/camera-open.txt"),
+    );
+    let page = b.watch(Who::Page).unwrap();
+    let view = || b.share.rights().unwrap().view;
+    assert_eq!((view().why, view().note), (String::new(), String::new()));
+    b.lack.fails(LOW, Instant::now());
+    assert_eq!((view().why.as_str(), view().note.as_str()), ("", LOW));
+    b.studio.key(b"goes on");
+    page.gets(b"goes on");
+    // Home has closed them
+    b.lack.has_video();
+    assert!(view().is_there() && view().note == LOW);
+    // it did not: the wearer wants them
+    let long_ago = Instant::now() - Duration::from_secs(7);
+    b.lack.fails(LOW, long_ago);
+    assert_eq!(page.ends(), LOW);
+    assert_eq!(b.watch(Who::Page).err().unwrap(), LOW);
+    b.g.write(
+        "proc/display/plane",
+        include_str!("../../panel/testdata/camera-shut.txt"),
+    );
+    until("closed", || view().is_there() && view().note.is_empty());
+    let _page = b.watch(Who::Page).unwrap();
 }

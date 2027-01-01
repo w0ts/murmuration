@@ -10,7 +10,7 @@ use home_pages::repeat::LetsGo;
 use home_pages::{lease, notes};
 use home_ui::{tg, Key, Screen, HEIGHT, WIDTH};
 
-use crate::{App, Over, NOT_SAVED, SHOW_MS};
+use crate::{App, Over, Step, NOT_SAVED, SHOW_MS};
 
 const OPEN_AGAIN_MS: i64 = 1000;
 const PROGRAM_STARTS_MS: i64 = 8000;
@@ -43,7 +43,8 @@ impl App {
     }
 
     pub(crate) fn hide(&mut self) {
-        self.pressed = None;
+        self.forget_press();
+        self.close_top();
         self.focus.put_back();
         self.lets_go.iter_mut().for_each(LetsGo::lost);
         let for_receiver = self.has_radio();
@@ -147,13 +148,30 @@ impl App {
         covered
     }
 
-    /// Whether Left over the picture is refused. Without the switch nobody knows
+    /// Whether Left over the picture is refused. A link that is not known does not refuse it: settings_over() asks. Without the switch
+    /// nobody can answer
     pub(crate) fn no_settings(&mut self) -> bool {
-        let no = self.act(|r, _, t, _| r.no_settings(t)) != Some(false);
+        let no = !self.is_of_the_known() && self.act(|r, _, t, _| r.no_settings(t)) != Some(false);
         if no {
-            tg::log('I', "Left: a DJI drone is there, or nobody knows: no settings over its picture");
+            tg::log('I', "Left: a DJI drone is there: no settings over its picture");
         }
         no
+    }
+
+    /// Settings, or one of its sections, over the picture. Nobody knows of DJI's link: the question first. Its Cancel leads to the picture,
+    /// as Back out of Settings does
+    pub(crate) fn settings_over(&mut self, place: Place, section: Option<(Place, usize)>) {
+        self.trail.clear();
+        (self.place, self.sel) = (place, 0);
+        if !self.is_of_the_known() && self.act(|r, _, t, _| r.asks_for_settings(t, section)) == Some(true) {
+            tg::log('I', "Settings: DJI's link is not known: a question");
+            self.trail.push(Step { place, sel: 0, at: 0 });
+            return;
+        }
+        self.settings_from(place);
+        if let Some((place, at)) = section {
+            self.section(place, at);
+        }
     }
 
     /// While a picture is live. Whether Home stays out of its way
@@ -177,7 +195,7 @@ impl App {
             }
         }
         match asked {
-            Some(Asked::Settings) => self.settings_from(Place::Live),
+            Some(Asked::Settings) => self.settings_over(Place::Live, None),
             Some(Asked::Home) => {
                 self.go(Place::Home, 0);
                 self.backs.shows = true;
@@ -223,13 +241,14 @@ impl App {
     }
 
     /// Over whatever is on the screen, DJI's own or a receiver's picture
-    fn open(&mut self) {
+    pub(crate) fn open(&mut self) {
         self.takes(SHOW_MS);
         let b = self.frame.unwrap_or(area(0, 0, WIDTH, HEIGHT));
         self.screen = Screen::open(c"home", b.x, b.y, b.w, b.h);
-        self.pressed = None;
+        self.forget_press();
         self.life.blind(self.screen.is_none());
         self.arrows.forget();
+        self.djis_keys.rest();
         self.lets_go.iter_mut().for_each(LetsGo::lost);
         self.takes(0);
         self.dirty = true;

@@ -20,9 +20,11 @@ void stock_osd_watch(void) { }
 int stock_osd_ui_runs(void) { return 1; }
 /* camera_view.c, DJI's code: not here, as in fpvOS's own fpvos_home_test.c */
 void camera_view_start(const tg_host *host, const char *run, int (*runs)(void)) { (void)host; (void)run; (void)runs; }
-void camera_view_step(int on) { (void)on; }
+void camera_view_step(void) { }
 void camera_view_ready(void) { }
 int camera_view_refused(void) { return 0; }
+void stock_osd_battery(int ours) { (void)ours; }
+void stock_osd_front(const fpvos_front *f) { (void)f; }
 void stock_osd_say(int what, int value) { (void)what; (void)value; }
 
 __attribute__((visibility("default"))) void part_picture(int on) {

@@ -14,9 +14,11 @@ foot.setAttribute("aria-live", "polite");
 root.append(back, title, say, main);
 const tell = (text) => { say.textContent = text; say.hidden = !text; };
 
-async function ask(words, password = "") {
-  const body = [password, ...words].join("\n");
-  const answer = await fetch("/settings/ask", { method: "POST", headers: { "X-Goggles": token }, body, cache: "no-store" });
+/** `isKept`: the password is one from a change before. The goggles do not take it for everything then. */
+const ask = (words, password = "", isKept = false) => post("/settings/ask", [password, ...(password && isKept ? ["kept"] : []), ...words].join("\n"));
+async function post(to, body, more) {
+  const answer = await fetch(to, { method: "POST", headers: { "X-Goggles": token, ...more }, body, cache: "no-store" });
+  if (answer.status === 403) location.replace("/");
   if (!answer.ok) throw new Error(answer.status === 409 ? await answer.text() : "Login required. Reload");
   return answer.json();
 }
@@ -34,26 +36,62 @@ function type(title, label, now, secret, most, note) {
   return new Promise((done) => box.addEventListener("close", () => { box.remove(); done(box.returnValue === "ok" ? field.value : null); }));
 }
 
+/** A question without one. `true`: go on. */
+async function sure(title, note) {
+  const box = make("dialog"), form = make("form", "", { method: "dialog" });
+  put(form, make("h2", title), make("p", note, { className: "dim" }), put(make("p"), make("button", "OK", { value: "ok" }), make("button", "Cancel", { value: "", autofocus: true })));
+  document.body.append(put(box, form));
+  box.showModal();
+  return new Promise((done) => box.addEventListener("close", () => { box.remove(); done(box.returnValue === "ok"); }));
+}
+
 // ---- Settings ----
 
 // as on the goggles within a second; slower while a receiver or a drone needs them
 const SOON = 1000, LATER = 3000;
-let busy = false, held = false, shown = "", at = "", place = null, section = "", pause = SOON;
+// `mark`: which drone, recording or service the page is about. Its number may be another one's by now
+let busy = false, held = false, shown = "", at = "", mark = "", place = null, section = "", pause = SOON;
+// of a warning: its answer has to bring it back. Another one comes each time the page is asked for
+let word = "";
+
+const here = () => [place[0], mark ? `${place[1]}.${mark}` : place[1]];
+
+const current = (note) => type("Current password", "Current password", "", true, 63, note);
+
+// The password that a guest gave, for his next plain settings (`once`): in this page only, and gone some time after the last one
+const KEEPS = 5 * 60 * 1000;
+let kept = "", forgets;
+function keep(password) {
+  clearTimeout(forgets);
+  if (!kept !== !password) shown = "";                     // sliders come and go with it
+  kept = password;
+  if (password) forgets = setTimeout(() => keep(""), KEEPS);
+}
 
 async function change(what, row, text) {
   if (busy) return;
-  let password = "";
-  if (row.sure) {
-    password = await type("Current password", "Current password", "", true, 63, "Connection may close");
+  // of the page as it was when the button was pressed
+  const words = [what, ...here(), row.id, row.label, row.value];
+  const more = text === undefined ? [word].filter(Boolean) : [text];
+  const has = row.once ? kept : "";
+  let password = has;
+  if (row.sure && !password) {
+    password = await current(row.ask);
     if (!password) return;
-  }
+  } else if (row.ask && !await sure(row.label, row.ask)) return;
+  if (busy) return;
   busy = true;
-  const words = [what, ...place, row.id, row.label, row.value];
-  try { show(await ask(text === undefined ? words : [...words, text], password)); } catch (e) { trouble(e); }
+  try {
+    const got = await ask([...words, ...more], password, Boolean(has));
+    if (row.once) keep(password);
+    if (clips) { shown = ""; await recordings(); if (got.home.said) tell(got.home.said); } else show(got);
+  } catch (e) { if (row.once) keep(""); trouble(e); }
   busy = false;
 }
 
-/** A slider, by finger, mouse or arrow keys. While it moves the goggles hear of it as fast as they answer, always the newest place, and
+// the goggles draw it as often
+const SLIDES = 100;
+/** A slider, by finger, mouse or arrow keys. While it moves the goggles hear of it ten times a second at most, always the newest place, and
  * the page is not drawn anew below the finger. */
 function slider(row, value, locked) {
   const bar = make("input", "", { type: "range", min: row.min, max: row.max, step: row.step, value: row.now, disabled: locked });
@@ -61,18 +99,20 @@ function slider(row, value, locked) {
   const move = async () => {
     if (busy) return;                                      // the one that runs takes the newest place, too
     busy = true;
-    const where = place;
+    const where = place, words = here();
     try {
       for (let sent = is.now; Number(bar.value) !== sent;) {
+        if (last) await new Promise((done) => setTimeout(done, SLIDES));
         sent = Number(bar.value);
-        last = await ask(["slide", ...where, is.id, is.label, is.value, sent]);
+        last = await ask(["slide", ...words, is.id, is.label, is.value, sent], is.once ? kept : "", true);
+        if (is.once) keep(kept);
         const now = last.home.rows?.find((r) => r.id === is.id && r.step);
         if (now?.now !== sent) break;                      // refused: it goes back when it is let go
         is = now;
         value.textContent = is.value;
         bar.setAttribute("aria-valuetext", is.value);
       }
-    } catch (e) { last = null; trouble(e); }
+    } catch (e) { last = null; if (is.once) keep(""); trouble(e); }
     busy = false;
     if (!held && place === where) { shown = ""; if (last) show(last); }
   };
@@ -106,8 +146,8 @@ const system = (() => {
   if (/Windows/.test(all)) return { help: "Explorer address bar", windows: true };
   return mac ? { help: "Finder: Go, Connect to Server", opens: true } : { help: "File manager address bar", opens: true };
 })();
-// over the cable the page has this name, and only the page is there
-const cable = location.hostname === "goggles.localhost";
+// over the cable only the page is there
+const cable = "cable" in root.dataset;
 
 // without https a browser has no other way than this one
 function copy(text, button) {
@@ -143,12 +183,25 @@ function folder({ name, share, value, help, go }) {
 // a value and its buttons stay side by side, however narrow the page is
 const side = (...all) => [put(make("span", "", { className: "side" }), ...all)];
 
+/** All values at once. The page is not drawn anew below an open list. */
+function choice(row, locked) {
+  const s = make("select", "", { disabled: locked });
+  s.dataset.of = `${row.id} choice`;
+  s.setAttribute("aria-label", row.label);
+  s.append(...row.choices.map((text) => make("option", text, { value: text, selected: text === row.value })));
+  s.addEventListener("focus", () => { held = !drawing; });
+  s.addEventListener("blur", () => { held = false; });
+  s.addEventListener("change", async () => { held = false; await change("choose", row, s.value); s.value = row.value; });
+  return s;
+}
+
 function controls(row, value, button, locked) {
-  if (row.step && !row.sure) return side(value, slider(row, value, locked));
+  if (row.step && (!row.sure || (row.once && kept))) return side(value, slider(row, value, locked));
+  if (row.turn && row.choices?.includes(row.value)) return side(choice(row, locked));
   if (row.turn) return side(button("‹", `${row.label}: previous`, () => change("left", row)), value, button("›", `${row.label}: next`, () => change("right", row)));
   if (row.press) return side(value, button(row.press, `${row.press}: ${row.label}`, () => change("ok", row)));
   if (row.most) return side(value, button("Edit", `Edit: ${row.label}`, async () => {
-    const secret = row.secret !== undefined, name = secret ? `New ${row.label.toLowerCase()}` : row.label, text = await type(name, name, secret ? "" : row.text, secret, row.most);
+    const secret = row.secret !== undefined, name = row.title || (secret ? `New ${row.label.toLowerCase()}` : row.label), text = await type(name, name, secret ? "" : row.text, secret, row.most);
     if (text !== null) change("type", row, text);
   }));
   if (row.from) return side(...link_of(row, value));
@@ -190,16 +243,16 @@ const part = (percent, color) => {
 const link = (go) => (go.startsWith("/") ? go : `#${go}`);
 
 function line(row, locked) {
-  const value = make("span", row.go || row.only ? row.value.replace("›", "").trim() : row.value, { className: "value" });
+  const value = make("span", row.go ? row.value.replace("›", "").trim() : row.value, { className: "value" });
   if (row.color) value.style.color = row.color;
   if (row.go) value.append(" ›");
   const state = make("small", row.state);
-  const more = row.only ? [value, make("small", row.only, { className: "only" })] : controls(row, value, press(row, locked), locked);
-  const box = row.go ? make("a", "", { className: "row", href: link(row.go) }) : make("div", "", { className: row.only ? "row off" : "row" });
+  const is_locked = locked || Boolean(row.off), more = controls(row, value, press(row, is_locked), is_locked);
+  const box = row.go ? make("a", "", { className: "row", href: link(row.go) }) : make("div", "", { className: "row" });
   if (row.go) box.dataset.of = `${row.id}`;
   box.dataset.row = row.id;
   if (row.color && !row.value) state.style.color = row.color;
-  return put(box, make("b", row.label), state, ...more, part(row.part, row.color));
+  return put(box, make("b", row.label), state, row.off && make("small", row.off, { className: "why" }), ...more, part(row.part, row.color));
 }
 
 function tile({ label, value, side, color, part: percent }) {
@@ -217,7 +270,7 @@ function put_sections(home) {
     [text.dataset.name, a.dataset.of] = [s.name, `section ${s.go}`];
     a.append(text);
     if (s.go === section) a.setAttribute("aria-current", "page");
-    if (s.color) { const dot = make("span", "", { className: "dot" }); dot.style.background = s.color; a.append(dot); }
+    if (s.color) { const dot = make("span", "", { className: `dot ${(s.sign ?? "").toLowerCase()}`, title: s.sign ?? "" }); dot.style.background = s.color; a.append(dot); }
     return a;
   }));
   sections.scrollTop = was;
@@ -226,6 +279,40 @@ function put_sections(home) {
   back.href = up ? link(up.go) : "#";
   back.textContent = `‹ ${up ? up.name : "Settings"}`;
   back.classList.toggle("to-list", !up);
+}
+
+// ---- a drone's photo (photo.js) ----
+
+const STAYS = 6000;
+let problem = "", ends = 0;
+/** Why a photo was not kept stays for a while: the page is asked for again each second. */
+const no_photo = () => (Date.now() < ends ? problem : "");
+
+/** A header takes no letters but those of English. */
+const hex = (text) => [...new TextEncoder().encode(text)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+async function send_photo(one) {
+  const [where, words] = [place, here()], file = await choose_file(), pixels = file && await cut_out(file, one);
+  if (!pixels) return;
+  const password = one.sure ? await current() : "";
+  if (one.sure && !password) return;
+  [busy, ends] = [true, 0];
+  tell("Uploading");
+  let got;
+  try { got = await post("/settings/photo", with_word(words[1], pixels), password && { "X-Password": hex(password) }); } finally { busy = false; }
+  if (got.home.said) [problem, ends] = [got.home.said, Date.now() + STAYS];
+  // another page may have been chosen meanwhile
+  if (place === where) show(got); else await settings();
+}
+
+function drone(one, locked) {
+  const button = make("button", one.picture ? "Change" : "Add", { type: "button", disabled: locked || Boolean(one.off) });
+  button.dataset.of = "photo";
+  button.setAttribute("aria-label", `${button.textContent} photo: ${one.name}`);
+  button.addEventListener("click", () => send_photo(one).catch((e) => { trouble(e); [problem, ends] = [say.textContent, Date.now() + STAYS]; }));
+  const picture = one.picture && put(make("span", "", { className: "own" }), make("img", "", { src: `/drone/${one.picture}`, alt: "" }));
+  if (picture) picture.firstChild.addEventListener("error", () => picture.remove());
+  return put(make("div", "", { className: "row drone" }), picture, put(make("div"), make("b", "Image file"), make("small", one.off || "JPEG, PNG, WebP")), button);
 }
 
 // ---- the help of one setting, at the bottom ----
@@ -247,22 +334,29 @@ for (const event of ["pointerover", "click", "focusin"]) main.addEventListener(e
 
 const lists = () => document.body.classList.toggle("list", !location.hash.slice(1));
 
-function show({ why, home }) {
+function show({ why: reason, beside, home }) {
+  if (home.leave) return location.assign(home.leave);
   if (!home.rows) return tell("Not available");
-  pause = why ? LATER : SOON;
-  tell(home.said || (why && `Read only: ${why}`));
-  const now = JSON.stringify([why, home]);
+  // beside a receiver, and with a drone about, each row says itself what it needs
+  const why = beside && home.beside ? "" : reason;
+  pause = reason ? LATER : SOON;
+  tell(home.said || no_photo() || (why && `Read only: ${why}`));
+  const { word: fresh = "", ...rest } = home;
+  word = fresh;
+  const now = JSON.stringify([why, rest]);
   if (now === shown) return lists();
   shown = now;
   const focus = document.activeElement?.dataset?.of;
-  if (home.here !== at) { scrollTo(0, 0); touched = ""; }
-  at = home.here;
+  if (home.here !== at) { scrollTo(0, 0); touched = ""; ends = 0; }
+  // a change may lead to another page. The list of sections has no address
+  if (location.hash.slice(1) && location.hash !== `#${home.here}`) history.replaceState(null, "", `#${home.here}`);
+  [at, mark] = [home.here, home.mark || ""];
   place = at.split("/");
   put_sections(home);
   lists();
   const board = home.board && put(make("div", "", { className: "board" }), ...home.board.map(tile));
   title.textContent = home.title;
-  main.replaceChildren(...[home.note && make("p", home.note, { className: "dim" }), board].filter(Boolean), ...home.rows.map((row) => line(row, Boolean(why))));
+  main.replaceChildren(...[home.note && make("p", home.note, { className: "dim" }), board, home.photo && drone(home.photo, Boolean(why))].filter(Boolean), ...home.rows.map((row) => line(row, Boolean(why))));
   all = home.rows;
   drawing = true;                                          // the focus that comes back is no new touch
   if (focus) [...document.querySelectorAll("[data-of]")].find((b) => b.dataset.of === focus)?.focus();
@@ -306,14 +400,16 @@ function clip(one) {
   const play = icon(make("button", "", { type: "button", disabled: Boolean(no) }), "play", no || `Play ${called(one)}`);
   for (const b of [picture, play]) b.addEventListener("click", () => player.open(one.files[0]));
   return put(make("div", "", { className: "clip", title: one.about }), picture,
-    put(make("p"), make("b", one.who), make("small", one.time)), put(make("p"), play, ...files),
+    put(make("p"), make("b", one.who), make("small", one.time)), put(make("p"), play, ...files, one.go && make("a", "More", { className: "button", href: `/settings#${one.go}` })),
     no && make("small", no, { className: "no" }));
 }
+
+let asks_at = 0;
 
 async function recordings() {
   if (document.hidden) return;
   try {
-    const { why, home } = await ask(["clips"]);
+    const { why, beside, home } = await ask(["clips"]);
     if (!home.days) return tell("Not available");
     tell(why && `Downloads: ${why}`);
     const now = JSON.stringify([why, home]);
@@ -322,10 +418,13 @@ async function recordings() {
       const days = home.days.flatMap((d) => [d.month && make("h2", d.month),
         put(make("section"), d.day && make("h3", d.day), put(make("div", "", { className: "clips" }), ...d.clips.map(clip)))]);
       main.className = why ? "paused" : "";
+      place = home.at?.split("/");
       player.list(home.days.flatMap((d) => d.clips).map((c) => ({ name: called(c), files: c.files, no: player.no(c) })));
-      main.replaceChildren(make("p", home.note, { className: "dim" }), ...(home.folder ? [folder(home.folder)] : []), put(make("div", "", { className: "days" }), ...days));
+      main.replaceChildren(make("p", home.note, { className: "dim" }), ...(home.folder ? [folder(home.folder)] : []), ...(home.rows ?? []).map((row) => line(row, Boolean(why) && !(beside && home.beside))), put(make("div", "", { className: "days" }), ...days));
     }
-    if (home.more) setTimeout(recordings, SOON);
+    // a change reads the page, too: one goes on asking
+    clearTimeout(asks_at);
+    if (home.more) asks_at = setTimeout(recordings, SOON);
   } catch (e) { trouble(e); }
 }
 
@@ -336,10 +435,12 @@ const choose = (label, what) => { const s = make("select"); s.setAttribute("aria
 const file = choose("Log", (v) => { log.file = v; log.who = ""; }), level = choose("Show", (v) => { log.level = v; }), who = choose("From", (v) => { log.who = v; });
 const search = make("input", "", { type: "search", placeholder: "Search" });
 const fill = (s, all, now) => s.replaceChildren(...all.map(([value, text]) => make("option", text, { value, selected: String(value) === String(now) })));
-const found = () => log.lines.filter((l) => l.slice(0, 4).join(" ").toLowerCase().includes(search.value.toLowerCase()));
+const said = ([level, , , text]) => ["", "Warning: ", "Error: "][level] + text;
+// by the text with the word before it, and as it is in the file
+const found = () => log.lines.filter((l) => [...l.slice(1, 4), said(l)].join(" ").toLowerCase().includes(search.value.toLowerCase()));
 const list = make("div", "", { className: "log" });
 
-const draw = () => list.replaceChildren(...found().map(([level, at, from, text]) => put(make("div"), make("small", `${at} ${from}`), make("span", text, { className: ["", "warn", "bad"][level] }))));
+const draw = () => list.replaceChildren(...found().map((l) => put(make("div"), make("small", `${l[1]} ${l[2]}`), make("span", said(l), { className: ["", "warn", "bad"][l[0]] }))));
 
 async function read() {
   try {

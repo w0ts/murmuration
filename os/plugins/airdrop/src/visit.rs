@@ -8,7 +8,7 @@ use crate::page::VIDEO;
 /// Each more is one more copy over the Wi-Fi beside the receiver's radio: the pictures are made only once. And one of the
 /// [`WATCHERS`] is always left for who is in.
 pub const VISITORS: usize = 2;
-const NONE: &str = "No video";
+pub(super) const NONE: &str = "No video";
 /// Ending it and beginning anew takes us a moment each time: not as often as somebody comes and goes.
 const GUESTS_AGAIN: Duration = Duration::from_secs(1);
 
@@ -125,6 +125,45 @@ impl Serving {
     /// The first page is theirs.
     pub(super) fn has_visitors_page(&self) -> bool {
         self.config.video || self.is_open()
+    }
+
+    /// To who may not come in.
+    pub(super) fn outside(&self, request: &Request, entry: &Entry) -> Answer {
+        let is_login = request.path == LOGIN.as_bytes();
+        match (request.out, entry) {
+            (Out::Yes, Entry::Ask) if is_login => answer::log_in_again(request.head),
+            (Out::Yes | Out::Asked, Entry::Ask) if !is_login => answer::stays_out(request.head),
+            _ => answer::closed(request.head, entry, self.way_in()),
+        }
+    }
+
+    /// The login of a browser that was logged out does not count, but for one that was typed after that.
+    pub(super) fn mind_out(&self, asks: &Asks) -> Asks {
+        let mut asks = asks.clone();
+        let is_new = asks.request.out == Out::Asked && asks.request.path == LOGIN.as_bytes();
+        if asks.request.out != Out::No && !is_new {
+            asks.request.login.clear();
+        }
+        asks
+    }
+
+    /// Its pictures end, also in players on the same computer that were opened with the login: they come back by themselves, so they are
+    /// kept away for a moment. Players with a link go on: that is no login.
+    pub(super) fn log_out(&mut self, client: &Client) {
+        let (peer, over_cable) = (client.peer, client.over_cable);
+        if !over_cable {
+            self.let_go(|from, is_cable| from == peer && !is_cable);
+        }
+        let is_its = |c: &mut Client| {
+            matches!(c.does, Does::Watch(_))
+                && (c.peer, c.over_cable, c.comes) == (peer, over_cable, Comes::Login)
+        };
+        let ended = self.clients.iter_mut().filter_map(|c| c.take_if(is_its));
+        let ended: Vec<_> = ended.collect();
+        let is_player = |c: &&Client| matches!(&c.does, Does::Watch(v) if v.is_player());
+        for player in ended.iter().filter(is_player) {
+            self.keep_away(player, true);
+        }
     }
 
     /// Where the login page asks again: the first page would only show the video.

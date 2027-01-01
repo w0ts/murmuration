@@ -11,6 +11,4 @@ backpack.1	211	Recenter head tracking	Current view as center		mods/backpack/bin/
 open_ofdm.2	212	Recordings	Playback, MP4 export, delete		mods/open_ofdm/bin/recordings		app	
 backpack.2	212	Start ELRS Backpack at power-on			mods/backpack/bin/backpack	autostart	hidden	
 open_ofdm.3	213	What do these do?	Main settings reference		mods/open_ofdm/bin/explain		hidden	
-bfconfig.0	240	BF Configurator	Betaflight VTX, Rates, PID over USB MSP		mods/bfconfig/bin/bfconfig		app	
-twotoz_analog.0	299	Band Search & Channels	One analog mod at a time is recommended; another one installed does no harm.	mods/twotoz_analog/assets/icon.rgba	mods/twotoz_analog/bin/analog_channels		app	
 analog.1	500	Analog quick bar	Band and channel at the foot of the picture		mods/analog/bin/quickbar		hidden	

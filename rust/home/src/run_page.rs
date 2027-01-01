@@ -4,7 +4,8 @@ use home_radio::Phase;
 use home_ui::{Canvas, Font, Key, HEIGHT, WIDTH};
 
 use crate::channels::Source;
-use crate::home::Place;
+use crate::dji_off;
+use crate::home::{Ground, Place};
 use crate::kit::{area, center, left, spot, tile, ACCENT, BACK, DIM, LIT, TEXT, WARN};
 use crate::link;
 use crate::power::ground_title;
@@ -21,11 +22,12 @@ fn buttons(c: &mut impl Canvas, sel: i32, x: i32, step: i32, w: i32, words: [&st
 
 fn starting(c: &mut impl Canvas, r: &Receive, t: &Turn) {
     let stops = t.phase() == Phase::Stopping;
-    let wanted = r.wanted.source.about().name;
-    let holder = || t.radio.look(r.link(t), t.a.now).holder().and_then(|rx| Source::from_id(t.radio.source(rx)));
+    let wanted = r.wanted.receiver();
+    let holder = || t.radio.look(r.link(t), t.a.now).holder().and_then(|rx| Source::from_id(t.radio.source(rx)).map(|s| s.about().name));
     let (what, who) = match (r.crash, stops) {
+        (Crash::No, true) if r.link_end.is_off => ("Starting", "DJI radio"),
         (Crash::No, true) if r.is_listening(t) => ("Stopping", "drone search"),
-        (Crash::No, true) => ("Stopping", holder().map_or("the last receiver", |s| s.about().name)),
+        (Crash::No, true) => ("Stopping", holder().unwrap_or("the last receiver")),
         (Crash::No, false) => ("Starting", wanted),
         _ => ("Restarting", wanted),
     };
@@ -84,6 +86,15 @@ fn failed(c: &mut impl Canvas, r: &Receive, t: &Turn, sel: i32) {
 fn question(c: &mut impl Canvas, r: &Receive, sel: i32) {
     let (title, line, warning, words) = match r.asking.about {
         About::Stop(_) => ("Arm state unknown".into(), format!("Stop {}?", r.stoppable().said()), "Video stops.", ["Cancel", "Stop"]),
+        About::EndLink => dji_off::question(&r.dji.aircraft),
+        About::Settings(_) => (link::NO_ANSWER.into(), "Drone off?".into(), "Settings cover DJI video.", ["Cancel", "Drone off"]),
+        About::Camera if r.asking.asked.why == Ground::Unknown => {
+            (link::NO_ANSWER.into(), "Drone off?".into(), "Front camera covers DJI video.", ["Cancel", "Drone off"])
+        }
+        About::Camera => {
+            let who = if r.dji.aircraft.is_empty() { "DJI drone" } else { &r.dji.aircraft };
+            (format!("{who} lost while armed"), link::ASK.into(), "Front camera covers DJI video.", ["Cancel", link::YES])
+        }
         _ => (ground_title(r.asking.asked.why, &r.dji.aircraft), link::ASK.into(), "The DJI remote loses control.", ["Cancel", link::YES]),
     };
     center(c, Font::Title, area(0, 330, WIDTH, 80), &title, TEXT);

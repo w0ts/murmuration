@@ -23,6 +23,7 @@
 
 #define FPVOS_LOST_AGAIN    1u      /* worth asking for again */
 #define FPVOS_LOST_GONE     2u      /* one was given up with this block */
+#define FPVOS_LOST_DUP      4u      /* a packet that had come whole came whole again */
 
 typedef struct {
     uint32_t now;                   /* blocks so far */
@@ -44,6 +45,14 @@ static inline void fpvos_lost_init(fpvos_lost *l) {
 static inline int fpvos_lost_waits(uint32_t now, uint32_t until) { return (int32_t)(until - now) > 0; }
 static inline int fpvos_lost_recent(const fpvos_lost *l, uint8_t seq) { return l->whole[seq] && l->now - l->whole[seq] < FPVOS_LOST_RECENT; }
 
+/* The block that is being corrected cannot be saved: will fpvos_lost_block() say that it is worth asking for again? Changes nothing. */
+static inline int fpvos_lost_wants(const fpvos_lost *l, int known, uint8_t seq) {
+    if (!known) return 1;
+    if (l->whole[seq] && l->now + 1u - l->whole[seq] < FPVOS_LOST_RECENT) return 0;
+    for (uint32_t i = 0u; i < l->n; i++) if (l->seq[i] == seq) return fpvos_lost_waits(l->now + FPVOS_LOST_SOON, l->until[i]);
+    return 1;
+}
+
 /* A block of a burst, in the order they come. `known`: its packet's header could be read, and `seq` is its number; `whole`: all of it
  * is right. Returns FPVOS_LOST_AGAIN, FPVOS_LOST_GONE. */
 static inline uint32_t fpvos_lost_block(fpvos_lost *l, int known, uint8_t seq, int whole) {
@@ -56,6 +65,7 @@ static inline uint32_t fpvos_lost_block(fpvos_lost *l, int known, uint8_t seq, i
         r |= FPVOS_LOST_AGAIN;
     } else if (fpvos_lost_recent(l, seq)) {
         if (!whole) l->spared++;    /* the host has it */
+        else if (l->now - l->whole[seq] >= 3u) r |= FPVOS_LOST_DUP; /* >= +3 blocks: reply-loss repeat (not MCS-change +1/+2) */
     } else {
         const int ahead = (int8_t)(uint8_t)(seq - l->top);
         if (!l->have || ahead < -FPVOS_LOST_BACK) {

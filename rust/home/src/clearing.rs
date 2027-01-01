@@ -8,7 +8,7 @@ use std::io::{self, ErrorKind};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use home_ui::tg;
+use home_ui::{tg, Key};
 
 use crate::cable_card;
 use crate::clips::{Clip, Now};
@@ -186,7 +186,7 @@ const OLDEST: i32 = 1;
 pub fn page<'a>(h: &Home) -> Page<'a> {
     let s = &h.clearing;
     let mut page = Page::new("Recordings", "Favourites are never auto-deleted.");
-    let on = Row::new(OLDEST, "Auto-delete oldest").value(if s.on { "On" } else { "Off" }).turns(true);
+    let on = Row::new(OLDEST, "Auto-delete oldest").value(if s.on { "On" } else { "Off" });
     let on = match s.why.filter(|why| s.on || *why == Why::NoGain) {
         _ if s.broken => on.state("Favourites unreadable. Press: reset. Auto-delete can then remove old favourites").value("Stopped").color(WARN),
         Some(why) => on.state(why.said()).color(WARN),
@@ -202,11 +202,12 @@ pub fn page<'a>(h: &Home) -> Page<'a> {
     page
 }
 
-pub fn press(h: &Home, id: i32) -> Vec<Wish> {
-    if id == OLDEST {
-        vec![Wish::Clear(!h.clearing.on)]
-    } else {
-        cable_card::press(&h.cable_card, id)
+/// The oldest go only after a press: Left and Right, on the way along the page, do not switch that on
+pub fn press(h: &Home, id: i32, key: Key) -> Vec<Wish> {
+    match (id, key) {
+        (OLDEST, Key::Ok) => vec![Wish::Clear(!h.clearing.on)],
+        (OLDEST, _) => vec![],
+        _ => cable_card::press(&h.cable_card, id),
     }
 }
 

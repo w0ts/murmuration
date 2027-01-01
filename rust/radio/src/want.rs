@@ -62,5 +62,9 @@ pub enum Disk {
     Nothing,
     /// From this power-on perhaps, but not whole
     Damaged,
+    /// Home was writing a "none" over the old one, and did not come to its end
+    Half {
+        seq: u32,
+    },
     Whole(Want),
 }

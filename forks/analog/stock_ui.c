@@ -19,6 +19,8 @@
  *                       OK on it opens them
  *   Select Aircraft     has ANALOG selected: a press on the selected tile does
  *                       nothing, so the aircraft's own tile would not lead back
+ *   its aircraft type   is the last one, not none: without a type its menu
+ *                       does not open
  *   another aircraft    once confirmed, the radio goes digital first and the
  *                       stock switch, which talks to it, follows
  *
@@ -40,6 +42,7 @@
 #include <unistd.h>
 
 #include "../../device/core/display/bgsupp.h"
+#include "../../device/core/display/doubletap.h"
 #include "radio_obey.h"
 #include "record.h"
 #include "radio_signs.h"
@@ -291,6 +294,47 @@ int stock_ui_type_known(void)
 }
 
 void stock_ui_no_lookup(void) { __atomic_store_n(&g_looked_up, 1, __ATOMIC_RELEASE); }
+
+/* DJI's ProductManager loads the last type from the user settings (+12 of its object), asks the radio's stock service for the present one, and
+ * gives that to the UI: 0 when a receiver of ours has the radio (-1002), again and again. A 0 is the last type instead while Analog has the radio or
+ * the home screen wants it to; without the home screen a start that comes counts as having it (entry.c, g_coming). Only the UI is told, the
+ * object and the rest of the firmware stay as they are. libapp_util.so calls it through its own PLT, and that one slot is taken over.
+ * Found by the author of tinkerglass-mod-analog PR 76, tried there on the Goggles 3 with 01.00.1600; not on an N3, so not there. */
+#define PUSH_CODE "_ZN14ProductManager19pushProductCodeToEWE16DJI_PRODUCT_CODE"
+#define MANAGER_CODE 12
+#define CODE_MAX 0xffff                 /* 140 and 141 are known. More is no type but something else at this place */
+typedef long (*push_code_fn)(void *manager, int code);
+static const tg_host *g_code_host;      /* the firmware is the known one */
+
+static int code_for_ui(const void *manager, int code)
+{
+    static int said;
+    const tg_host *const host = __atomic_load_n(&g_code_host, __ATOMIC_ACQUIRE);
+    if (code || !manager || !host) return code;
+    const int last = *(const int32_t *)((const char *)manager + MANAGER_CODE);
+    if (last <= 0 || last > CODE_MAX || (!stock_ui_analog() && !radio_is_wanted("analog"))) return code;
+    if (!__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED)) TG_LOG(host, TG_INFO, "analog: the UI is given the last aircraft type (%d) in place of none", last);
+    return last;
+}
+
+/* DJI's, as its library had it bound. The hook is there only once this is known, so no type can get lost */
+static push_code_fn g_push_real;
+static long push_code(void *manager, int code) { return g_push_real(manager, code_for_ui(manager, code)); }     /* ProductManager's thread */
+
+/* From tg_mod_init, before DJI's threads run and only on the known firmware; core.display takes DJI's double tap over in the same way */
+void stock_ui_code_start(const tg_host *host)
+{
+#if TG_TUNE_LAYOUT != 2
+    if (g_push_real) return;            /* a second time it would call itself */
+    __atomic_store_n(&g_code_host, host, __ATOMIC_RELEASE);
+    dt_slot slot = { PUSH_CODE, (void *)push_code, (void **)&g_push_real };
+    dt_patch p = { DT_APP_UTIL, &slot, 1, 0 };
+    dl_iterate_phdr(dt_patch_cb, &p);
+    if (p.patched != 1) TG_LOG(host, TG_WARN, "analog: DJI's menu may stay closed after a start straight into Analog: %d of 1 hooks in %s", p.patched, DT_APP_UTIL);
+#else
+    (void)host;
+#endif
+}
 
 static void watch_aircraft(void *root);
 EXPORT int CoreRoot__DoesNeedUpdate(void *root)     /* every round of the UI's loop; core.display does the same */

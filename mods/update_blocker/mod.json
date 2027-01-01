@@ -1,0 +1,80 @@
+{
+  "$schema": "https://tinkerglass.org/contract/mod.schema.json",
+  "schema": 3,
+  "platforms": {
+    "zv300": "1.0.1500",
+    "zv902": "1.0.1600"
+  },
+  "sdk": "^1.0.0",
+  "id": "tfourj_update_blocker",
+  "name": "Update Blocker",
+  "version": "0.2.1",
+  "summary": "Stops DJI's updater so no app can install firmware on the goggles.",
+  "description": "Stops the goggles' own update service while tinkerglass runs, so DJI Fly and DJI Assistant 2 have nothing to send firmware to. It waits until the updater has been idle for a while and never stops a running update. No DJI file is changed: switch it off, or restart the goggles without tinkerglass, and updates work again. While updates are blocked it answers apps in the updater's place, with the installed version. Changed by w0ts: on by default, and without DJI's files.",
+  "authors": [
+    {
+      "name": "tfourj",
+      "github": "https://github.com/tfourj"
+    }
+  ],
+  "license": "AGPL-3.0-or-later",
+  "maturity": "beta",
+  "default": false,
+  "capabilities": [
+    "stops DJI's update service (dji_upgrade) through DJI's own switch while blocking is on, and starts it again when it is turned off",
+    "while blocking is on and unless turned off, answers at the address of the stopped service (0x1c05) with the installed or another firmware version, and refuses updates"
+  ],
+  "build": {
+    "preload": {
+      "src": [
+        "src/update_block.c",
+        "src/spoof.c"
+      ]
+    }
+  },
+  "config": {
+    "block": {
+      "type": "bool",
+      "label": "Block firmware updates",
+      "default": true,
+      "live": true,
+      "help": "Stops DJI updater when idle"
+    },
+    "spoof": {
+      "type": "bool",
+      "label": "Spoof reported firmware",
+      "default": true,
+      "live": true,
+      "when": {
+        "block": true
+      },
+      "help": "Off: no version for apps"
+    },
+    "version": {
+      "type": "enum",
+      "label": "Reported version",
+      "default": "Stock",
+      "options": [
+        "Stock",
+        "Latest"
+      ],
+      "live": true,
+      "when": {
+        "block": true,
+        "spoof": true
+      },
+      "help": "Stock: installed. Latest: 01.00.1700"
+    }
+  },
+  "home": {
+    "glyph": "settings",
+    "idle": "Not loaded",
+    "hint": "Settings, General, Plugins"
+  },
+  "page": {
+    "status": true
+  },
+  "links": {
+    "source": "https://github.com/tfourj/tinkerglass-mod-update-blocker"
+  }
+}

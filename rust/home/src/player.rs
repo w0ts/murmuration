@@ -19,6 +19,8 @@ use crate::scan::{cut, number};
 
 /// It ended without saying why
 pub const STOPPED: &str = "Player stopped";
+/// What it says when the screen is not free (rust/player/edge/src/lease.rs)
+pub const NO_SCREEN: [&str; 3] = ["Another program shows a picture", "The screen does not answer", "Front camera on"];
 /// It must have said something by then
 const SILENT_MS: i64 = 6000;
 /// What it says so soon after a wish may be of before
@@ -73,7 +75,12 @@ impl Player {
         p
     }
 
-    fn fail(&mut self, why: &str) {
+    /// It is not started yet
+    pub fn to_come(from: i64) -> Self {
+        Self { is: Is::Opens, at: from, ..Self::default() }
+    }
+
+    pub(crate) fn fail(&mut self, why: &str) {
         self.close();
         self.is = Is::Failed;
         if self.why.is_empty() {
@@ -191,14 +198,10 @@ impl Player {
 mod tests {
     use super::*;
     use crate::testing::Folder;
-    use std::fs::{self, Permissions};
-    use std::os::unix::fs::PermissionsExt;
+    use std::fs;
 
     fn program(d: &Folder, text: &str) -> std::path::PathBuf {
-        let path = d.path("player");
-        fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
-        fs::set_permissions(&path, Permissions::from_mode(0o755)).unwrap();
-        path
+        d.program("player", &format!("#!/bin/sh\n{text}\n"))
     }
 
     fn until(p: &mut Player, now: i64, done: impl Fn(&Player) -> bool) {
@@ -236,6 +239,13 @@ mod tests {
         assert_eq!(fs::read_to_string(d.path("player.told")).unwrap(), told); // and nothing after it
         assert_eq!(fs::read_to_string(d.path("player.args")).unwrap(), "/card/a b.MOV 1200 -50\n");
         assert!(d.path("player.over").exists());
+    }
+
+    #[test]
+    fn it_says_that_the_screen_is_not_free_as_it_is_heard() {
+        let lease = concat!(env!("CARGO_MANIFEST_DIR"), "/../player/edge/src/lease.rs");
+        let lease = fs::read_to_string(lease).unwrap();
+        NO_SCREEN.iter().for_each(|why| assert!(lease.contains(&format!("\"{why}\"")), "{why}"));
     }
 
     #[test]

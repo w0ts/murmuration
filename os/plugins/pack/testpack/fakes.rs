@@ -10,7 +10,9 @@ use std::thread::sleep;
 use std::time::Duration;
 
 /// What wpa_supplicant is told goes into the log; what it is asked does not.
-const STEERS: [&str; 7] = [
+const STEERS: [&str; 9] = [
+    "ABORT_SCAN",
+    "BLACKLIST",
     "SCAN",
     "DISABLE",
     "DISCONNECT",
@@ -45,11 +47,20 @@ pub fn run() -> Option<ExitCode> {
         args: args.collect(),
     };
     fake.log(&format!("{name} {}", fake.args.join(" ")));
+    // as when the chip hangs: once
+    if fake
+        .args
+        .iter()
+        .any(|a| fs::remove_file(fake.file(&format!("{name}.{a}.once"))).is_ok())
+    {
+        return Some(ExitCode::FAILURE);
+    }
     let well = !fake.file(&format!("{name}.fails")).exists()
         && match name {
             "ip" => fake.ip(),
             "insmod" => fake.insmod(),
-            "iw" => true,
+            "iw" => fake.iw(),
+            "getprop" => fake.tells("getprop"),
             "busybox" => fake.udhcpc(),
             "dnsmasq" => sleep_for_ever(),
             "hostapd" => fake.answer(&fake.args[0], "interface="),
@@ -90,6 +101,21 @@ impl Fake {
         log.write_all(format!("{line}\n").as_bytes()).unwrap();
     }
 
+    fn tells(&self, file: &str) -> bool {
+        print!("{}", self.read(file));
+        true
+    }
+
+    fn iw(&self) -> bool {
+        if !self.args.iter().any(|a| a == "scan") {
+            return true;
+        }
+        if let Ok(ms) = self.read("scan-takes").parse() {
+            sleep(Duration::from_millis(ms));
+        }
+        self.tells("scan")
+    }
+
     fn ip(&self) -> bool {
         match self.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["addr", "add", address, ..] => fs::write(self.file("address"), address).is_ok(),
@@ -122,6 +148,9 @@ impl Fake {
         if self.file("no-names").exists() && self.args.iter().any(|a| a == "-x") {
             eprintln!("{}", self.read("no-names"));
             return false;
+        }
+        if let Ok(ms) = self.read("lease-takes").parse() {
+            sleep(Duration::from_millis(ms));
         }
         let lease = self.read("lease");
         let script = self.args.last().unwrap();
@@ -184,11 +213,18 @@ impl Fake {
             } else if let Some(listener) = &listener {
                 self.tell_events(&socket, listener);
             }
-            if STEERS.iter().any(|word| question.starts_with(word)) {
+            let is_told = STEERS.iter().any(|word| question.starts_with(word));
+            if is_told && question != "SCAN_RESULTS" {
                 self.log(&question);
             }
-            let answer = fs::read_to_string(self.file(question.split(' ').next().unwrap()))
-                .unwrap_or("OK\n".into());
+            // its state changes with it, when the test says to what
+            if question == "DISCONNECT" {
+                let _ = fs::copy(self.file("after-disconnect"), self.file("STATUS"));
+            }
+            let file = self.file(question.split(' ').next().unwrap());
+            let answer = fs::read_to_string(&file).unwrap_or("OK\n".into());
+            // it changes right after this answer
+            let _ = fs::rename(file.with_extension("next"), file);
             let _ = socket.send_to_addr(answer.as_bytes(), &from);
         }
         false
@@ -196,7 +232,7 @@ impl Fake {
 }
 
 fn vars(lease: &str) -> Vec<(&'static str, String)> {
-    ["ip", "mask", "lease"]
+    ["ip", "mask", "lease", "router"]
         .into_iter()
         .zip(lease.split(' ').map(String::from))
         .collect()

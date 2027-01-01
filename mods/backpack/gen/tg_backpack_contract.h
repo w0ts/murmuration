@@ -52,7 +52,8 @@
 #define TG_BACKPACK_RADIO_DJI_START_FILE "wifimac.txt"
 #define TG_BACKPACK_RADIO_HOSTAPD "/system/bin/hostapd"
 #define TG_BACKPACK_RADIO_WPA_SUPPLICANT "/system/bin/wpa_supplicant"
-#define TG_BACKPACK_RADIO_TRIES 3
+#define TG_BACKPACK_RADIO_PAUSE_MAX_MS 300000
+#define TG_BACKPACK_RADIO_STEADY_MS 60000
 
 #define TG_BACKPACK_HT_PERIOD_MS 20
 #define TG_BACKPACK_HT_STILL_MS 100
@@ -86,6 +87,7 @@
 
 #define TG_BACKPACK_ANALOG_CMD_FILE "analog.cmd"
 #define TG_BACKPACK_ANALOG_CONF_FILE "analog.conf"
+#define TG_BACKPACK_ANALOG_ON_FILE "analog.on"
 #define TG_BACKPACK_ANALOG_LOCK_FILE "files.lock"
 #define TG_BACKPACK_ANALOG_FLYING_FILE "flying"
 #define TG_BACKPACK_ANALOG_REC_FILE "rec-toggle"

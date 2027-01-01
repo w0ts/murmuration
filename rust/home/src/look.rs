@@ -1,10 +1,11 @@
 //! HDZero's picture: its presets, and the five values of Custom in data/open_ofdm/picture.conf. The viewer reads both five
-//! times a second. As open_ofdm/view/look.h has them; test/look_test.c compares.
+//! times a second.
 
 use std::io;
 use std::path::Path;
 
-use crate::notes::{self, field};
+use crate::keeper;
+use crate::notes::{self, field, OnDisk};
 use crate::scan::number;
 
 pub const CONF: &str = "data/open_ofdm/picture.conf";
@@ -89,12 +90,19 @@ impl Look {
         (self.0[which] - k.min) * 100 / (k.max - k.min)
     }
 
-    pub fn load(root: &Path) -> Self {
-        Self::parse(&notes::read(&root.join(CONF), 1023).unwrap_or_default())
+    pub(crate) fn on_disk(file: &Path) -> OnDisk {
+        notes::on_disk(file, 1023, |key| KINDS.iter().any(|k| k.key == key))
+    }
+
+    /// `None`: it is there and cannot be read. Nobody writes over it then
+    pub fn load(root: &Path) -> Option<Self> {
+        Self::on_disk(&root.join(CONF)).text().map(|text| Self::parse(&text))
     }
 
     pub fn store(&self, root: &Path) -> io::Result<()> {
-        notes::store(&root.join(CONF), &self.text())
+        let file = root.join(CONF);
+        notes::make_way(&file, &Self::on_disk(&file))?;
+        keeper::store(&file, self.text(), None)
     }
 }
 

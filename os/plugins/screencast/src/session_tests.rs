@@ -8,7 +8,8 @@ use std::thread::{sleep, JoinHandle};
 use std::time::{Duration, Instant};
 
 use plugin_share::client::Share;
-use plugin_share::rules::{Mode, Rules, NEEDS_PASSWORD, OFF};
+use plugin_share::rules::{Mode, Rules, NEEDS_LOGIN, NEEDS_PASSWORD, OFF};
+use plugin_share::source::{self, Source};
 use plugin_share::testing::Goggles;
 use plugin_share::{Config, Server, Set};
 use tg_sys::mdc::{Channel, Kind, Media, Receive, Service};
@@ -388,7 +389,7 @@ fn once_somebody_has_chosen_the_setting_counts_here_too() {
         pc.say(&hello(1, format, scale, 0));
         pc
     };
-    let mut before = begin(network(), 1, 0);
+    let mut before = begin(network(), 2, 4);
     before.until("FRAM");
     host.set(Mode::Password, false);
     assert_eq!(before.why(), NEEDS_PASSWORD);
@@ -406,6 +407,41 @@ fn once_somebody_has_chosen_the_setting_counts_here_too() {
     host.set(Mode::Off, false);
     assert_eq!(begin(network(), 2, 4).why(), NEEDS_PASSWORD);
     assert_eq!(begin(USB, 1, 0).why(), OFF);
-    host.set(Mode::Open, false);
-    begin(network(), 1, 0).until("FRAM");
+}
+
+/// The PC program has no login. So over the Wi-Fi it gets the drone's picture when that is shared, and never the menus.
+#[test]
+fn over_the_wifi_there_is_the_drone_view_in_place_of_the_goggles_view() {
+    let host = host(Video::default());
+    let folder = host.0 .2.root().join("run").join(source::ID);
+    std::fs::create_dir_all(&folder).unwrap();
+    let source = Source::listen(&folder).unwrap();
+    source.ready();
+    let begin = || {
+        let mut pc = connect_to(&host, Peer::Network("192.168.4.9".into()));
+        pc.say(&hello(1, 1, 0, 0));
+        pc
+    };
+    let sets = |view, feed, as_before| {
+        let mut new = set(view, as_before);
+        new.rules.feed = feed;
+        host.0 .1.lock().unwrap().set(new);
+    };
+    for (view, as_before) in [(Mode::Open, false), (Mode::Password, true)] {
+        sets(view, Mode::Off, as_before);
+        assert_eq!(begin().why(), NEEDS_LOGIN);
+        sets(view, Mode::Password, as_before);
+        assert_eq!(begin().why(), NEEDS_PASSWORD);
+    }
+    sets(Mode::Password, Mode::Open, false);
+    let mut pc = begin();
+    let begun = Instant::now();
+    while !source.is_watched() {
+        assert!(begun.elapsed() < Duration::from_secs(5));
+        sleep(Duration::from_millis(5));
+    }
+    source.picture(b"\0\0\0\x01\x67sets", b"\0\0\0\x01\x65drone");
+    assert_eq!(pc.info(1), numbers(&[5, 1, 960, 536, 30, 1]));
+    let got = pc.until("FRAM");
+    assert!(got.windows(5).any(|w| w == b"drone"));
 }

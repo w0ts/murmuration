@@ -8,14 +8,15 @@ import { act, csv, dev, ROOT } from "./registry.ts";
 dev.command("build").description("regenerate generated code, compile runtime, core and mods with the NDK; write out/tinkerglass-<version>.zip")
   .addOption(new Option("--only <ids>", "build only these mods (comma-separated)").argParser(csv).conflicts("coreOnly"))
   .addOption(new Option("--core-only", "build the runtime and core without mods").conflicts("only"))
+  .addOption(new Option("--base", "the core alone, as the base for modules on /data").conflicts(["only", "coreOnly", "experimental"]))
   .option("--experimental", "include experimental mods")
   .option("--no-cache", "compile everything without the object cache (release builds)")
   .option("--out <dir>", "write the bundle here")
   .addOption(new Option("--platform <id>", "goggles platform to build for, e.g. zv300").env("TG_PLATFORM"))
-  .action(act<{ only?: string[]; coreOnly?: boolean; experimental?: boolean; cache: boolean; out?: string; platform?: string }>(async ({ opts, out, json }) => {
+  .action(act<{ only?: string[]; coreOnly?: boolean; base?: boolean; experimental?: boolean; cache: boolean; out?: string; platform?: string }>(async ({ opts, out, json }) => {
     if (opts.platform) process.env.TG_PLATFORM = opts.platform;
     const r = await build(ROOT, {
-      only: opts.only, out: opts.out, coreOnly: !!opts.coreOnly, experimental: !!opts.experimental, noCache: !opts.cache,
+      only: opts.only, out: opts.out, coreOnly: !!opts.coreOnly || !!opts.base, base: !!opts.base, experimental: !!opts.experimental, noCache: !opts.cache,
       log: json ? undefined : (s) => out(s),
     });
     for (const w of r.warnings) out(`warning: ${w}`);

@@ -228,6 +228,11 @@ impl Frame {
             len: data.len() as u32,
         }
     }
+    /// The parameters, and the picture: as the feed's program has them.
+    pub fn parts(&self) -> (&[u8], &[u8]) {
+        let (data, extra) = self.memory.split_at(self.len as usize);
+        (extra, data)
+    }
 }
 
 impl Memory for Frame {

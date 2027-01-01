@@ -7,8 +7,8 @@ use std::fs;
 
 use home_pages::home::{Place, Wish};
 use home_pages::remote::Point;
-use home_pages::spots::{Seen, Spot, SECTIONS};
-use home_pages::{bar, first, sections};
+use home_pages::spots::{Seen, Spot, SECTIONS, SETTING};
+use home_pages::{bar, first, gallery, list, sections};
 use home_ui::tg;
 
 use crate::App;
@@ -16,9 +16,11 @@ use crate::App;
 impl App {
     /// After each picture, and every round. `drawn`: what is on it
     pub(crate) fn spots_step(&mut self, drawn: Option<Vec<Spot>>) {
-        let is_open = self.screen.is_some() && !self.search.is_open();
-        self.spots.say(Seen { place: self.place, at: self.at, is_open }, drawn, self.now);
+        let is_open = self.screen.is_some() && !self.is_covered_page();
+        let asks = list::service_asks(&self.core.now, self.place, self.at);
+        self.spots.say(Seen { place: self.place, at: self.at, is_open, asks }, drawn, self.now);
         let page = self.spots.page();
+        self.remote_goes_on(page);
         if page == self.page_said {
             return;
         }
@@ -49,6 +51,10 @@ impl App {
 
     fn focus_on(&mut self, spot: Spot) -> bool {
         self.dirty = true;
+        if let Some(panel) = &mut self.top.panel {
+            panel.point(spot.at);
+            return true;
+        }
         match self.place {
             Place::Home => {
                 let mut focus = self.focus;
@@ -66,6 +72,7 @@ impl App {
                 // a press goes from the list into its page
                 self.rail = true;
             }
+            _ if spot.line == SETTING => self.sel = gallery::SETTING,
             _ => (self.sel, self.held, self.rail) = (i32::try_from(spot.at).unwrap_or(0), None, false),
         }
         true

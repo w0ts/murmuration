@@ -108,15 +108,13 @@ const files = (version) => ({
   "data/tinkerglass/log/tinkerglass.log": `${stamp(4980)} I tgd[310] hub started (pid 322)\n${stamp(3600)} I core.menu[3073] launch request: backpack.0 (1 arg)\n${stamp(3590)} I backpack[3501] no backpack at the USB port\n`,
   "blackbox/system/system.log": "DUSS7F  : 1,10,real_soc:78,bat_on_charge:0,temperature:250,\nrf_temperature_group, 0<-> 480\nfan capture cnt[90] rpm[5400] target[45]\n",
   boot_id: `${BOOT}\n`,
-  // the front cameras are there whenever Home asks
-  "run/display/cameras": "",
   "data/home/aircraft": DRONES,
-  // receivers.c says it again and again, with the time: an old word is none
+  // c/receivers.c says it again and again, with the time: an old word is none
   "dji.words": `boot=${BOOT}\npid=42\nlinked=0\narmed=-1\nlost=0\nlosses=0\ntype=0\naircraft=\nsignal=0\nheard=1\n`,
   "run/radio/seen.dji": `boot=${BOOT} seq=0 source=none\nend=nothing listened_ms=0\n`,
   "run/radio/given": `boot=${BOOT}\nbuzzer=ok\n`,
 });
-const FOLDERS = ["tg/display", "data/tinkerglass/run/display", "data/tinkerglass/run/menu", "tmp", "run/radio", "run/home", "data/open_ofdm", "data/analog", "run/twotoz_analog", "run/fpvos", "run/open_ofdm"];
+const FOLDERS = ["tg/display", "run/display", "data/tinkerglass/run/display", "data/tinkerglass/run/menu", "tmp", "run/radio", "run/home", "data/open_ofdm", "data/analog", "run/twotoz_analog", "run/fpvos", "run/open_ofdm"];
 
 /** @param data what the build has put into the page: fonts, the index, menu and settings of what is installed, the services */
 function makeWorld(M, data) {

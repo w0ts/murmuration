@@ -3,17 +3,15 @@
     "name": "Web page",
     "help": "Recordings, screen, settings, logs",
     "interface": 0,
-    "needs": [
-      "Network"
-    ],
+    "needs": [],
     "gives": [],
     "settings": [
       {
-        "key": "remote",
-        "label": "Remote control",
+        "key": "usb",
+        "label": "USB network",
         "kind": "Switch",
         "default": "off",
-        "help": "",
+        "help": "Not available",
         "only_with": []
       }
     ],
@@ -21,9 +19,10 @@
       "secs": 0,
       "nanos": 200000000
     },
-    "clears": false,
+    "clears": true,
     "login": true,
-    "reads_card": true
+    "reads_card": true,
+    "uses_network": true
   },
   "airplay": {
     "name": "Screen mirroring from Mac",
@@ -116,7 +115,8 @@
         "kind": "Switch",
         "default": "on",
         "help": "Controlled by radio switch",
-        "only_with": []
+        "only_with": [],
+        "unsure": "off"
       },
       {
         "key": "channel",
@@ -148,33 +148,6 @@
     "clears": true,
     "before_network": true
   },
-  "betaflight": {
-    "name": "Betaflight setup",
-    "help": "Bench only, over USB-C. Propellers and transmitter off",
-    "interface": 0,
-    "needs": [],
-    "gives": [],
-    "settings": [
-      {
-        "key": "craft_name",
-        "label": "New craft name",
-        "kind": {
-          "Text": {
-            "secret": false
-          }
-        },
-        "default": "",
-        "help": "Up to 16 characters. Applied by Craft name",
-        "only_with": []
-      }
-    ],
-    "tick": {
-      "secs": 0,
-      "nanos": 300000000
-    },
-    "clears": false,
-    "reads_card": true
-  },
   "firewall": {
     "name": "Network filter",
     "help": "Internet connections per program",
@@ -188,7 +161,8 @@
         "kind": "Switch",
         "default": "off",
         "help": "Video, remote, phone unaffected. Rules have priority",
-        "only_with": []
+        "only_with": [],
+        "unsure": "on"
       },
       {
         "key": "other",
@@ -202,7 +176,8 @@
         },
         "default": "allow",
         "help": "Ask: blocked until answered",
-        "only_with": []
+        "only_with": [],
+        "unsure": "block"
       },
       {
         "key": "ports",
@@ -210,7 +185,8 @@
         "kind": "Switch",
         "default": "off",
         "help": "Wi-Fi only, USB unaffected",
-        "only_with": []
+        "only_with": [],
+        "unsure": "on"
       },
       {
         "key": "add",
@@ -229,7 +205,8 @@
       "secs": 1,
       "nanos": 0
     },
-    "clears": true
+    "clears": true,
+    "guards_network": true
   },
   "network": {
     "name": "Wi-Fi",
@@ -263,7 +240,8 @@
         },
         "default": "hotspot",
         "help": "",
-        "only_with": []
+        "only_with": [],
+        "unsure": "join"
       },
       {
         "key": "ap_open",
@@ -276,14 +254,15 @@
             "mode",
             "hotspot"
           ]
-        ]
+        ],
+        "unsure": "off"
       },
       {
         "key": "ap_login",
         "label": "Web page login",
         "kind": "Switch",
         "default": "on",
-        "help": "Off: no login for hotspot clients",
+        "help": "Off: no login for hotspot devices",
         "only_with": [
           [
             "mode",
@@ -293,18 +272,42 @@
             "ap_open",
             "off"
           ]
-        ]
+        ],
+        "unsure": "on"
       },
       {
         "key": "hotspot_5g",
         "label": "5 GHz hotspot",
         "kind": "Switch",
         "default": "off",
-        "help": "Possible interference with video. Local regulations apply",
+        "help": "2.4 GHz during video. Local regulations apply",
         "only_with": [
           [
             "mode",
             "hotspot"
+          ]
+        ],
+        "unsure": "off"
+      },
+      {
+        "key": "channel_choice",
+        "label": "Channel choice",
+        "kind": {
+          "Choice": [
+            "Fixed",
+            "Automatic"
+          ]
+        },
+        "default": "Fixed",
+        "help": "Automatic: scan at hotspot start",
+        "only_with": [
+          [
+            "mode",
+            "hotspot"
+          ],
+          [
+            "hotspot_5g",
+            "off"
           ]
         ]
       },
@@ -328,6 +331,10 @@
           [
             "hotspot_5g",
             "off"
+          ],
+          [
+            "channel_choice",
+            "Fixed"
           ]
         ]
       },
@@ -382,27 +389,17 @@
         "kind": {
           "Choice": [
             "2.4 GHz",
-            "5 GHz, channels 36 to 48",
-            "5 GHz",
-            "2.4 and 5 GHz"
+            "2.4 + 5 GHz"
           ]
         },
         "default": "2.4 GHz",
-        "help": "All known networks. 5 GHz: possible video interference",
+        "help": "5 GHz off during video",
         "only_with": [
           [
             "mode",
             "join"
           ]
         ]
-      },
-      {
-        "key": "video_24",
-        "label": "2.4 GHz during video",
-        "kind": "Switch",
-        "default": "on",
-        "help": "5 GHz resumes after 5 min",
-        "only_with": []
       },
       {
         "key": "known",
@@ -476,7 +473,7 @@
         "label": "Web page login",
         "kind": "Switch",
         "default": "on",
-        "help": "Off: no login. Password-protected networks only",
+        "help": "Off: no login. Password Wi-Fi only",
         "only_with": [
           [
             "mode",
@@ -537,7 +534,7 @@
         "label": "Web page login",
         "kind": "Switch",
         "default": "on",
-        "help": "Off: no login. Password-protected networks only",
+        "help": "Off: no login. Password Wi-Fi only",
         "only_with": [
           [
             "mode",
@@ -598,7 +595,7 @@
         "label": "Web page login",
         "kind": "Switch",
         "default": "on",
-        "help": "Off: no login. Password-protected networks only",
+        "help": "Off: no login. Password Wi-Fi only",
         "only_with": [
           [
             "mode",
@@ -659,7 +656,7 @@
         "label": "Web page login",
         "kind": "Switch",
         "default": "on",
-        "help": "Off: no login. Password-protected networks only",
+        "help": "Off: no login. Password Wi-Fi only",
         "only_with": [
           [
             "mode",
@@ -720,7 +717,7 @@
         "label": "Web page login",
         "kind": "Switch",
         "default": "on",
-        "help": "Off: no login. Password-protected networks only",
+        "help": "Off: no login. Password Wi-Fi only",
         "only_with": [
           [
             "mode",
@@ -781,7 +778,7 @@
         "label": "Web page login",
         "kind": "Switch",
         "default": "on",
-        "help": "Off: no login. Password-protected networks only",
+        "help": "Off: no login. Password Wi-Fi only",
         "only_with": [
           [
             "mode",
@@ -842,7 +839,7 @@
         "label": "Web page login",
         "kind": "Switch",
         "default": "on",
-        "help": "Off: no login. Password-protected networks only",
+        "help": "Off: no login. Password Wi-Fi only",
         "only_with": [
           [
             "mode",
@@ -903,7 +900,7 @@
         "label": "Web page login",
         "kind": "Switch",
         "default": "on",
-        "help": "Off: no login. Password-protected networks only",
+        "help": "Off: no login. Password Wi-Fi only",
         "only_with": [
           [
             "mode",
@@ -960,21 +957,21 @@
     "settings": [
       {
         "key": "view",
-        "label": "Whole goggles view",
+        "label": "Goggles view",
         "kind": {
           "Choice": [
             "Off",
-            "With password",
-            "Open"
+            "With password"
           ]
         },
         "default": "With password",
-        "help": "Own network only, not encrypted",
-        "only_with": []
+        "help": "Login or USB. Not encrypted",
+        "only_with": [],
+        "unsure": "Off"
       },
       {
         "key": "feed",
-        "label": "Video feed",
+        "label": "Drone view",
         "kind": {
           "Choice": [
             "Off",
@@ -984,7 +981,8 @@
         },
         "default": "With password",
         "help": "Receiver's picture, without menus",
-        "only_with": []
+        "only_with": [],
+        "unsure": "Off"
       },
       {
         "key": "link",
@@ -996,7 +994,7 @@
           ]
         },
         "default": "Until restart",
-        "help": "Opens without password",
+        "help": "Goggles view: login too",
         "only_with": []
       },
       {
@@ -1004,14 +1002,15 @@
         "label": "PC, TV as before",
         "kind": "Switch",
         "default": "off",
-        "help": "Without password, also in flight",
+        "help": "USB and TV, also in flight",
         "only_with": [
           [
             "before",
             "on"
           ]
         ],
-        "goes_with": "view"
+        "goes_with": "view",
+        "unsure": "off"
       }
     ],
     "tick": {

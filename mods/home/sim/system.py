@@ -65,6 +65,8 @@ if os.environ.get("HOME_SHARE"):          # who may see the goggles' picture
     SERVICES["share"] = service(INFO["share"], on=1)
 if os.environ.get("HOME_BACKPACK") or os.environ.get("HOME_RADIO"):
     SERVICES["backpack"] = service(INFO["backpack"], on=int(bool(os.environ.get("HOME_RADIO"))))
+if os.environ.get("HOME_SERVICES"):       # these and no others
+    SERVICES = {name: SERVICES.get(name) or service(INFO[name]) for name in os.environ["HOME_SERVICES"].split(",")}
 for i in range(int(os.environ.get("HOME_MORE_SERVICES", "0"))):
     SERVICES[f"more{i}"] = service({"name": f"More {i}", "help": "One more", "settings": []})
 
@@ -118,18 +120,18 @@ def status(key, s, phase):
         word, _, detail = ("Connected|" if s["values"]["code"] else TV).partition("|")
         return f"warning\t{word}\t{detail}"
     if key == "share":
-        return f"quiet\t{s['values']['view']}\t{'Not tested beside Analog yet' if FEED else ''}"
+        return f"quiet\t{s['values']['view']}\t{'Locked beside Analog' if FEED else ''}"
     return "quiet\t\t"
 
 
 ROWS = {"backpack": ["note\tRadio module bay", "value\tNo signal"],
         "airplaytv": ["row\ttv:1\tStudio Mac", "value\tConnecting", "row\tforget\tForget paired devices", "value\t1"],
-        "share": ["row\tlink\tVLC, OBS link", "value\thttp://goggles.local/live/madeupwordxy.mp4", "row\tnew\tNew link", "help\tOld link ends"],
+        "share": ["row\tlink\tVLC, OBS link", "value\thttp://goggles-4a1f.local/live/madeupwordxy.mp4", "row\tnew\tNew link", "help\tOld link ends"],
         "airdrop": ["note\tOpen the address in a browser. User name, password: General, Device. Not encrypted."]}
 
 
 if FEED:
-    ROWS["share"] += ["row\tlink-feed\tVLC, OBS link: feed", "value\thttp://goggles.local/live/madeupwordzz.mp4", "row\tnew-feed\tNew link: feed", "help\tOld link ends"]
+    ROWS["share"] += ["row\tlink-feed\tVLC, OBS link: Drone view", "value\thttp://goggles-4a1f.local/live/madeupwordzz.mp4", "row\tnew-feed\tNew link: Drone view", "help\tOld link ends"]
 
 
 def state():
@@ -179,6 +181,8 @@ def main():
         put(name, text)
     locks = [hold(n) for n in ("session.lock", "hub/hub.lock", "link/link.lock")]
     os.makedirs(RUN + "/menu", exist_ok=True)
+    if not os.path.lexists(ROOT + "/run/menu"):       # on the goggles they are one folder. Home asks there for fpvOS
+        os.symlink(os.path.abspath(RUN + "/menu"), ROOT + "/run/menu")
     tgd = ROOT + "/vendor/tinkerglass/current/bin/tgd"
     os.makedirs(os.path.dirname(tgd), exist_ok=True)
     with open(tgd, "w") as f:           # as long as <root>/no-rescue is there it refuses

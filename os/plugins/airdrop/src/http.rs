@@ -1,5 +1,7 @@
 //! The little of HTTP/1.1 that is needed: one GET or HEAD per connection, and one range of bytes, so that a download that
-//! was cut can go on (RFC 9110, 14). And a short POST to one address, for Settings.
+//! was cut can go on (RFC 9110, 14). And a short POST to one address, for Settings, and a longer one for a drone's photo.
+
+use crate::theme;
 
 /// A longer path is refused, and the page offers no such link.
 pub const PATH_MAX: usize = 1024;
@@ -8,8 +10,18 @@ const LOGIN_MAX: usize = 160;
 const VALUE_MAX: usize = 64;
 /// The header that our page's program sends, see [`Request::is_ours`].
 const OURS: &[u8] = b"X-Goggles";
+/// Before a photo our page sends the password in this one, its bytes as hex digits: there a guest is asked who he is before the photo is read.
+const PASSWORD: &[u8] = b"X-Password";
 /// Only this takes a POST.
 pub const ASK: &str = "/settings/ask";
+/// And this one: a photo for a drone's tile, as Home keeps it (rust/home/src/previews.rs). It is longer than a request may be, and what
+/// is missing is taken only after it is known who sends it: see [`Request::left`].
+pub const PHOTO: &str = "/settings/photo";
+/// Eight bytes and the pixels, and before them a line that says which drone.
+const PHOTO_LEAST: usize = 8 + (theme::CRAFT.0 * theme::CRAFT.1 * 2) as usize;
+const PHOTO_WORD: usize = 40;
+/// Our cookie. It only takes rights away: whoever makes one up is logged out.
+pub const OUT: &str = "goggles-out";
 /// A condition that nothing meets.
 const NEVER: &[u8] = b"?";
 
@@ -25,21 +37,38 @@ pub struct Request {
     pub origin: Vec<u8>,
     /// Behind `Basic`.
     pub login: Vec<u8>,
+    /// This browser was logged out, see [`Out`].
+    pub out: Out,
     /// Our page's program asks: another site's page cannot send this without being allowed to first.
     pub is_ours: bool,
     /// What our page's program sends with it, see [`crate::home`].
     pub token: Vec<u8>,
+    /// The password that came with a photo, for it alone. Empty: none.
+    pub password: Vec<u8>,
     /// `None`: no POST.
     pub body: Option<Vec<u8>>,
+    /// So much of a photo's body is still to come.
+    pub left: usize,
     pub range: Vec<u8>,
     pub if_range: Vec<u8>,
+}
+
+/// A browser goes on sending a login until one is refused, so it has to say itself that its user has logged out.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Out {
+    #[default]
+    No,
+    /// The login that it sends is an old one.
+    Yes,
+    /// That one was refused: what comes now to log in was typed anew.
+    Asked,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Parsed {
     /// Not complete yet.
     More,
-    Request(Request),
+    Request(Box<Request>),
     Bad,
     OtherMethod,
     TooLarge,
@@ -80,9 +109,15 @@ pub fn parse(got: &[u8], max: usize) -> Parsed {
         if is(b"Authorization") {
             request.login = login_in(value);
         }
+        if is(b"Cookie") {
+            request.out = out_in(value);
+        }
         if is(OURS) {
             request.is_ours = true;
             request.token = whole(value);
+        }
+        if is(PASSWORD) {
+            request.password = password_in(value);
         }
         if is(b"Content-Length") {
             let length = std::str::from_utf8(value).ok().and_then(number);
@@ -109,6 +144,14 @@ pub fn parse(got: &[u8], max: usize) -> Parsed {
             return Parsed::Bad;
         };
         let body = &got[end..];
+        if request.path == PHOTO.as_bytes() {
+            if !(PHOTO_LEAST..=PHOTO_LEAST + PHOTO_WORD).contains(&long) {
+                return Parsed::TooLarge;
+            }
+            let there = body.len().min(long);
+            (request.body, request.left) = (Some(body[..there].into()), long - there);
+            return Parsed::Request(Box::new(request));
+        }
         if long > max.saturating_sub(end) {
             return Parsed::TooLarge;
         }
@@ -117,7 +160,7 @@ pub fn parse(got: &[u8], max: usize) -> Parsed {
         }
         request.body = Some(body[..long].into());
     }
-    Parsed::Request(request)
+    Parsed::Request(Box::new(request))
 }
 
 /// Behind the empty line. A line may also end without a carriage return (RFC 9112, 2.2).
@@ -163,7 +206,8 @@ fn first_line(line: &[u8]) -> Option<(Request, bool)> {
     if !well || path.len() >= PATH_MAX {
         return None;
     }
-    let (head, asks) = (method == b"HEAD", path == ASK.as_bytes());
+    let head = method == b"HEAD";
+    let asks = [ASK, PHOTO].iter().any(|p| p.as_bytes() == path);
     let request = Request {
         head,
         path: path.into(),
@@ -183,6 +227,30 @@ fn login_in(value: &[u8]) -> Vec<u8> {
         login.into()
     } else {
         NEVER.into()
+    }
+}
+
+/// What is none, or too long, is a wrong one.
+fn password_in(value: &[u8]) -> Vec<u8> {
+    let digit = |b: u8| char::from(b).to_digit(16);
+    let byte = |two: &[u8]| match two {
+        [a, b] => u8::try_from(digit(*a)? << 4 | digit(*b)?).ok(),
+        _ => None,
+    };
+    let bytes = value.chunks(2).map(byte).collect::<Option<Vec<u8>>>();
+    bytes
+        .filter(|_| (1..LOGIN_MAX).contains(&value.len()))
+        .unwrap_or(NEVER.into())
+}
+
+/// What it does not know means the most careful one.
+fn out_in(value: &[u8]) -> Out {
+    let mut all = value.split(|b| *b == b';').map(<[u8]>::trim_ascii);
+    let ours = all.find_map(|one| one.strip_prefix(OUT.as_bytes())?.strip_prefix(b"="));
+    match ours {
+        None => Out::No,
+        Some(b"2") => Out::Asked,
+        Some(_) => Out::Yes,
     }
 }
 
@@ -292,6 +360,21 @@ mod tests {
         }
         assert_eq!(request(&[first, "Host: a", "Host: b"]), Parsed::Bad);
         assert_eq!(request(&[first, "Host:", "Host: b"]), Parsed::Bad);
+    }
+
+    #[test]
+    fn the_password_of_a_photo() {
+        let of = |value: &str| {
+            let line = format!("X-Password: {value}");
+            match request(&["GET / HTTP/1.1", &line]) {
+                Parsed::Request(r) => r.password,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(of("6d61646520c3A9"), "made é".as_bytes());
+        for bad in ["", "6", "6d6", "xy", "+1", &"61".repeat(80)] {
+            assert_eq!(of(bad), NEVER, "{bad}");
+        }
     }
 
     #[test]

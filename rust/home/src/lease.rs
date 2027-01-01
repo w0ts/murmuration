@@ -1,7 +1,7 @@
 //! Another program shows its picture instead of DJI's (core.display's gui_hide), and which keys it wants to have: the lease's
 //! line, `<pid> alpha=<n> keys=<code>,<code>...`.
 
-use home_ui::contract::{FILE_GUI_HIDE, FILE_POPUP_LOCK, FILE_UI_BUSY, PATH_RUN};
+use home_ui::contract::{FILE_GUI_HIDDEN, FILE_GUI_HIDE, FILE_POPUP_LOCK, FILE_UI_BUSY, PATH_RUN};
 use home_ui::tg;
 
 use crate::notes;
@@ -12,6 +12,11 @@ fn file(name: &str) -> String {
 
 pub fn is_held() -> bool {
     tg::is_held(&file(FILE_GUI_HIDE))
+}
+
+/// And core.display has done it: a program may ask while the camera view still closes, and DJI's screen is seen until then
+pub fn has_screen() -> bool {
+    is_held() && tg::path(&file(FILE_GUI_HIDDEN)).exists()
 }
 
 fn has(line: &str, code: u16) -> bool {

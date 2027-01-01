@@ -48,8 +48,11 @@ static void link_is_free_only_when_all_is_known(void) {
     assert(gate_link(SAYS("linked=0\narmed=0\nlost=0\nowes=0\n"), BOOT, 7) == GATE_FREE);
     assert(gate_link(SAYS("linked=1\narmed=0\nlost=0\nowes=0\n"), BOOT, 7) == GATE_AIRCRAFT);
     assert(gate_link(SAYS("linked=0\narmed=1\nlost=1\nowes=0\n"), BOOT, 7) == GATE_AIRCRAFT);
-    assert(gate_link(SAYS("linked=0\narmed=-1\nlost=2\nowes=0\n"), BOOT, 7) == GATE_LOST);
-    assert(gate_link(SAYS("linked=0\narmed=0\nlost=0\nowes=2\n"), BOOT, 7) == GATE_LOST);
+    assert(gate_link(SAYS("linked=0\narmed=-1\nlost=2\naloft=2\nowes=2\n"), BOOT, 7) == GATE_LOST);
+    assert(gate_link(SAYS("linked=0\narmed=1\nlost=2\naloft=2\nowes=2\n"), BOOT, 7) == GATE_AIRCRAFT);
+    /* lost, and nobody knows of its motors: that locks nothing */
+    assert(gate_link(SAYS("linked=0\narmed=-1\nlost=1\naloft=0\nlosses=1\nunit=0\nowes=1\ntype=126\naircraft=Mini 4 Pro\n"), BOOT, 7) == GATE_FREE);
+    assert(gate_link(SAYS("linked=-1\narmed=-1\nlost=1\naloft=0\nowes=1\n"), BOOT, 7) == GATE_UNKNOWN);
     assert(gate_link(SAYS("linked=0\narmed=-1\nlost=0\nowes=0\n"), BOOT, 7) == GATE_UNKNOWN);
     assert(gate_link(SAYS("linked=-1\narmed=-1\nlost=0\nowes=0\n"), BOOT, 7) == GATE_UNKNOWN);
     assert(gate_link(SAYS("linked=0\n"), BOOT, 7) == GATE_UNKNOWN);

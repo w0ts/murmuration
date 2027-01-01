@@ -34,6 +34,7 @@
 
 #include "tg_ui.h"
 #include "adjust_draw.h"
+#include "conf_take.h"
 #include "tg_request.h"
 #include "files_lock.h"
 #include "now_dir.h"
@@ -125,8 +126,8 @@ _Static_assert(AD_Y <= BAR_Y && AD_Y + AD_H <= BAR_Y + BAR_H && AD_X >= BAR_X &&
 #define C_CAPTION  0xff8e969du
 #define C_VALUE    0xffffffffu
 #define C_DIM      0xff5d656cu
-#define C_PENDING  0xffffb020u
-#define C_GOOD     0xff3ec46du
+#define C_PENDING  THEME_WARN
+#define C_GOOD     THEME_GOOD
 
 enum { T_SEARCH, T_PICTURE, T_BAND, T_CHANNEL, T_FREQ, T_SIGNAL };
 
@@ -196,15 +197,13 @@ static int conf_tuned(int band, int channel)
     snprintf(ch, sizeof ch, "%d", channel);
     snprintf(fr, sizeof fr, "%d", MHZ[band][channel]);
     const struct { const char *k, *v; } kv[] = {
-        { "mode", "1" }, { "band", b }, { "channel", ch }, { "freq_mhz", fr }, { "locked", "1" },
+        { "band", b }, { "channel", ch }, { "freq_mhz", fr }, { "locked", "1" },
     };
     enum { NKV = sizeof kv / sizeof kv[0] };
     int done[NKV] = { 0 };
-    const int lock = files_lock(g_conf);
+    const int on = files_mode(g_conf, 1), lock = conf_take(g_conf, cur, sizeof cur);
     if (lock < 0) return -1;
-    const long n = tgc_read(g_conf, cur, sizeof cur);
-    if (n < 0) cur[0] = 0;
-    int ok = n < 0 ? files_missing(g_conf) : n < (long)sizeof cur - 1;
+    int ok = on == 0;
     size_t o = 0;
     for (const char *p = cur; ok && p && *p;) {
         const char *eol = strchr(p, '\n');
@@ -231,7 +230,17 @@ static int conf_tuned(int band, int channel)
     return ok ? 0 : -1;
 }
 
-/* 0 tuned, -1 not sent, -2 refused (armed), -3 out of the radio's range (never sent, never saved) */
+/* Is it another channel than the radio's? The conf may have changed while the bar is open, and may not have the home screen's choice yet */
+static int is_new(const state_t *s)
+{
+    state_t is;
+    char note[TGC_PATH_MAX];
+    load_conf(&is);
+    files_now(g_conf, HOME_NOW_FILE, note, sizeof note);
+    return s->band != is.band || s->channel != is.channel || home_was_last(note);
+}
+
+/* 0 tuned, 1 tuned but not saved, -1 not sent, -2 refused (armed), -3 out of the radio's range (never sent, never saved) */
 static int tune(const state_t *s)
 {
     char p[TGC_PATH_MAX], line[64];
@@ -240,10 +249,11 @@ static int tune(const state_t *s)
     snprintf(line, sizeof line, "set-mode analog band %c ch %d freq %d", LETTER[s->band], s->channel + 1,
              MHZ[s->band][s->channel]);
     if (cmd_append(g_cmd, line) != 0) return -1;
-    if (conf_tuned(s->band, s->channel) != 0)
+    const int unsaved = conf_tuned(s->band, s->channel) != 0;
+    if (unsaved)
         tgc_log('W', "analog", "quickbar: %c%d tuned, not saved", LETTER[s->band], s->channel + 1);
     tgc_log('I', "analog", "quickbar: %c%d %d MHz", LETTER[s->band], s->channel + 1, MHZ[s->band][s->channel]);
-    return 0;
+    return unsaved;
 }
 
 /* A new search, then the channel list waits it out and shows it (as the Select Aircraft entry does) */
@@ -332,12 +342,13 @@ static void draw(tg_ui *ui, const state_t *s, int focus, const char *search_note
     /* what OK would tune, or what the last OK did */
     if (apply_note) tile(ui, T_FREQ, 0, "FREQUENCY", apply_note, NULL, C_PENDING, 0, 0, 0);
     else tile(ui, T_FREQ, 0, pending ? "OK TO TUNE" : "FREQUENCY", fr, "MHz", pending ? C_PENDING : C_VALUE, 0, 0, 0);
-    /* the signal: its level, and green with a picture, amber with a carrier only */
+    /* the signal: its level, and its colour: with a picture, or with a carrier only */
     char sig[16], cap[32];
     const uint32_t col = s->video ? C_GOOD : s->link ? C_PENDING : C_DIM;
     if (s->has_status && s->link) snprintf(sig, sizeof sig, "%d", s->signal_db);
     else snprintf(sig, sizeof sig, "--");
-    snprintf(cap, sizeof cap, s->has_status && s->link && s->standard[0] ? "SIGNAL · %s" : "SIGNAL", s->standard);
+    if (s->link && !s->video) snprintf(cap, sizeof cap, "NO VIDEO");     /* in a word, too */
+    else snprintf(cap, sizeof cap, s->has_status && s->link && s->standard[0] ? "SIGNAL · %s" : "SIGNAL", s->standard);
     tile(ui, T_SIGNAL, 0, cap, sig, s->has_status && s->link ? "dB" : NULL, s->link ? C_VALUE : C_DIM, 0, 56, 0);
     const int level = !s->link ? 0 : s->sync >= 90 ? 5 : s->sync >= 70 ? 4 : s->sync >= 45 ? 3 : s->sync >= 20 ? 2 : 1;
     bars(ui, tile_x(T_SIGNAL) + 16, BAR_Y + PAD + TILE_H - BARS_LIFT, level, col);
@@ -400,10 +411,10 @@ int main(void)
                 wipe(ui);
                 adjust_page(ui);
                 close_after = 1;
-            } else if (s.band != s.tuned_band || s.channel != s.tuned_channel) {
+            } else if (is_new(&s)) {
                 const int r = tune(&s);
-                if (r == 0) { s.tuned_band = s.band; s.tuned_channel = s.channel; }
-                else apply_note = r == -2 ? "Armed" : r == -3 ? "Range" : "Failed";
+                if (r >= 0) { s.tuned_band = s.band; s.tuned_channel = s.channel; }
+                if (r != 0) apply_note = r == 1 ? "Unsaved" : r == -2 ? "Armed" : r == -3 ? "Range" : "Failed";
             }
             break;
         }

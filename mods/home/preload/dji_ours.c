@@ -1,9 +1,11 @@
 /*
- * dji_ours.c: DJI's own link as one more receiver of ours, inside DJI's UI. Two parts, each off until its setting is on:
+ * dji_ours.c: DJI's own link as one more receiver of ours, inside DJI's UI. Two parts:
  *
- *   dji_strip      Home's strip also over DJI's picture. DJI's own bit rate, signal and goggles battery are hidden, each only while
- *                  the strip with the same value is on the screen. Everything else of DJI's stays, every warning above all.
- *   dji_settings   brightness and the defogging fan from our panel, set in the way DJI's shortcut menu sets them.
+ *   the strip      off until the setting dji_strip is on. Home's strip also over DJI's picture. DJI's own bit rate, signal and
+ *                  goggles battery are hidden, each only while the strip with the same value is on the screen. Everything else of
+ *                  DJI's stays, every warning above all.
+ *   the display    always: brightness, the enhanced display and the defogging fan from our Up panel, set in the way DJI's shortcut
+ *                  menu sets them. DJI keeps them, we keep no copy. It counts for every picture, not only DJI's.
  *
  * Read in fw 01.00.1600, not tried on goggles yet:
  *   - The values are what DJI's own signs show: the objects behind them, asked in the UI's thread.
@@ -11,7 +13,9 @@
  *     MediaServiceManager, which only logs it. What part of the way it measures is not known.
  *   - DeviceDisplayBrightness_OnSetLevel and DeviceFanControlState_OnSetLockToMaxSpeedStatus are what the shortcut menu's rows
  *     are tied to. They send a message from a buffer that the whole UI shares, so nobody may call them outside the UI's
- *     thread. DJI's manager sets the display, keeps the value for the next start, and pushes it back to the UI.
+ *     thread. The enhanced display (DJI: HDR) is DeviceDisplayHDRSwitch_OnSetState, a bool, in the same way. After it DJI may set
+ *     the brightness, too: all three are read again in each look. DJI's manager sets the display, keeps the value for the next
+ *     start (nothing was found that keeps the fan's), and pushes it back to the UI.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -38,10 +42,10 @@ typedef struct { void *object, *class; int (*get)(void *); } value;
 
 static const tg_host *H;
 static const tg_display_api *g_display;
-static int g_strip, g_settings;                     /* atomic: the two settings */
-static int g_can_show, g_can_hide, g_can_set;       /* what this version of DJI's UI has; set once, before the first look */
-static value V_kbps, V_quality, V_battery, V_goggles, V_level, V_fan;
-static void (*g_set_level)(void *, int), (*g_set_fan)(void *, int);
+static int g_strip;                                 /* atomic: the setting */
+static int g_can_show, g_can_hide, g_can_set, g_can_enhance;     /* what this version of DJI's UI has; set once, before the first look */
+static value V_kbps, V_quality, V_battery, V_goggles, V_level, V_enhanced, V_fan;
+static void (*g_set_level)(void *, int), (*g_set_fan)(void *, int), (*g_set_enhanced)(void *, int);
 static void *(*g_auto_object)(void *, void *);
 static void (*g_real_latency)(void *, unsigned);
 
@@ -57,7 +61,7 @@ static struct {
     int64_t may_hide_at;
     ours_wish wish;
     unsigned done;                  /* the last wish that was looked at */
-    int level, fan, known;
+    int level, enhanced, fan, known;
 } g;
 
 static int64_t mono_ms(void) {
@@ -136,18 +140,26 @@ static void set(const value *v, void (*to)(void *, int), int what) {
     if (o) to(o, what);                             /* nothing happens when it is so already */
 }
 
+/* 1, 0, or -1: not known. DJI gives a byte */
+static int is_set(const value *v) {
+    const int is = get(v);
+    return is < 0 ? -1 : (is & 0xff) != 0;
+}
+
 static void set_step(void) {
     pthread_mutex_lock(&g_mu);
     const ours_wish w = g.wish;
     g.wish.what = OURS_NOTHING;
     pthread_mutex_unlock(&g_mu);
     if (w.what == OURS_BRIGHTNESS) set(&V_level, g_set_level, w.value);
+    if (w.what == OURS_ENHANCED && g_can_enhance) set(&V_enhanced, g_set_enhanced, w.value);
     if (w.what == OURS_DEFOG) set(&V_fan, g_set_fan, w.value);
-    const int level = get(&V_level), fan = get(&V_fan);
+    const int level = get(&V_level), enhanced = g_can_enhance ? is_set(&V_enhanced) : -1, fan = is_set(&V_fan);
     pthread_mutex_lock(&g_mu);
     g.done = w.seq;
     g.level = level;
-    g.fan = fan < 0 ? -1 : (fan & 0xff) != 0;       /* it gives a byte */
+    g.enhanced = enhanced;
+    g.fan = fan;
     g.known = 1;
     pthread_mutex_unlock(&g_mu);
 }
@@ -182,7 +194,7 @@ void dji_ours_look(void *root, int linked, int type, int64_t now) {
     if (v.quality <= OURS_WEAK) hide &= ~OURS_LINK;
     if (hide && !g_display->overlay_shown()) hide = 0;              /* under DJI's menu the strip is gone: DJI's signs are back */
     if (g_can_hide) hide_step(root, hide);
-    if (g_can_set && __atomic_load_n(&g_settings, __ATOMIC_ACQUIRE)) set_step();
+    if (g_can_set) set_step();
 }
 
 /* ---- our own thread ---- */
@@ -222,8 +234,6 @@ static void signs_step(int64_t now) {
     may_hide(there && told && radio_read(FILE_STRIP, strip, sizeof strip) > 0 ? ours_shown(strip, &v, now) : 0, now);
 }
 
-static int g_wrote;
-
 static void settings_step(const char *boot, int64_t now) {
     static unsigned taken;
     static char was[160];
@@ -231,18 +241,17 @@ static void settings_step(const char *boot, int64_t now) {
     const ours_wish w = ours_wish_parse(radio_read(FILE_WISH, text, sizeof text) > 0 ? text : "", boot, now);
     pthread_mutex_lock(&g_mu);
     if (w.seq && w.seq != taken) { taken = w.seq; g.wish = w; }
-    const int known = g.known, level = g.level, fan = g.fan;
+    const int known = g.known, level = g.level, enhanced = g.enhanced, fan = g.fan;
     const unsigned done = g.done;
     pthread_mutex_unlock(&g_mu);
     if (!known) return;
-    snprintf(has, sizeof has, "boot=%s\nseq=%u\nbrightness=%d\ndefog=%d\n", boot, done, level, fan);
-    if ((strcmp(has, was) || access(FILE_HAS, F_OK) != 0) && radio_text_store(FILE_HAS, has) == 0) { memcpy(was, has, sizeof was); g_wrote = 1; }
+    snprintf(has, sizeof has, "boot=%s\nseq=%u\nbrightness=%d\nenhanced=%d\ndefog=%d\n", boot, done, level, enhanced, fan);
+    if ((strcmp(has, was) || access(FILE_HAS, F_OK) != 0) && radio_text_store(FILE_HAS, has) == 0) memcpy(was, has, sizeof was);
 }
 
 void dji_ours_step(const char *boot, int64_t now) {
     if (g_can_show && __atomic_load_n(&g_strip, __ATOMIC_ACQUIRE)) signs_step(now);
-    if (g_can_set && __atomic_load_n(&g_settings, __ATOMIC_ACQUIRE)) settings_step(boot, now);
-    else if (g_wrote) { g_wrote = 0; (void)unlink(FILE_HAS); }      /* Home offers what is in there */
+    if (g_can_set) settings_step(boot, now);
 }
 
 static int is_on(const char *key) {
@@ -251,15 +260,7 @@ static int is_on(const char *key) {
 }
 
 void dji_ours_changed(void) {
-    const int settings = g_can_set && is_on("dji_settings");
     __atomic_store_n(&g_strip, g_can_show && is_on("dji_strip"), __ATOMIC_RELEASE);
-    __atomic_store_n(&g_settings, settings, __ATOMIC_RELEASE);
-    if (settings) return;
-    (void)unlink(FILE_HAS);                         /* our own thread may be about to write it once more, and removes that */
-    pthread_mutex_lock(&g_mu);
-    g.wish.what = OURS_NOTHING;
-    g.known = 0;
-    pthread_mutex_unlock(&g_mu);
 }
 
 static int find(void *to, const char *name) {
@@ -288,8 +289,12 @@ void dji_ours_init(const tg_host *host) {
     g_can_set = object & find_value(&V_level, "DeviceDisplaygBrightness", "__vmt_DeviceDisplayBrightness", "DeviceDisplayBrightness_OnGetLevel") &
                 find_value(&V_fan, "DeviceFanControlgState", "__vmt_DeviceFanControlState", "DeviceFanControlState_OnGetLockToMaxSpeedStatus") &
                 find(&g_set_level, "DeviceDisplayBrightness_OnSetLevel") & find(&g_set_fan, "DeviceFanControlState_OnSetLockToMaxSpeedStatus");
-    if (!g_can_show || !g_can_hide || !g_can_set)
-        TG_LOG(H, TG_WARN, "not in this version of DJI's UI:%s%s%s", g_can_show ? "" : " the values of its signs;", g_can_hide ? "" : " the signs to hide;",
-               g_can_set ? "" : " brightness and defog;");
+    /* apart: without it brightness and defog are still there */
+    g_can_enhance = g_can_set & find_value(&V_enhanced, "DeviceDisplaygHDRSwitch", "__vmt_DeviceDisplayHDRSwitch", "DeviceDisplayHDRSwitch_OnGetState") &
+                    find(&g_set_enhanced, "DeviceDisplayHDRSwitch_OnSetState");
+    if (!g_can_set) (void)unlink(FILE_HAS);         /* Home offers what is in there */
+    if (!g_can_show || !g_can_hide || !g_can_set || !g_can_enhance)
+        TG_LOG(H, TG_WARN, "not in this version of DJI's UI:%s%s%s%s", g_can_show ? "" : " the values of its signs;", g_can_hide ? "" : " the signs to hide;",
+               g_can_set ? "" : " brightness and defog;", g_can_enhance ? "" : " enhanced display;");
     dji_ours_changed();
 }

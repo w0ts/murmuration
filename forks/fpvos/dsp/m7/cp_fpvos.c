@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
- * cp_fpvos.c — Standalone Sparrow2 CP (416 MHz Cortex-M7) per-subcarrier 4-antenna
+ * cp_fpvos.c — Standalone Sparrow2 CP (624 MHz Cortex-M7) per-subcarrier 4-antenna
  *              MRC + regularized 4x4 MMSE-IRC coprocessor firmware.
  *
  * Runs completely in parallel with AP (USB/scheduling), L1C (RFIC/RXDFE/TXDFE),
@@ -341,9 +341,22 @@ static void handle_pilots(uint32_t flags)
     g_ctrl.last_pilot_cyc = cyc;
 }
 
+static void cp_clk_init_624(void)
+{
+    /* Match stock cp_bllk SystemInit (0x399c -> 0xb8cc(1)): 1248 MHz / 2 = 624 MHz.
+     * PMU 0x40004114 uses hi16 write-enable masks (0x00f0 selects CP divider [7:4] only),
+     * leaving AP, L1C, and DSP dividers untouched. Re-lock PMU afterwards. */
+    S2_REG32((uint32_t)TG_S2DSP_PMU_BASE + 0x008u) = 0x00736867u;
+    S2_REG32((uint32_t)TG_S2DSP_PMU_BASE + 0x114u) = 0x00f00010u;
+    S2_REG32((uint32_t)TG_S2DSP_PMU_BASE + 0x008u) = 0u;
+    cm7_dsb();
+    cm7_isb();
+}
+
 int main(void)
 {
     s2_cp_mpu_init_fpvos((uint32_t)TG_S2DSP_CP_MRC_SHM_BASE);
+    cp_clk_init_624();
     cm7_dwt_init();
 
     volatile uint8_t *p = (volatile uint8_t *)&g_ctrl;

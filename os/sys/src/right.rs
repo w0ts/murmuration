@@ -42,6 +42,28 @@ mod kernel {
         unsafe { libc::gettid() }
     }
 
+    /// The core that this thread runs on.
+    pub fn core() -> Option<usize> {
+        // SAFETY: it only answers.
+        usize::try_from(unsafe { libc::sched_getcpu() }).ok()
+    }
+
+    /// This thread runs on that core only. `None`: on all again.
+    pub fn keep_to(core: Option<usize>) -> io::Result<()> {
+        const MOST: usize = std::mem::size_of::<libc::cpu_set_t>() * 8;
+        if core.is_some_and(|c| c >= MOST) {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        // SAFETY: all zero is an empty set.
+        let mut cores: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+        for one in core.map_or(0..MOST, |c| c..c + 1) {
+            // SAFETY: smaller than the set.
+            unsafe { libc::CPU_SET(one, &mut cores) };
+        }
+        // SAFETY: a set that lives through the call, and its size. 0: this thread.
+        done(unsafe { libc::sched_setaffinity(0, std::mem::size_of_val(&cores), &cores) })
+    }
+
     pub fn set(thread: i32, right: Right) -> io::Result<()> {
         if has(thread, right)? {
             return Ok(());
@@ -99,12 +121,18 @@ mod kernel {
     pub fn own() -> i32 {
         0
     }
+    pub fn core() -> Option<usize> {
+        None
+    }
+    pub fn keep_to(_: Option<usize>) -> io::Result<()> {
+        Ok(())
+    }
     pub fn set(_: i32, _: Right) -> io::Result<()> {
         Ok(())
     }
 }
 
-pub use kernel::{own, set};
+pub use kernel::{core, keep_to, own, set};
 
 /// Every thread but `ours` gets `right`; one that ends meanwhile does not count.
 pub fn set_others(ours: &[i32], right: Right) -> io::Result<()> {

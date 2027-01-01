@@ -26,7 +26,7 @@ impl Supervisor {
         let by = Instant::now() + self.time_to_end(i);
         let p = &mut self.plugins[i];
         // others need what these do
-        let alone = p.info.gives.is_empty() && !p.info.before_network;
+        let alone = p.info.gives.is_empty() && !p.info.before_network && !p.info.guards_network;
         if p.phase != Phase::On || p.rest.rests || !alone || p.rest.sent != heard {
             return;
         }

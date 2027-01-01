@@ -65,6 +65,40 @@ pub fn wrong_password(event: &str) -> Option<usize> {
         .flatten()
 }
 
+/// wpa_supplicant waits before it tries a network again.
+pub fn leaves_out(event: &str) -> bool {
+    event.contains(">CTRL-EVENT-SSID-TEMP-DISABLED ")
+}
+
+/// For the log, without names and addresses: a try that failed, as an event tells it.
+pub fn refused(event: &str) -> Option<String> {
+    let (_, event) = event.split_once('>')?;
+    // the last one: a network's name may hold any text
+    let last = |key: &str| {
+        event
+            .trim_end()
+            .rsplit(' ')
+            .find_map(|w| w.strip_prefix(key))
+    };
+    let status = || last("status_code=")?.parse::<u16>().ok();
+    if event.starts_with("CTRL-EVENT-ASSOC-REJECT ") {
+        Some(format!("association refused: status {}", status()?))
+    } else if event.starts_with("CTRL-EVENT-AUTH-REJECT ") {
+        Some(format!("authentication refused: status {}", status()?))
+    } else if event.starts_with("CTRL-EVENT-SSID-TEMP-DISABLED ") {
+        let seconds: u32 = last("duration=")?.parse().ok()?;
+        let is_password = wrong_password(&format!("<3>{event}")).is_some();
+        let why = if is_password {
+            "password"
+        } else {
+            "no connection"
+        };
+        Some(format!("wpa_supplicant waits {seconds} s: {why}"))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,6 +117,32 @@ mod tests {
         );
         assert_eq!(wrong_password("<3>CTRL-EVENT-SCAN-RESULTS "), None);
         assert_eq!(event(""), None);
+    }
+
+    #[test]
+    fn a_failed_try_for_the_log() {
+        let said = |event: &str| refused(&format!("<3>CTRL-EVENT-{event}"));
+        let of = |text: &str| Some(text.to_string());
+        assert_eq!(
+            said("ASSOC-REJECT bssid=aa:bb status_code=17"),
+            of("association refused: status 17")
+        );
+        assert_eq!(
+            said("AUTH-REJECT aa:bb auth_type=0 auth_transaction=2 status_code=1"),
+            of("authentication refused: status 1")
+        );
+        let waits =
+            "SSID-TEMP-DISABLED id=0 ssid=\"A duration=7\" auth_failures=1 duration=10 reason=";
+        assert_eq!(
+            said(&format!("{waits}CONN_FAILED")),
+            of("wpa_supplicant waits 10 s: no connection")
+        );
+        assert_eq!(
+            said(&format!("{waits}WRONG_KEY")),
+            of("wpa_supplicant waits 10 s: password")
+        );
+        assert_eq!(said("SCAN-RESULTS "), None);
+        assert_eq!(said("ASSOC-REJECT bssid=aa:bb"), None);
     }
 
     #[test]

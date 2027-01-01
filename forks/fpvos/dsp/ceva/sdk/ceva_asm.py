@@ -334,15 +334,16 @@ def enc_vec_init(enable_stride: bool = True, include_modg: bool = True) -> list[
 
 def enc_mov12_r(imm12: int, reg: int | str, parallel: bool = False) -> list[int]:
     """
-    `SC.mov #imm12, REG` via `b3b4/b3b5 ZZZR`.
+    `SC.mov #imm12, REG` via `b3b4/b3b5 ZZZR` (signed 12-bit immediate: -2048..2047).
     Register map: 0..7=r0..r7, 8..15=g0..g7, 16..19=modu0..3, 22=mod4, 23=mod3,
     24..27=s0..s3, 28..30=mod0..2, 31=sp.
     """
-    if not (0 <= imm12 <= 0xFFF):
-        raise ValueError(f"imm12 out of range: {imm12:#x}")
+    if not (-2048 <= imm12 <= 2047):
+        raise ValueError(f"imm12 out of signed 12-bit range (-2048..2047): {imm12}")
+    u12 = imm12 & 0xFFF
     r = resolve_sc_reg(reg)
-    bit11 = (imm12 >> 11) & 1
-    lo11 = imm12 & 0x7FF
+    bit11 = (u12 >> 11) & 1
+    lo11 = u12 & 0x7FF
     op0 = (0xF3B4 if parallel else 0xB3B4) | bit11
     op1 = (lo11 << 5) | (r & 0x1F)
     return [op0, op1]
@@ -1378,10 +1379,11 @@ def enc_va_vsqacx(va: int | str, vo_dst: int | str, parallel: bool = False) -> l
 
 
 def enc_vb_vclr(vo_dst: int | str, parallel: bool = False) -> list[int]:
-    """`VB.vclr{8op} voM[0]` (`0xBFF4 0x559C|(M<<5)`): zero all 16 lanes of voM."""
+    """`VB.vclr{8op} voM[0]` (`0xBFF4 0x559C|(M<<5)`): zero all 16 lanes of voM.
+    Silicon-verified ONLY on vo0..vo3; 0x54xx on vi0..vi11 does NOT zero vi registers on Goggles 3."""
     d = resolve_vreg(vo_dst)
     if d < 12:
-        raise ValueError(f"VB.vclr requires vo0..vo3, got {vo_dst}")
+        raise ValueError(f"VB.vclr requires vo0..vo3 (use vxor for vi0..vi11), got {vo_dst}")
     return [0xFFF4 if parallel else 0xBFF4, 0x559C | ((d - 12) << 5)]
 
 
@@ -1509,6 +1511,12 @@ def bundle_vliw(ops: list[list[int]], pc: int) -> list[int]:
                 raise ValueError(
                     f"VLIW conflict: VM.vxor tail 0x{tail:04x} (dst>=8) corrupts sibling VB ALU/minmax operand bit 3"
                 )
+            # 2-word VM.vxor (dst=vi0, no tail) cannot share a 0x3Exx tail (e.g. LS0.vstdw):
+            # the low nibble of 0x3Exx overrides VM.vxor's destination register on silicon.
+            if op0 == 0xB699 and not is_38:
+                raise ValueError(
+                    f"VLIW conflict: VM.vxor (0xB699) cannot share 0x{tail:04x} extension tail with LS0.vstdw"
+                )
             # LS1.vlddw (0xA76x / 0xA7Fx) reads 38xx bits [7:5] as g-reg + lane offset
             if ((op0 & 0xFFF8) == 0xA760 or (op0 & 0xFFF8) == 0xA7F0) and is_38 and (tail & 0x00E0):
                 raise ValueError(
@@ -1543,6 +1551,20 @@ def bundle_vliw(ops: list[list[int]], pc: int) -> list[int]:
 
     if prefixes:
         pfx = prefixes[0]
+        # Every F8xx prefix in CEVA-XC attaches to the IMMEDIATELY following 32-bit slot (mains[0]);
+        # if the owning op is not mains[0], the prefix corrupts mains[0] and orphans its owner!
+        owner0 = mains[0][0] & 0xBFFF if mains else 0
+        if not (
+            (owner0 & 0xFFFE) in (0xB3B4, 0x8DEC)
+            or (owner0 & 0xFF00) in (0x9A00, 0x9B00)
+            or owner0 in (0xBFF3, 0xBFED)
+        ):
+            raise ValueError(
+                f"VLIW order: F8xx prefix must immediately precede its owning op (mains[0]=0x{owner0:04x})"
+            )
+        # S.mov #imm32 (0x8DEC/0x8DED) F8xx prefix corrupts sibling vector/load-store ops on silicon
+        if (owner0 & 0xFFFE) == 0x8DEC and len(mains) > 1:
+            raise ValueError("VLIW conflict: S.mov #imm32 (F8xx) cannot share a packet with another 32-bit op")
         for m in mains:
             op0 = m[0] & 0xBFFF
             # SC.adds (0xB390..0xB393) cannot share an F8xx prefix (decoder interprets as 20-bit ext imm)
@@ -1581,16 +1603,22 @@ def bundle_vliw(ops: list[list[int]], pc: int) -> list[int]:
                         "VLIW conflict: VB.vtransdw with d1>=4 shifts LS1.vlddw destination lane offset"
                     )
 
-    # Reject LS0.vlddw || LS1.vlddw || SC.adds (bit 14 on LS1 triggers {rowstr} on LS0.vlddw!)
-    if len(mains) >= 3:
-        ops0 = [m[0] & 0xBFFF for m in mains]
-        has_ls0_vld = any((o & 0xFFF8) in (0x8760, 0x87F0) for o in ops0)
-        has_ls1_vld = any((o & 0xFFF8) in (0xA760, 0xA7F0) for o in ops0)
-        has_sc_adds = any((o & 0xFFFC) == 0xB390 for o in ops0)
-        if has_ls0_vld and has_ls1_vld and has_sc_adds:
+    # Dual-unit LS0/LS1.vlddw (0x876x/0xA76x) reads bit 14 of the immediately following
+    # 32-bit slot as {rowstr} (verified in TRACE32 CEVA-XC4500). Place scalar/VA/VB ops
+    # BEFORE LS0/LS1.vlddw so any slot after vlddw is the final word (bit 14 == 0).
+    for idx_m, m in enumerate(mains):
+        op0 = m[0] & 0xBFFF
+        if (op0 & 0xFFF8) in (0x8760, 0xA760) and idx_m + 1 < len(mains) and (
+            idx_m + 2 < len(mains) or bool(tails)
+        ):
             raise ValueError(
-                "VLIW conflict: LS0.vlddw || LS1.vlddw || SC.adds turns LS0.vlddw into {rowstr}"
+                "VLIW order: LS0/LS1.vlddw followed by a non-final slot (bit 14 set) turns vlddw into {rowstr}; "
+                "place scalar/VA/VB ops before vlddw"
             )
+
+    # Standalone 32-bit CMP_EQ (0x8DC6): bit 14 turns it into 48-bit 0xCDC6 (expects 0x38xx tail).
+    if len(mains) + len(tails) > 1 and any((m[0] & 0xBFFF) == 0x8DC6 for m in mains):
+        raise ValueError("VLIW conflict: 32-bit CMP_EQ (0x8DC6) must be standalone, never bundled in parallel")
 
     # Pure 32-bit or 32-bit + single 16-bit tail (no 0x3Dxx header required)
     if len(tails) <= 1 and (not tails or (tails[0] & 0xF800) == 0x3800):
@@ -1947,6 +1975,9 @@ class CevaAsm:
 
     def vclr(self, vo_dst: int | str) -> None:
         self.emit(enc_vb_vclr(vo_dst))
+
+    def vabs16(self, va: int | str, vd: int | str) -> None:
+        self.emit(enc_va_vabs16(va, vd))
 
     def vaddint(self, va: int | str) -> None:
         self.emit(enc_vb_vaddint(va))
@@ -2489,6 +2520,8 @@ def decode_one(words: list[int], i: int, pc: int) -> tuple[str, int]:
                 return f"{par}VB.vmova{{4op,vu0}} a0, vi4[0]", 2
             if w1 == 0x688D:
                 return f"{par}VB.vmova{{4op,vu1}} a8, vi4[0]", 2
+            if (w1 & 0xFC1F) == 0x541C:
+                return f"{par}VB.vclr{{8op}} {format_vreg((w1 >> 5) & 0xF)}", 2
         if (v_np & 0xFF80) == 0x9A80:
             hi = v_np & 0x1F
             if hi & 0x10:

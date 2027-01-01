@@ -13,17 +13,13 @@ cc $warn -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -o "$tmp/
 "$tmp/obey" "$tmp/root"
 cc $warn -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$here/../radio" -o "$tmp/osd_say" "$here/osd_say_test.c" -lpthread
 "$tmp/osd_say"
-for copy in open_ofdm/src fpvos/include; do
-    [ -d "$here/../../../forks/$copy" ] || { echo "forks/$copy is not here: left out"; continue; }
-    cmp "$here/../radio/osd_say.h" "$here/../../../forks/$copy/osd_say.h"
-done
-cc $warn -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$here/../radio" -I"$here/../ui" -Dfsync=seen_fsync -o "$tmp/fleet" "$here/fleet_test.c" "$here/../ui/fleet.c" "$here/../ui/channels.c"
-"$tmp/fleet"
+cc $warn -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$here/../radio" -o "$tmp/osd_old" "$here/osd_old_test.c"
+"$tmp/osd_old"
 cc $warn -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$here/../ui" -o "$tmp/levels" "$here/levels_test.c" "$here/../ui/levels.c"
 "$tmp/levels"
 cc $warn -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$here/../ui" -o "$tmp/status" "$here/status_test.c" "$here/../ui/status.c"
 "$tmp/status"
-cc $warn -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$here/../radio" -I"$here/../ui" -I"$here/../preload" -o "$tmp/seen" "$here/seen_test.c" "$here/../ui/seen.c" "$here/../ui/ground.c" "$here/../ui/status.c" "$here/../ui/fleet.c" "$here/../ui/channels.c"
+cc $warn -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$here/../radio" -I"$here/../ui" -I"$here/../preload" -o "$tmp/seen" "$here/seen_test.c" "$here/../ui/ground.c" "$here/../ui/status.c"
 mkdir "$tmp/seen-root"
 "$tmp/seen" "$tmp/seen-root"
 dev="$here/../../../forks/tinkerglass/device"
@@ -50,8 +46,6 @@ cc -std=gnu11 -D_GNU_SOURCE -g -O1 -w -fsanitize=address,undefined -fno-sanitize
 [ "$(uname)" != Linux ] || { mkdir "$tmp/wait"; sh "$here/wait.sh" "$dev/sdk" "$tmp/wait"; }
 [ "$(uname)" != Linux ] || { mkdir "$tmp/dji-list"; sh "$here/dji_list.sh" "$tmp/dji-list"; }
 sh "$here/dji_ours.sh" "$tmp" ours
-sh "$here/dji_ours.sh" "$tmp" camera
-sh "$here/dji_ours.sh" "$tmp" link
 sh "$here/clean.sh" "$tmp"
 sh "$here/flow.sh" "$tmp/flow"
 sh "$here/power_flow.sh" "$tmp/power"
@@ -63,12 +57,15 @@ python3 "$here/kept.py"
 sh "$here/bars.sh" "$tmp/bars"
 sh "$here/recorder.sh" "$tmp/recorder"
 forks="$here/../../../forks"
-for d in analog fpvos/include open_ofdm/src; do
-    [ -d "$forks/$d" ] || { echo "forks/$d is not here: left out"; continue; }
+for d in analog; do      # fpvOS comes as its authors make it: Home does this for it (rust/home/src/fpvos)
     for h in radio_want.h radio_obey.h radio_rec.h; do cmp "$here/../radio/$h" "$forks/$d/$h"; done
+    [ ! -e "$forks/$d/radio_drone.h" ] || cmp "$here/../radio/radio_drone.h" "$forks/$d/radio_drone.h"            # those whose settings a drone can keep
+    [ ! -e "$forks/$d/visits.h" ] || cmp "$here/../radio/visits.h" "$forks/$d/visits.h"            # those that scan
     [ ! -e "$forks/$d/recorder_move.h" ] || cmp "$here/../radio/recorder_move.h" "$forks/$d/recorder_move.h"
+    [ ! -e "$forks/$d/recorder_end.h" ] || cmp "$here/../radio/recorder_end.h" "$forks/$d/recorder_end.h"
     [ ! -e "$forks/$d/recorder.h" ] || cmp "$here/../radio/recorder.h" "$forks/$d/recorder.h"      # those that leave recording to Home
 done
+for h in conf_lines.h beside.h mode_now.h; do cmp "$forks/analog/$h" "$here/../../backpack/src/$h"; done      # both write analog.conf
 echo "the forks have the same headers"
 ndk=${ANDROID_NDK_HOME:-/opt/homebrew/share/android-ndk}
 for clang in "$ndk"/toolchains/llvm/prebuilt/*/bin/clang; do

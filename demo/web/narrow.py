@@ -9,6 +9,7 @@ CHANGES = [
     ("os/sys/src/libraries.rs", "\nconst _: () = assert!(size_of::<ChannelAttr>()", '\n#[cfg(target_pointer_width = "64")]\nconst _: () = assert!(size_of::<ChannelAttr>()'),
     ("os/sys/src/libraries.rs", "\nconst _: () = assert!(size_of::<ReceiverAttr>()", '\n#[cfg(target_pointer_width = "64")]\nconst _: () = assert!(size_of::<ReceiverAttr>()'),
     ("rust/ui/src/tg.rs", "t.tv_sec * 1000 + t.tv_nsec / 1_000_000", "t.tv_sec * 1000 + i64::from(t.tv_nsec) / 1_000_000"),
+    ("rust/ui/src/tg.rs", "t.tv_sec * 1_000_000 + t.tv_nsec / 1000\n", "t.tv_sec * 1_000_000 + i64::from(t.tv_nsec) / 1000\n"),
     ("rust/ui/src/tg.rs", "unsafe { libc::sysconf(libc::_SC_CLK_TCK) }", "i64::from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })"),
     # core.display's side, which a page does not have
     ("forks/tinkerglass/device/sdk/tg_popvideo.h", "/* As recv. What is handed over", "#ifndef __EMSCRIPTEN__\n/* As recv. What is handed over"),
@@ -34,6 +35,5 @@ for name, old, new in CHANGES:
     text = file.read_text()
     if new in text:
         continue
-    # the clock is read in two places: Home's own, and the one that DJI's state is told with
-    assert text.count(old) == (2 if "tv_nsec" in old else 1), (name, old)
+    assert text.count(old) == 1, (name, old)
     file.write_text(text.replace(old, new))

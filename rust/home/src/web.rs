@@ -1,8 +1,9 @@
 //! Settings and Logs for the goggles' web page: the same pages, rows and presses as here, as data. The browser names a row and what it
-//! showed; what a press on it would do decides whether it may. Every section and row of Home is there, in Home's order and words, without
-//! a list of them here or in the page: what Home gets, the browser gets. What may not be done from there says so.
+//! showed; what a press on it would do is done, by the same functions. Every section and row of Home is there, in Home's order and words,
+//! without a list of them here or in the page: what Home gets, the browser gets.
 //!
-//! Never from there: starting or stopping a receiver, a program or the goggles, and deleting. Nothing at all with a drone about.
+//! What each change needs is in web/rights.rs, and which pages there are in web/pages.rs. With a drone about a guest without the password
+//! changes nothing at all.
 
 use std::fmt::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use home_ui::Key;
 
+use crate::call::Secret;
 use crate::clips::Clip;
 use crate::days::here;
 use crate::gallery::{self, Gallery};
@@ -18,48 +20,64 @@ use crate::logs::{Level, Line};
 use crate::movie::State;
 use crate::remote::Said;
 use crate::rows::{Page, Row};
-use crate::services::{Service, BROWSER, FOLDER, NETWORK, SHARE};
-use crate::settings::has_drone;
-use crate::{board, log_page, previews, receiver_pages, recordings, sections};
+use crate::service_page::{lets_in, STARS};
+use crate::services::{Service, ServiceRow, BROWSER, FIREWALL, FOLDER, NETWORK, SHARE};
+use crate::web::does::{Does, Done};
+use crate::{board, log_page, photo, previews, receiver_pages, recordings, sections, theme};
 
-/// Not for a browser. Logs has a page of its own there, with its lines cleaned; the recordings, too, and a press there deletes at once.
-/// The radios' keys are made on the goggles, and leave them only through the user's hands. A background is chosen by how it looks there:
-/// here its row turns. A drone is added on the goggles
-const CLOSED: [Place; 10] =
-    [Place::Add, Place::Current, Place::Logs, Place::Log, Place::Clip, Place::ClipDelete, Place::Radio, Place::RadioDelete, Place::RadioKey, Place::Background];
+/// Settings, Recordings
+const RECORDINGS: (Place, usize) = (Place::Group, 2);
 /// Where Logs is there
 const LOGS: &str = "/logs";
-/// Said of a row that does something, but not from a browser
-const NOT_HERE: &str = "On goggles only";
+/// To a guest of a trusted network
+const LOG_IN: &str = "Log in to change";
+/// So the web server calls it
+const GUEST: &str = "guest";
 /// With one of them off or changed the page may be gone, or others see the picture
-const HOLDS: [&str; 4] = [NETWORK, BROWSER, "firewall", SHARE];
-/// They work with a drone or its remote control: to be read only
-const DRONES: [&str; 2] = ["betaflight", "backpack"];
+const HOLDS: [&str; 4] = [NETWORK, BROWSER, FIREWALL, SHARE];
 /// Of Network's rows, those that are for pressing
-const JOINS: &str = "use-";
+pub(crate) const JOINS: &str = "use-";
 const MOVES: [(&str, &str); 2] = [("up", "Move"), ("down", "Move")];
-/// The hotspot's own password has a row there
-const HOTSPOT_PASSWORD: &str = "password";
 /// Of Sharing: the links that open the video, of the whole view and of the feed, and where the web server has them for who has logged in
 pub const LINKS: [(&str, &str); 2] = [("link", "/live/link"), ("link-feed", "/live/link-feed")];
 /// And the rows for others
 const NEW_LINKS: [&str; 2] = ["new", "new-feed"];
 const KEYS: [(&str, Key); 3] = [("left", Key::Left), ("right", Key::Right), ("ok", Key::Ok)];
+/// The shortest password that the core takes
+pub const PASSWORD: usize = 8;
 const CHANGED: &str = "Changed meanwhile. Try again";
 
 /// How far a request may go
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum May {
     Read,
+    /// The same four while a receiver runs, see [`settled`]
+    Beside,
+    BesideSure,
+    BesideKept,
+    BesideProven,
     Change,
-    /// And the password was given once more
+    /// Who asks has logged in, or is on the cable
     Sure,
+    /// The right password came with it, but the page had it from a change before
+    Kept,
+    /// The right password was typed for it
+    Proven,
+}
+
+/// Whether nobody vouches for who asks. The right password counts as a login for the change that it came with, whatever runs or flies.
+/// The web server alone says so, after its own check; the answer is a guest's again
+pub fn acts_as_guest(is_guest: bool, may: May) -> bool {
+    let may = settled(may);
+    may < May::Sure || is_guest && may < May::Kept
 }
 
 /// What the browser wants. `May` is the web server's word, not the browser's
 #[derive(Debug, PartialEq, Eq)]
 pub struct Request<'t> {
     pub may: May,
+    /// Of a trusted network, without the login. The web server's word, too
+    pub is_guest: bool,
     pub what: What<'t>,
 }
 
@@ -72,6 +90,8 @@ pub enum What<'t> {
         at: usize,
         seen: Seen<'t>,
         key: Key,
+        /// The one that came with the page, see [`with_word`]. Empty: none
+        word: &'t str,
     },
     Type {
         place: Place,
@@ -79,6 +99,15 @@ pub enum What<'t> {
         seen: Seen<'t>,
         text: &'t str,
     },
+    /// One of the row's values
+    Choose {
+        place: Place,
+        at: usize,
+        seen: Seen<'t>,
+        to: &'t str,
+    },
+    /// The page of this service
+    Of(&'t str),
     /// A slider was moved to this number
     Slide {
         place: Place,
@@ -90,49 +119,136 @@ pub enum What<'t> {
     /// The recordings
     Clips,
     /// The buttons, see [`crate::remote`]
-    Keys(Said),
+    Keys(Vec<Said>),
 }
 
 /// The row as the browser had it: rows come and go, and nothing else may be meant
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Seen<'t> {
     id: i32,
     label: &'t str,
     value: &'t str,
+    /// What the page was about ([`pages::mark`])
+    mark: Option<u32>,
 }
 
 /// "All receivers" was there: an address that somebody kept still leads to its setting
 const ALL_RECEIVERS: i32 = 41;
-/// And "My drones", which is on Home
-const MY_DRONES: i32 = Place::New as i32;
+/// And "Controls", whose rows are in General
+const CONTROLS: i32 = 48;
 
-/// Any page of rows, by its number: one that Home gets is there, too
 fn place_of(number: &str) -> Option<Place> {
-    let number = match number.parse().ok()? {
+    pages::place(match number.parse().ok()? {
         ALL_RECEIVERS => Place::Receivers as i32,
-        MY_DRONES => Place::Status as i32,
+        CONTROLS => Place::General as i32,
         number => number,
-    };
-    Place::list(number).filter(|p| !CLOSED.contains(p))
+    })
 }
 
-/// The page's address. `None`: a browser does not get it
-fn address(place: Place, at: usize) -> Option<String> {
-    let is_open = Place::list(place as i32).is_some() && !CLOSED.contains(&place);
-    is_open.then(|| format!("{}/{at}", place as i32))
+/// `<at>`, or `<at>.<mark>`
+fn at_of(text: &str) -> Option<(usize, Option<u32>)> {
+    match text.split_once('.') {
+        Some((at, mark)) => Some((at.parse().ok()?, Some(u32::from_str_radix(mark, 16).ok()?))),
+        None => Some((text.parse().ok()?, None)),
+    }
+}
+
+/// A photo for a drone's tile. The browser has decoded it and cut it out: what comes are pixels, and nothing else of the user's file
+#[derive(Debug, PartialEq, Eq)]
+pub struct Photo<'t> {
+    pub may: May,
+    pub is_guest: bool,
+    pub at: usize,
+    pub mark: Option<u32>,
+    /// A .tgp, not looked at yet
+    pub picture: &'t [u8],
+}
+
+/// The most that a request with a photo has: a few short words come before it
+pub const PHOTO_MOST: usize = (theme::CRAFT.0 * theme::CRAFT.1 * 2) as usize + 512;
+const PHOTO: &str = "photo";
+
+/// Whether this is the begin of one
+pub fn is_photo(got: &[u8]) -> bool {
+    let mut words = got.split(|b| *b == b'\n').skip(1).skip_while(|w| *w == GUEST.as_bytes());
+    words.next() == Some(PHOTO.as_bytes()) && words.next().is_some()
+}
+
+pub fn sent_photo(got: &[u8]) -> Option<Photo<'_>> {
+    let next = |rest: &mut &'_ [u8]| -> Option<String> {
+        let end = rest.iter().position(|b| *b == b'\n')?;
+        let word = std::str::from_utf8(&rest[..end]).ok()?.to_owned();
+        *rest = &rest[end + 1..];
+        Some(word)
+    };
+    let mut rest = got;
+    let may = may_of(&next(&mut rest)?)?;
+    let mut what = next(&mut rest)?;
+    let is_guest = what == GUEST;
+    if is_guest {
+        what = next(&mut rest)?;
+    }
+    if what != PHOTO {
+        return None;
+    }
+    let (at, mark) = at_of(&next(&mut rest)?)?;
+    Some(Photo { may, is_guest, at, mark, picture: rest })
+}
+
+/// What it does, for who may do it. `Err`: why not, for the user
+pub fn takes_photo(h: &Home, may: May, at: usize, mark: Option<u32>) -> Result<Vec<Wish>, &'static str> {
+    if may < May::Change {
+        return Err("Not now");
+    }
+    let (i, craft) = h.edited().filter(|(i, _)| *i == at && pages::is_meant(h, Place::Picture, at, mark)).ok_or(CHANGED)?;
+    let all = vec![Wish::Keep(Box::new(photo::with(h, i, craft, "new".into())))];
+    // by the same rules as each other change of a drone
+    match rights::refused(h, may, Place::Picture, at, &all) {
+        Some(why) => Err(why),
+        None => Ok(all),
+    }
+}
+
+/// The photo of the drone that the page is about. A guest gives the password with each one
+fn put_photo(out: &mut String, h: &Home) {
+    let Some((_, craft)) = h.edited() else { return };
+    out.push_str("\"photo\":{");
+    pair(out, "name", &craft.name);
+    pair(out, "about", &craft.sub());
+    if h.is_guest {
+        out.push_str("\"sure\":1,");
+    } else {
+        pair(out, "picture", &craft.picture);
+    }
+    close(out, '}');
+    out.push(',');
+}
+
+fn may_of(word: &str) -> Option<May> {
+    Some(match word {
+        "read" => May::Read,
+        "beside" => May::Beside,
+        "beside sure" => May::BesideSure,
+        "beside kept" => May::BesideKept,
+        "beside proven" => May::BesideProven,
+        "change" => May::Change,
+        "sure" => May::Sure,
+        "kept" => May::Kept,
+        "proven" => May::Proven,
+        _ => return None,
+    })
 }
 
 /// One word or text in each line
 pub fn parse(text: &str) -> Option<Request<'_>> {
     let mut lines = text.split('\n');
     let mut next = || lines.next();
-    let may = match next()? {
-        "read" => May::Read,
-        "change" => May::Change,
-        "sure" => May::Sure,
-        _ => return None,
-    };
-    let what = next()?;
+    let may = may_of(next()?)?;
+    let mut what = next()?;
+    let is_guest = what == GUEST;
+    if is_guest {
+        what = next()?;
+    }
     if what == "log" {
         let file = next()?.parse().ok()?;
         let level = match next()? {
@@ -141,153 +257,48 @@ pub fn parse(text: &str) -> Option<Request<'_>> {
             "2" => Level::Error,
             _ => return None,
         };
-        return Some(Request { may, what: What::Log(LogView { file, level, who: next()?.into() }) });
+        return Some(Request { may, is_guest, what: What::Log(LogView { file, level, who: next()?.into() }) });
     }
     if what == "keys" {
-        let said = crate::remote::parse(&mut next)?;
-        return next().is_none().then_some(Request { may, what: What::Keys(said) });
+        return crate::remote::parse(&mut next).map(|said| Request { may, is_guest, what: What::Keys(said) });
     }
     if what == "clips" {
-        return next().is_none().then_some(Request { may, what: What::Clips });
+        return next().is_none().then_some(Request { may, is_guest, what: What::Clips });
     }
     if what == "first" {
-        return next().is_none().then_some(Request { may, what: What::Page(None) });
+        return next().is_none().then_some(Request { may, is_guest, what: What::Page(None) });
     }
-    let (place, at) = (place_of(next()?)?, next()?.parse().ok()?);
+    if what == "service" {
+        let id = next()?;
+        return next().is_none().then_some(Request { may, is_guest, what: What::Of(id) });
+    }
+    let (place, (at, mark)) = (place_of(next()?)?, at_of(next()?)?);
     if what == "page" {
-        return Some(Request { may, what: What::Page(Some((place, at))) });
+        return Some(Request { may, is_guest, what: What::Page(Some((place, at))) });
     }
-    let seen = Seen { id: next()?.parse().ok()?, label: next()?, value: next()? };
+    let seen = Seen { id: next()?.parse().ok()?, label: next()?, value: next()?, mark };
     let what = match what {
         "type" => What::Type { place, at, seen, text: next()? },
+        "choose" => What::Choose { place, at, seen, to: next()? },
         "slide" => What::Slide { place, at, seen, to: next()?.parse().ok()? },
-        key => What::Press { place, at, seen, key: KEYS.iter().find(|(name, _)| *name == key)?.1 },
+        key => What::Press { place, at, seen, key: KEYS.iter().find(|(name, _)| *name == key)?.1, word: next().unwrap_or_default() },
     };
     // a text with a line end in it is none of ours
-    next().is_none().then_some(Request { may, what })
-}
-
-fn nav(place: Place, at: usize) -> Nav {
-    Nav { place, at, ..Nav::default() }
+    next().is_none().then_some(Request { may, is_guest, what })
 }
 
 fn service<'a>(h: &'a Home, place: Place, at: usize) -> Option<&'a Service> {
     h.services.list.get(at).filter(|_| place == Place::Service)
 }
 
-fn of_drone(h: &Home, place: Place, at: usize) -> bool {
-    service(h, place, at).is_some_and(|s| DRONES.contains(&&*s.id))
-}
-
-/// Whether a press may do this from a browser
-fn is_allowed(h: &Home, place: Place, at: usize, wish: &Wish) -> bool {
-    let of_drone = of_drone(h, place, at);
-    match wish {
-        Wish::Set(..) | Wish::KeepOsd(_) | Wish::Tones(_) | Wish::OwnLook(_) => true,
-        // on every other page it is about a drone: the one that was last opened on the goggles, and no link leads there
-        Wish::Keep(_) => matches!(place, Place::Receivers | Place::Part | Place::Controls),
-        Wish::Type { typed, .. } => !matches!(typed, Typed::Name | Typed::RadioName) && !of_drone,
-        Wish::Ask { what: "press", a, .. } => service(h, place, at).is_some_and(|s| match &*s.id {
-            NETWORK => a.starts_with(JOINS) || MOVES.iter().any(|(id, _)| id == a),
-            id => id == SHARE && NEW_LINKS.contains(&&**a),
-        }),
-        Wish::Ask { .. } => !of_drone,
-        _ => false,
-    }
-}
-
-/// It can end the connection to the browser, or lets others in
-fn needs_password(h: &Home, place: Place, at: usize, wish: &Wish) -> bool {
-    match wish {
-        Wish::Type { typed: Typed::Goggles | Typed::User | Typed::Password, .. } => true,
-        Wish::Ask { .. } | Wish::Type { typed: Typed::Service, .. } => service(h, place, at).is_some_and(|s| HOLDS.contains(&&*s.id)),
-        _ => false,
-    }
-}
-
-/// The page may do it, and without the password: the buttons from there may, too
-pub(crate) fn is_free(h: &Home, place: Place, at: usize, wish: &Wish) -> bool {
-    is_allowed(h, place, at, wish) && !needs_password(h, place, at, wish)
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Does {
-    /// To be read
-    Nothing,
-    /// Only on the goggles
-    NotHere,
-    Go(String),
-    /// Left and Right
-    Turn,
-    /// One button, with this on it
-    Press(&'static str),
-    Type {
-        secret: bool,
-        text: String,
-        most: usize,
-    },
-}
-
-fn button(wishes: &[Wish]) -> &'static str {
-    match wishes {
-        [Wish::Ask { what: "press", a, .. }] if NEW_LINKS.contains(&&**a) => "Create",
-        [Wish::Ask { what: "press", a, .. }] => MOVES.iter().find(|(id, _)| id == a).map_or("Join", |(_, word)| word),
-        _ => "Select",
-    }
-}
-
-/// What the row does here, and whether the password is asked for before
-fn does(h: &Home, place: Place, at: usize, row: &Row) -> (Does, bool) {
-    let press = |key| crate::list::press(h, &nav(place, at), row.id, key);
-    let wishes = [Key::Ok, Key::Right, Key::Left].map(press);
-    let sure = wishes.iter().flatten().any(|w| needs_password(h, place, at, w));
-    let is_fine = |all: &Vec<Wish>| !all.is_empty() && all.iter().all(|w| is_allowed(h, place, at, w));
-    let what = match &wishes[0][..] {
-        [Wish::Enter(Place::Background, _)] if wishes[1..].iter().all(is_fine) => Does::Turn,
-        [Wish::Enter(to, at)] => address(*to, *at).map_or(Does::NotHere, Does::Go),
-        [Wish::Go(to, _)] => address(*to, 0).map_or(Does::NotHere, Does::Go),
-        [Wish::OpenPart(i)] => address(Place::Part, *i).map_or(Does::NotHere, Does::Go),
-        [Wish::Service(id)] => page_of(h, id).map_or(Does::NotHere, Does::Go),
-        [Wish::OpenLog { .. }] => Does::Go(LOGS.into()),
-        [w @ Wish::Type { text, most, typed, key, .. }] if is_allowed(h, place, at, w) => Does::Type {
-            secret: *typed == Typed::Password || is_secret(h, place, at, key),
-            text: if *typed == Typed::User { String::new() } else { text.clone() },
-            most: *most,
-        },
-        _ if row.turns && wishes.iter().any(is_fine) => Does::Turn,
-        ok if is_fine(&wishes[0]) => Does::Press(button(ok)),
-        _ if wishes.iter().all(Vec::is_empty) => Does::Nothing,
-        // a service does not tell which of its rows only say something: the joystick can press them all
-        [Wish::Ask { what: "press", .. }] if !of_drone(h, place, at) && !row.value.is_empty() => Does::Nothing,
-        _ => Does::NotHere,
-    };
-    (what, sure)
-}
-
-/// Of a service, or of the part that it was
-fn page_of(h: &Home, id: &str) -> Option<String> {
-    let service = h.services.list.iter().position(|s| s.id == id).map(|i| (Place::Service, i));
-    let (place, at) = service.or_else(|| Some((Place::Part, h.parts.place(id)?)))?;
-    address(place, at)
-}
-
-fn is_secret(h: &Home, place: Place, at: usize, key: &str) -> bool {
-    let fields = match place {
-        Place::Service => h.services.list.get(at).map(|s| &s.fields),
-        Place::Part => h.parts.list.get(at).map(|p| &p.fields),
-        _ => None,
-    };
-    // whoever is not known is kept as if it were one
-    fields.and_then(|f| crate::field::find(f, key)).is_some_and(|f| f.kind == crate::field::Kind::Secret)
-}
-
 /// The page with what may leave the goggles. A password and the user name are only "Set": over the cable and in a trusted network nobody
-/// has to know them. Status has lines of the logs
+/// has to know them. Status has lines of the logs. A guest gets nobody's address
 fn page<'a>(h: &'a Home, place: Place, at: usize) -> Page<'a> {
-    let mut page = crate::list::page(h, &nav(place, at));
-    let is_secret = |id: &str, row: &str| (id == NETWORK && row == HOTSPOT_PASSWORD) || (id == SHARE && LINKS.iter().any(|(link, _)| *link == row));
+    let mut page = pages::page(h, place, at);
     if let Some(s) = service(h, place, at) {
-        let secret = |value: &str| s.rows.iter().any(|r| is_secret(&s.id, &r.id) && !r.value.is_empty() && r.value == value);
+        // covered on the goggles or not
+        let is_it = |r: &ServiceRow, value: &str| lets_in(s, r) && !r.value.is_empty() && (r.value == value || value == STARS);
+        let secret = |value: &str| s.rows.iter().any(|r| is_it(r, value));
         page.rows.iter_mut().filter(|r| secret(&r.value)).for_each(|r| r.value = "Set".into());
     }
     if place == Place::System {
@@ -303,25 +314,27 @@ fn page<'a>(h: &'a Home, place: Place, at: usize) -> Page<'a> {
         let is_line = |r: &&mut Row| crate::status::is_problem(r.id);
         page.rows.iter_mut().filter(is_line).for_each(|r| r.state = without_names(&r.state, &names).into());
     }
+    viewers::hide(h, &mut page);
     page
 }
 
 /// What a request does. `Err`: why not, for the user
 pub fn wishes(h: &Home, may: May, place: Place, at: usize, seen: Seen, key: Key) -> Result<Vec<Wish>, &'static str> {
-    if may == May::Read {
+    if may < May::Change {
         return Err("Not now");
     }
     let page = page(h, place, at);
     let is_it = |r: &&Row| r.id == seen.id && r.label.as_deref().unwrap_or("") == seen.label && r.value == seen.value;
-    page.rows.iter().find(is_it).ok_or(CHANGED)?;
-    let all = crate::list::press(h, &nav(place, at), seen.id, key);
-    if all.is_empty() || !all.iter().all(|w| is_allowed(h, place, at, w)) {
-        return Err(NOT_HERE);
+    page.rows.iter().find(is_it).filter(|_| pages::is_meant(h, place, at, seen.mark)).ok_or(CHANGED)?;
+    let all = pages::press(h, place, at, seen.id, key);
+    // a browser opens another page by itself
+    if does::is_nothing(h, place, at, &all) || pages::leads(h, place, at, &all).is_some() {
+        return Err(CHANGED);
     }
-    if may < May::Sure && all.iter().any(|w| needs_password(h, place, at, w)) {
-        return Err("Password required");
+    match rights::refused(h, may, place, at, &all) {
+        Some(why) => Err(why),
+        None => Ok(all),
     }
-    Ok(all)
 }
 
 /// A slider moved to any of its steps at once. What a press on it would do decides, as for all others: only its number is another one
@@ -336,32 +349,51 @@ pub fn slid(h: &Home, may: May, place: Place, at: usize, seen: Seen, to: i32) ->
     match &mut all[..] {
         [Wish::Set(_, set)] if set.len() == 1 => set[0].1 = to.to_string(),
         [Wish::Ask { what: "set", b, .. }] => *b = to.to_string(),
-        [Wish::Tones(_) | Wish::OwnLook(_), ..] if place == Place::Part => all = receiver_pages::slide_to(h, at, seen.id, to),
-        _ => return Err(NOT_HERE),
+        [Wish::Tones(_) | Wish::OwnLook(_), ..] if place == Place::Part => {
+            all = receiver_pages::slide_to(h, at, seen.id, to);
+        }
+        _ => return Err(CHANGED),
     }
     Ok(all)
 }
 
-/// A text for a row that takes one: which, and what it is for
-pub fn typed(h: &Home, may: May, place: Place, at: usize, seen: Seen, text: &str) -> Result<(Typed, String), &'static str> {
-    match &wishes(h, may, place, at, seen, Key::Ok)?[..] {
-        [Wish::Type { key, most, typed, .. }] if text.len() <= *most && !text.chars().any(char::is_control) => Ok((*typed, key.clone())),
-        [Wish::Type { .. }] => Err("Too long, or invalid character"),
-        _ => Err(NOT_HERE),
+/// A text for a row that takes one: what the row wants with it. [`Wish::Type`] has it as its text, and [`Wish::MakeKey`] says for which radio
+pub fn typed(h: &Home, may: May, place: Place, at: usize, seen: Seen, text: &str) -> Result<Wish, &'static str> {
+    let mut all = wishes(h, may, place, at, seen, Key::Ok)?;
+    let is_fine = |most: usize| text.len() <= most && !text.chars().any(char::is_control);
+    match all.pop() {
+        Some(Wish::Type { typed: Typed::Password, .. }) if text.len() < PASSWORD => Err("Password: 8 to 63 characters"),
+        Some(Wish::Type { title, key, most, typed, .. }) if is_fine(most) => Ok(Wish::Type { title, text: text.into(), key, most, typed }),
+        Some(Wish::MakeKey(_)) if Secret::parse(text).is_none() => Err("Key: 64 digits, 0-9 and a-f"),
+        Some(Wish::MakeKey(radio)) => Ok(Wish::MakeKey(radio)),
+        Some(Wish::Type { .. }) => Err("Too long, or invalid character"),
+        _ => Err(CHANGED),
     }
 }
 
 // ---- what the browser gets ----
 
-/// `why` no button counts now. Empty: they do. `is_late`: the click was meant for the page before
-pub fn show_keys(why: &str, is_late: bool) -> String {
+/// `why` no button counts now. Empty: they do. `is_late`: the click was meant for the page before. `now`: our clock, for the next
+/// [`Said::when`]
+pub fn show_keys(why: &str, is_late: bool, now: i64) -> String {
     let mut out = String::from("{");
     pair(&mut out, "off", why);
     if is_late {
         out.push_str("\"late\":true,");
     }
+    out.push_str(&format!("\"at\":{now},"));
     close(&mut out, '}');
     out
+}
+
+/// The same with why this button, or the one before, did nothing, though others may
+pub fn with_no(mut answer: String, why: &str) -> String {
+    if answer.pop() == Some('}') {
+        answer.push(',');
+        pair(&mut answer, "no", why);
+        close(&mut answer, '}');
+    }
+    answer
 }
 
 fn text(out: &mut String, text: &str) {
@@ -418,14 +450,27 @@ fn put_board(out: &mut String, h: &Home) {
 /// Where a browser gets the link that this row only calls "Set"
 fn link_from(h: &Home, place: Place, at: usize, row: &Row) -> Option<&'static str> {
     service(h, place, at).filter(|s| s.id == SHARE)?;
-    match &crate::list::press(h, &nav(place, at), row.id, Key::Ok)[..] {
-        [Wish::Ask { what: "press", a, .. }] => LINKS.iter().find(|(id, _)| id == a).map(|(_, from)| *from),
+    match &pages::press(h, place, at, row.id, Key::Ok)[..] {
+        [Wish::Ask { what: "press", a, .. } | Wish::Uncover(a)] => LINKS.iter().find(|(id, _)| id == a).map(|(_, from)| *from),
         _ => None,
     }
 }
 
-fn put_row(out: &mut String, h: &Home, place: Place, at: usize, row: &Row) {
-    let (does, sure) = does(h, place, at, row);
+fn put_choices(out: &mut String, all: &[(String, String)]) {
+    if all.is_empty() {
+        return;
+    }
+    out.push_str("\"choices\":[");
+    for (said, _) in all {
+        text(out, said);
+        out.push(',');
+    }
+    close(out, ']');
+    out.push(',');
+}
+
+fn put_row(out: &mut String, h: &Home, may: May, place: Place, at: usize, row: &Row) {
+    let Done { does, needs, question } = does::done(h, place, at, row);
     out.push('{');
     let _ = write!(out, "\"id\":{},", row.id);
     pair(out, "label", row.label.as_deref().unwrap_or(""));
@@ -442,8 +487,17 @@ fn put_row(out: &mut String, h: &Home, place: Place, at: usize, row: &Row) {
     if let Some(bars) = row.bars {
         let _ = write!(out, "\"bars\":{bars},");
     }
-    if sure {
+    // who may do it without gets no question for the password. Each change of a guest brings it, also the one after it
+    let may = if h.is_guest { May::Change } else { may.max(May::Change) };
+    if needs > may {
         out.push_str("\"sure\":1,");
+        // the page may keep it for a guest's next plain setting. For all else it is asked each time
+        if h.is_guest && needs < May::Proven {
+            out.push_str("\"once\":1,");
+        }
+    }
+    if let Some(said) = question {
+        pair(out, "ask", said);
     }
     match does {
         Does::Go(to) => pair(out, "go", &to),
@@ -452,13 +506,14 @@ fn put_row(out: &mut String, h: &Home, place: Place, at: usize, row: &Row) {
             if let Some(s) = row.slide {
                 let _ = write!(out, "\"now\":{},\"min\":{},\"max\":{},\"step\":{},", s.now, s.min, s.max, s.step);
             }
+            put_choices(out, &pages::choices(h, place, at, row));
         }
-        Does::Press(word) => pair(out, "press", word),
-        Does::Type { secret, text: now, most } => {
+        Does::Press(word) => pair(out, "press", &word),
+        Does::Type { secret, text: now, most, title } => {
+            title.iter().for_each(|title| pair(out, "title", title));
             let _ = write!(out, "\"most\":{most},");
             pair(out, if secret { "secret" } else { "text" }, if secret { "" } else { &now });
         }
-        Does::NotHere => pair(out, "only", NOT_HERE),
         Does::Nothing => {}
     }
     close(out, '}');
@@ -470,35 +525,77 @@ pub fn first(h: &Home) -> (Place, usize) {
     sections::of(h).first().map_or((Place::Status, 0), |(_, place, at)| (*place, *at))
 }
 
-/// The sections, and one page. `said`: why something was not done
-pub fn show(h: &Home, place: Place, at: usize, said: &str) -> String {
-    // as on the goggles: an address that somebody kept leads to no empty page
-    let is_gone = place == Place::Drone && !has_drone(&h.parts, &h.services);
-    let (place, at) = if is_gone { (Place::Receivers, 0) } else { (place, at) };
+/// As on the goggles: an address that somebody kept leads to no empty page
+fn there(h: &Home, place: Place, at: usize) -> (Place, usize) {
+    match place {
+        Place::Current if h.draft.is_none() => (Place::New, 0),
+        _ => {
+            let to = sections::moved(h, &Nav { place, at, ..Nav::default() }).unwrap_or((place, at));
+            crate::list::stands(h, to).map_or(to, |(spot, _)| spot)
+        }
+    }
+}
+
+/// It went on to a page that is not one of these: the browser opens it
+pub fn show_moved(to: Place, said: &str) -> String {
+    let mut out = String::from("{");
+    pair(&mut out, "leave", &address(to, 0).unwrap_or_default());
+    pair(&mut out, "said", said);
+    close(&mut out, '}');
+    out
+}
+
+/// The sections, and one page. `said`: why something was not done. `may`: of who asks
+pub fn show(h: &Home, may: May, place: Place, at: usize, said: &str) -> String {
+    let (place, at) = there(h, place, at);
     let mut out = String::from("{\"sections\":[");
-    for (name, place, at) in sections::of(h) {
+    // on the goggles that is the first page, and Settings one of its tiles
+    for (name, place, at) in [("My drones".into(), Place::Home, 0)].into_iter().chain(sections::of(h)) {
         out.push('{');
-        pair(&mut out, "name", name);
+        pair(&mut out, "name", &name);
         pair(&mut out, "go", &address(place, at).unwrap_or_else(|| LOGS.into()));
-        put_look(&mut out, sections::dot(h, place), None);
+        let dot = sections::dot(h, place, at);
+        put_look(&mut out, dot, None);
+        if let Some(sign) = dot.and_then(sections::sign) {
+            pair(&mut out, "sign", sign);
+        }
         close(&mut out, '}');
         out.push(',');
     }
     close(&mut out, ']');
     out.push(',');
     pair(&mut out, "here", &address(place, at).unwrap_or_default());
+    if let Some(mark) = pages::mark(h, place, at) {
+        pair(&mut out, "mark", &format!("{mark:x}"));
+    }
     if place == Place::Status {
         put_board(&mut out, h);
     }
     let page = page(h, place, at);
     pair(&mut out, "title", &page.title);
     pair(&mut out, "note", &page.note);
-    pair(&mut out, "said", said);
+    pair(&mut out, "said", &viewers::said(h, said));
+    if place == Place::Picture {
+        put_photo(&mut out, h);
+    }
+    // neither a receiver nor a drone locks a page: each row says what it needs
+    if may >= May::Change || h.is_guest {
+        out.push_str("\"beside\":true,");
+    }
     out.push_str("\"rows\":[");
-    page.rows.iter().for_each(|row| put_row(&mut out, h, place, at, row));
+    page.rows.iter().for_each(|row| put_row(&mut out, h, may, place, at, row));
     close(&mut out, ']');
     out.push('}');
     out
+}
+
+/// A page that is a warning, with the word that its answer has to bring back
+pub fn with_word(mut page: String, word: &str) -> String {
+    page.pop();
+    page.push(',');
+    pair(&mut page, "word", word);
+    close(&mut page, '}');
+    page
 }
 
 // ---- the recordings ----
@@ -527,7 +624,7 @@ fn not_played(h: &Home, i: usize) -> Option<&'static str> {
     if h.card.clips[i].parts > 0 {
         return Some("Lossless: export as MP4 first");
     }
-    h.card.movies.get(i).filter(|m| m.state == State::Broken).map(|m| m.why())
+    h.card.movies.get(i).filter(|m| matches!(m.state, State::Broken | State::Recording)).map(|m| m.why())
 }
 
 fn put_clip(out: &mut String, h: &Home, g: &Gallery, i: usize) {
@@ -535,6 +632,7 @@ fn put_clip(out: &mut String, h: &Home, g: &Gallery, i: usize) {
     out.push('{');
     pair(out, "who", &gallery::who(h, i));
     pair(out, "time", &g.time(i));
+    pair(out, "go", &address(Place::Clip, i).unwrap_or_default());
     pair(out, "about", &format!("{}. {}", clip.about(), clip.title()));
     pair(out, "size", &clip.size());
     if let Some((said, plays)) = gallery::length(h, i) {
@@ -576,18 +674,28 @@ fn put_folder(out: &mut String, h: &Home) {
     pair(out, "share", folder);
     pair(out, "value", s.word());
     pair(out, "help", s.about());
-    pair(out, "go", &page_of(h, FOLDER).unwrap_or_default());
+    pair(out, "go", &pages::page_of(h, FOLDER).unwrap_or_default());
     close(out, '}');
     out.push(',');
 }
 
 /// The recordings as the gallery has them: its days, order and words. `more`: some lengths are still being read
 /// `trouble`: what went wrong with getting the card
-pub fn show_clips(h: &Home, trouble: &str, more: bool) -> String {
+pub fn show_clips(h: &Home, may: May, trouble: &str, more: bool) -> String {
     let g = Gallery::new(h.card.clips, h.wall);
     let mut out = String::from("{");
     pair(&mut out, "note", &if h.card.clips.is_empty() { gallery::empty(h, trouble) } else { gallery::note(h) });
     put_folder(&mut out, h);
+    // Auto-record stands above them, too: the row of Settings, and where it is to be pressed
+    let (place, at) = RECORDINGS;
+    pair(&mut out, "at", &address(place, at).unwrap_or_default());
+    out.push_str("\"rows\":[");
+    page(h, place, at).rows.iter().filter(|r| r.id == crate::group::RECORD).for_each(|row| put_row(&mut out, h, may, place, at, row));
+    close(&mut out, ']');
+    out.push(',');
+    if may >= May::Change || h.is_guest {
+        out.push_str("\"beside\":true,");
+    }
     let _ = write!(out, "\"more\":{more},\"days\":[");
     for group in &g.groups {
         out.push('{');
@@ -743,7 +851,20 @@ fn put_word(out: &mut String, word: &str) {
     }
 }
 
+mod does;
+mod pages;
+mod rights;
+mod streaming;
+mod viewers;
+pub use pages::{above, address, is_of_a_drone, needs_screen};
+pub use rights::{is_as_the_buttons, is_free_beside, settled, RECEIVES};
+pub use streaming::{chosen, page_of as service_page};
+
+#[cfg(test)]
+mod beside_tests;
 #[cfg(test)]
 mod json_tests;
+#[cfg(test)]
+mod rights_tests;
 #[cfg(test)]
 mod tests;

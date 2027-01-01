@@ -1,7 +1,7 @@
 //! When the joystick goes to a drone that came on: once, and never against the user. A radio's link comes and goes, and the tile's mark
 //! with it; the joystick must not go along each time. No clock, no pages.
 
-use home_pages::call::Name;
+use home_pages::fleet::Mark;
 
 /// One that was not offered for so long comes on anew: a battery was changed, or the drone was switched off. A flickering link is back
 /// within seconds
@@ -19,7 +19,7 @@ enum Is {
 
 #[derive(Debug)]
 struct Lead {
-    name: Name,
+    mark: Mark,
     /// Offered last
     at: i64,
     is: Is,
@@ -29,25 +29,25 @@ struct Lead {
 pub(crate) struct Leads(Vec<Lead>);
 
 impl Leads {
-    /// Every round. `on`: the names on the radio of those that are offered; `known`: whether a drone in the list has it
-    pub(crate) fn see(&mut self, on: &[Name], known: impl Fn(&Name) -> bool, now: i64) {
-        self.0.retain(|l| known(&l.name));
-        for name in on {
-            match self.0.iter_mut().find(|l| l.name == *name) {
+    /// Every round. `on`: by what those are known that are offered; `known`: whether a drone in the list has it
+    pub(crate) fn see(&mut self, on: &[Mark], known: impl Fn(&Mark) -> bool, now: i64) {
+        self.0.retain(|l| known(&l.mark));
+        for mark in on {
+            match self.0.iter_mut().find(|l| l.mark == *mark) {
                 Some(l) => {
                     if l.is == Is::Done && now - l.at >= SILENT_MS {
                         l.is = Is::Waits;
                     }
                     l.at = now;
                 }
-                None => self.0.push(Lead { name: *name, at: now, is: Is::Waits }),
+                None => self.0.push(Lead { mark: *mark, at: now, is: Is::Waits }),
             }
         }
     }
 
     /// Offered now, and the joystick has not been there
-    pub(crate) fn next(&self, now: i64) -> Option<Name> {
-        self.0.iter().find(|l| l.is == Is::Waits && l.at == now).map(|l| l.name)
+    pub(crate) fn next(&self, now: i64) -> Option<Mark> {
+        self.0.iter().find(|l| l.is == Is::Waits && l.at == now).map(|l| l.mark)
     }
 
     /// The joystick went to one of those that are offered now, or the user uses it: all of them had their turn
@@ -56,8 +56,8 @@ impl Leads {
     }
 
     /// The user went away from this one. Also while it flickers, and is not offered just then
-    pub(crate) fn left(&mut self, name: &Name, now: i64) {
-        self.0.iter_mut().filter(|l| l.name == *name && now - l.at < SILENT_MS).for_each(|l| l.is = Is::Left);
+    pub(crate) fn left(&mut self, mark: &Mark, now: i64) {
+        self.0.iter_mut().filter(|l| l.mark == *mark && now - l.at < SILENT_MS).for_each(|l| l.is = Is::Left);
     }
 }
 
@@ -65,10 +65,10 @@ impl Leads {
 mod tests {
     use super::*;
 
-    const A: Name = *b"whoop\0\0\0\0\0";
-    const B: Name = *b"Merlin\0\0\0\0";
+    const A: Mark = Mark::Radio(*b"whoop\0\0\0\0\0");
+    const B: Mark = Mark::Radio(*b"Merlin\0\0\0\0");
 
-    fn see(leads: &mut Leads, on: &[Name], now: i64) -> Option<Name> {
+    fn see(leads: &mut Leads, on: &[Mark], now: i64) -> Option<Mark> {
         leads.see(on, |_| true, now);
         leads.next(now)
     }
@@ -97,7 +97,7 @@ mod tests {
         // another one still has its turn, and the one that was left does not take it
         assert_eq!(see(&mut l, &[A, B], 10_000_100), Some(B));
         // no longer in the list of drones: forgotten
-        l.see(&[], |name| *name == B, 10_000_200);
+        l.see(&[], |mark| *mark == B, 10_000_200);
         assert_eq!(l.0.len(), 1);
     }
 

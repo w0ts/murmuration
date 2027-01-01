@@ -2,12 +2,14 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { gunzipSync } from "node:zlib";
 
 // the licence texts of others name their authors
 const PARTS = readFileSync(new URL("PARTS.txt", import.meta.url), "utf8").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
 const file = new URL(`../${process.argv[2]}`, import.meta.url), html = readFileSync(file, "utf8").replace(PARTS, "");
 const packed = JSON.parse(html.match(/^const PACKED = (.*);$/m)[1].replaceAll("<\\/script", "</script").replaceAll("<\\!--", "<!--"));
-const wasm = Buffer.from(packed.wasm, "base64").toString("latin1");
+// the licence texts of others name their authors
+const wasm = gunzipSync(Buffer.from(packed.wasm, "base64")).toString("latin1").replaceAll(/\nCopyright \(C\)[^\n]*/g, "");
 const texts = { page: html.replaceAll(/[A-Za-z0-9+/=]{400,}/g, ""), "home.wasm": wasm };
 const ask = (what, ...how) => { try { return execFileSync(what, how, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\n").map((l) => l.trim()).filter(Boolean); } catch { return []; } };
 const words = (all) => all.flatMap((line) => [line, ...line.split(/[\s.]+/)]);

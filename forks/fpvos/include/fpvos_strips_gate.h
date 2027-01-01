@@ -1,9 +1,10 @@
 /*
- * fpvos_strips_gate.h — one kind of decoder in a run of the receiver: whole pictures or strips, chosen before any decoder opens.
+ * fpvos_strips_gate.h — one kind of decoder at a time: whole pictures or strips, chosen before any decoder opens.
  *
  * DJI's decoder driver (vc_decoder) has panicked the kernel each time a decoder began its first picture after it was opened while another
  * had already been decoding. So the whole-picture decoder is not opened while strips are wanted and may still come, and after either kind
- * has been fed the other never is in this process.
+ * has been fed the other never is until the video starts anew, with the decoders in a new process. That is not enough: it has also crashed once as the strip decoders opened, so strips are off
+ * unless they are chosen (docs/architecture.md).
  *
  * Pure logic with no I/O or clock, for the host test.
  *

@@ -3,6 +3,7 @@
 use home_pages::home::Place;
 use home_pages::logs::{self, Level};
 use home_pages::parts::{self, HOME};
+use home_pages::plugins::Plugins;
 use home_pages::services::{Phase, Service, Tone};
 use home_pages::{health, notes, service_page};
 use home_ui::contract::PATH_CONFIG;
@@ -31,19 +32,25 @@ fn news(s: &Service) -> &str {
 
 impl App {
     pub(crate) fn tick(&mut self) {
+        self.djis_keys.taps.mend();
         self.battery_tick();
         self.services_tick();
+        self.held_tick();
         if self.screen.is_some() {
             self.parts_tick();
             self.log_tick();
         }
         self.receiver_tick();
         self.all_drones_tick();
+        self.dji_off_tick();
         self.auto_record_tick();
         self.calls_tick();
+        self.files_step();
+        self.drone_tick();
         self.radio_wish_tick();
         self.turn_tick();
         self.bar_tick();
+        self.top_tick();
         self.card_tick();
         self.naming_tick();
         self.clearing_tick();
@@ -97,6 +104,7 @@ impl App {
         if !self.core.step(&self.places.core, self.now) {
             return;
         }
+        self.note_view();
         let place = self.service_shown().zip(row).and_then(|(s, row)| service_page::place_of(s, &row));
         self.sel = place.map_or(self.sel, |i| i as i32);
         if let Some(wish) = self.service_shown().filter(|_| !coded).and_then(service_page::code) {
@@ -113,11 +121,35 @@ impl App {
         self.dirty = true;
     }
 
+    /// The Mac, or a browser, may have changed them
+    pub(crate) fn look_at_plugins(&mut self) {
+        let now = Plugins::load();
+        if now != self.plugins {
+            (self.plugins, self.dirty) = (now, true);
+        }
+    }
+
+    /// What is always included and was switched off with a version before this one
+    pub(crate) fn bring_plugins_back(&mut self) {
+        match self.plugins.bring_back() {
+            Ok(false) => {}
+            Ok(true) => {
+                tg::log('I', "plugins: what is always included is on again from the next start");
+                self.look_at_plugins();
+            }
+            Err(why) => tg::log('W', &format!("plugins: what is always included stays off: {why}")),
+        }
+    }
+
     /// Only while somebody can see it: the switches and status files each second, the rest where it is shown
     fn parts_tick(&mut self) {
         if self.now >= self.next.parts {
             self.next.parts = self.now + PARTS_MS;
             self.dirty |= self.parts.look(self.now);
+            // tgd puts the last good ones back while Home runs
+            if matches!(self.place, Place::Plugins | Place::Status) {
+                self.look_at_plugins();
+            }
         }
         if !self.is_section() || self.now < self.next.readings {
             return;
@@ -127,7 +159,7 @@ impl App {
         self.readings = self.meter.take(self.now, slot).into();
         self.health = health::load();
         if self.place == Place::Status {
-            self.errors = self.parts.errors(ERRORS);
+            self.errors = self.parts.errors(&mut self.log_errors, ERRORS);
         }
         self.dirty = true;
     }
@@ -168,7 +200,7 @@ impl App {
 
     /// It says something new: a choice needs a moment to get there
     fn given_tick(&mut self) {
-        if matches!(self.place, Place::Group | Place::Osd) && self.now >= self.next.given {
+        if matches!(self.place, Place::Group | Place::Osd | Place::General) && self.now >= self.next.given {
             self.next.given = self.now + GIVEN_MS;
             self.dirty |= self.given_now() != self.given;
         }

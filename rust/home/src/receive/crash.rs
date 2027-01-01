@@ -2,6 +2,7 @@
 //! With its firmware still on the radio it is asked for again at once. With DJI's back on it, only when DJI's link is surely free.
 
 use std::path::PathBuf;
+use std::{fs, io};
 
 use home_radio::{Because, Channel, Phase};
 
@@ -44,6 +45,44 @@ impl Receive {
     /// The page that says that it has stopped is open, and it comes back without a press
     pub fn comes_by_itself(&self) -> bool {
         self.resume.is_some_and(|r| r.what == What::Crashed)
+    }
+
+    /// A drone may still fly on the last channel: the auto-start is still to come, was skipped or given up, or a receiver ended by
+    /// itself, and since then none has come up and the user has stopped none
+    pub fn goes_on(&self) -> bool {
+        self.resume.is_some() || self.fell
+    }
+
+    /// Home may crash, too: the next one reads it
+    fn fell_file(&self) -> PathBuf {
+        self.root.join("run/home/fell")
+    }
+
+    pub(super) fn fell_load(&mut self, t: &Turn) {
+        self.fell = read(&self.fell_file(), 159).is_some_and(|text| of_boot(&text, t.radio.boot()).is_some());
+    }
+
+    /// A receiver ended, or did not start, and the user did not want that
+    pub(super) fn fell_now(&mut self, t: &mut Turn) {
+        if std::mem::replace(&mut self.fell, true) {
+            return;
+        }
+        if let Err(why) = store(&self.fell_file(), &format!("boot={}\n", t.radio.boot())) {
+            t.wishes.push(Wish::Warn(format!("not noted that a receiver has stopped: {why}")));
+        }
+    }
+
+    /// One runs, or the user has stopped it
+    pub(super) fn fell_over(&mut self, t: &mut Turn) {
+        if !std::mem::take(&mut self.fell) {
+            return;
+        }
+        match fs::remove_file(self.fell_file()) {
+            Err(why) if why.kind() != io::ErrorKind::NotFound => {
+                t.wishes.push(Wish::Warn(format!("the note that a receiver has stopped may still be there: {why}")));
+            }
+            _ => {}
+        }
     }
 
     /// The user does not want to wait for it
@@ -94,8 +133,9 @@ impl Receive {
         let live = t.on_picture() || t.a.place == Place::Starting;
         self.crash = Crash::Back;
         self.revived_now(t);
+        self.fell_now(t);
         self.fault = Fault::begin(&self.root, &self.engine);
-        self.begins_now(t.a.now);
+        self.begins_now(t);
         self.begun(t, !live);
         if !live {
             t.say(format!("{} stopped. Restarting", self.wanted.said()));
@@ -110,6 +150,7 @@ impl Receive {
             self.ended(t);
             return;
         }
+        self.fell_now(t);
         let (again, armed) = (self.lately(t.a.now), t.radio.says_armed());
         self.doing = Doing::Idle;
         self.wanted = self.running.clone();
@@ -131,9 +172,7 @@ impl Receive {
         let craft = self.wanted.clone();
         let Some(engine) = (t.a.engine)(craft.source).filter(|_| self.refused(t, &craft).is_none()) else { return };
         let live = t.on_picture() || matches!(t.a.place, Place::Failed | Place::Home);
-        let picture_at = self.picture_at;
         let begun = self.begin(t, craft, engine, !live, Because::BackAfterCrash);
-        self.picture_at = picture_at; // the same flight
         if begun.is_ok() {
             self.crash = Crash::Back;
             self.revived_now(t);
@@ -164,6 +203,7 @@ impl Receive {
                 Some(last) if self.guard_comes(t) => {
                     if !self.start_now(t, last, Because::DjiFree) {
                         self.guard_goes();
+                        self.fell_now(t);
                     }
                 }
                 Some(_) => {}
@@ -172,6 +212,7 @@ impl Receive {
         } else if matches!(ground, Ground::Linked | Ground::Lost) || now - resume.since >= FREE_WAIT_MS {
             self.resume = None;
             t.dirty();
+            self.fell_now(t);
             match ground {
                 _ if last.is_none() => {}
                 Ground::Free if sure => {}

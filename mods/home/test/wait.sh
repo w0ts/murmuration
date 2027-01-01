@@ -15,7 +15,7 @@ trap 'rm -rf "$ram"' EXIT
 build() {     # name, its root, the folder that stands for /tmp
     mkdir -p "$2/run/radio" "$2/data" "$3"
     echo this-start >"$2/boot_id"
-    gcc $warn -DDJI_GONE_MS=3000 -DRADIO_HOME_DIR="\"$2\"" -DRADIO_ROOT="\"$2\"" -DRADIO_BOOT_ID="\"$2/boot_id\"" -DDJI_DIR_RAM="\"$3\"" -rdynamic -I"$here/preload" -I"$here/radio" -I"$sdk" -o "$tmp/wait-$1" "$here/test/wait_test.c" "$here/preload/dji.c" -L"$tmp" -ldjiui -ldl -lpthread
+    gcc $warn -DDJI_GONE_MS=3000 -DRADIO_HOME_DIR="\"$2\"" -DRADIO_ROOT="\"$2\"" -DRADIO_BOOT_ID="\"$2/boot_id\"" -DDJI_DIR_RAM="\"$3\"" -rdynamic -I"$here/preload" -I"$here/radio" -I"$sdk" -o "$tmp/wait-$1" "$here/test/wait_test.c" "$here/preload/dji.c" "$here/preload/clip.c" -L"$tmp" -ldjiui -ldl -lpthread
 }
 build new "$ram/new" "$ram/tmp"
 build old "$ram/old" "$ram/tmp"

@@ -10,7 +10,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use bench::Bench;
-use radio::{address, fake, faked, kill, log, new, tells, up, SIGNAL};
+use radio::{address, ends_for_good, fake, faked, log, new, says, tells, up, SIGNAL};
 use tg_core::channel::Channel;
 use tg_core::Phase;
 use tg_plugin::Tone;
@@ -18,7 +18,7 @@ use tg_plugin::Tone;
 const PASSWORDS: [&str; 3] = ["made-up-1", "made-up-2", "made-up-3"];
 const ALL: [(&str, &str); 9] = [
     ("mode", "join"),
-    ("band", "2.4 and 5 GHz"),
+    ("band", "2.4 + 5 GHz"),
     ("ssid", "Attic"),
     ("psk", PASSWORDS[0]),
     ("ssid_2", "Barn"),
@@ -150,7 +150,7 @@ fn a_wrong_password_is_told_and_the_next_one_joined() {
 #[test]
 fn none_of_them() {
     let mut b = knows("k-none");
-    b.core.set("network", "band", "5 GHz").unwrap();
+    b.core.set("network", "band", "2.4 + 5 GHz").unwrap();
     fake(&b, "STATUS", SCANNING);
     b.on("network");
     tells(&mut b, "No known network in range");
@@ -160,9 +160,10 @@ fn none_of_them() {
         "SCAN_RESULTS",
         "bssid / f\naa\t5745\t-40\t[WPA2]\tAttic\n",
     );
-    let why = "Not connected. network 1: on channel 149, change band; network 2: wrong password. Others out of range";
-    tells(&mut b, why);
-    assert_eq!(row(&b, "Barn"), "Wrong password");
+    let why = "Not connected. network 1: only on channel 149; network 2: wrong password. Others out of range";
+    says(&mut b, "Only on channel 149", why);
+    // the page's row follows a moment after the text
+    b.until("the row", |b| row(b, "Barn") == "Wrong password");
     // and round again, without the user
     connected(&b, 1);
     fake(&b, "SIGNAL_POLL", "FREQUENCY=5180\n");
@@ -280,7 +281,7 @@ fn one_is_moved_and_the_connection_stays() {
     assert_eq!(of(["ssid", "psk"]), ["Cellar", PASSWORDS[2]]);
     assert_eq!(of(["ssid_2", "psk_2"]), ["Attic", PASSWORDS[0]]);
     assert_eq!(of(["ssid_4", "psk_4"]), ["Barn", PASSWORDS[1]]);
-    assert_eq!(now["band"], "2.4 and 5 GHz", "it belongs to none of them");
+    assert_eq!(now["band"], "2.4 + 5 GHz", "it belongs to none of them");
     let end = Instant::now() + Duration::from_millis(2500);
     b.until("some time", |_| Instant::now() > end);
     assert!(b.core.network().is_some() && starts(&b) == 1);
@@ -313,7 +314,7 @@ fn a_new_round_leaves_out_what_does_not_work_and_goes_on() {
     fake(&b, "SIGNAL_POLL", "FREQUENCY=5180\n");
     connected(&b, 1);
     b.until("the next one", |b| address(b) == "192.168.7.9");
-    assert_eq!(row(&b, "Barn"), "Connected");
+    b.until("shown", |b| row(b, "Barn") == "Connected");
 }
 
 #[test]
@@ -321,8 +322,7 @@ fn a_fault_of_the_goggles_is_no_reason_to_go_on() {
     let mut b = knows("k-fault");
     connected(&b, 0);
     up(&mut b);
-    kill(&faked(&b, "daemon"));
-    b.fails("network", "Wi-Fi stopped");
+    ends_for_good(&mut b);
 }
 
 #[test]
@@ -425,15 +425,15 @@ fn from_a_computer() {
             b.core.settings("network"),
         )
     };
-    let (well, text, now) = run(&["--add", "The barn", "5"], "made-up-2\r\n");
+    let (well, text, now) = run(&["--add", "The barn", "both"], "made-up-2\r\n");
     assert!(
         well && text.starts_with("Network 2 is known: The barn\nNetwork makes a hotspot")
-            && text.ends_with("\nAll networks: 5 GHz\n"),
+            && text.ends_with("\nAll networks: 2.4 + 5 GHz\n"),
         "{text}"
     );
     assert_eq!(
         [&now["ssid_2"], &now["psk_2"], &now["band"]],
-        ["The barn", PASSWORDS[1], "5 GHz"]
+        ["The barn", PASSWORDS[1], "2.4 + 5 GHz"]
     );
     assert_eq!(
         (now["ssid"].as_str(), now["psk"].as_str()),
@@ -446,7 +446,7 @@ fn from_a_computer() {
             now["ssid_3"].as_str(),
             now["band"].as_str()
         ),
-        (PASSWORDS[2], "", "5 GHz"),
+        (PASSWORDS[2], "", "2.4 + 5 GHz"),
         "changed, and the band stays"
     );
     let (well, text, now) = run(&["--add", "Den"], "short\n");
@@ -455,7 +455,7 @@ fn from_a_computer() {
         "{text}"
     );
     let (_, text, _) = run(&["--list"], "");
-    assert_eq!(text, "1  Attic\n2  The barn\nAll networks: 5 GHz\n");
+    assert_eq!(text, "1  Attic\n2  The barn\nAll networks: 2.4 + 5 GHz\n");
     for n in 3..=8 {
         assert!(run(&["--add", &format!("n{n}")], "\n").0);
     }

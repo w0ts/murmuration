@@ -9,5 +9,5 @@ cc $warn -shared -fPIC -o "$1/libdji.so" "$here/dji_list_lib.c"
 cc $warn -shared -fPIC -fvisibility=hidden -o "$1/liblist.so" "$list/aircraft_list.c" -ldl
 # only the reader of dji.c is in the program
 cc $warn -Wno-unused-function -ffunction-sections -fdata-sections -Wl,--gc-sections -DRADIO_ROOT="\"$1\"" -DRADIO_HOME_DIR="\"$1\"" -DRADIO_BOOT_ID="\"$1/boot\"" -o "$1/test" "$here/dji_list_test.c" \
-    "$here/../preload/ask.c" "$here/../radio/radio.c" -L"$1" -llist -ldji -Wl,-rpath,"$1" -lpthread -ldl
+    "$here/../preload/ask.c" "$here/../preload/clip.c" "$here/../radio/radio.c" -L"$1" -llist -ldji -Wl,-rpath,"$1" -lpthread -ldl
 "$1/test"

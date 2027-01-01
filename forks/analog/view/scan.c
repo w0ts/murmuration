@@ -8,6 +8,8 @@
 #include <unistd.h>
 #include "fm_cvbs_demod.h"
 #include "radio.h"
+#include "scan_order.h"
+#include "../visits.h"
 #include "../files_lock.h"
 #include "../spectrum.h"
 #include "../radio_obey.h"
@@ -18,6 +20,8 @@
 #define LIVE_VIDEO_TRIES 4          /* strongest RF clusters verified for video per live sweep */
 #define VIDEO_MS         60         /* of each */
 #define LEVEL_FRAMES     24         /* 13 ms */
+#define LONG_MS          110        /* on each channel from the second round on, for Home: a Wi-Fi access point calls every 102 ms */
+#define LEVEL_LONG       200        /* frames in that time */
 #define LEVEL_SKIP       8
 #define GAIN_WAIT_MAX    256        /* max frames (~135 ms) waiting for a gapless gain change */
 #define VIDEO_LINES      600        /* of about 940 in that time */
@@ -25,11 +29,13 @@
 #define MIDDLE_MHZ       (-0.35)    /* middle of sync tip and white against the channel's frequency, measured */
 
 typedef struct { int mhz, gain, tried; double level; } spot_t;
+typedef struct { double v[LEVEL_LONG]; int n; } readings;          /* sorted when level_collect() ends */
 
 #if TG_SCAN_DIRECT
 #define side_write     radio_words
 #define side_read      radio_word
 #define side_sleep(us) usleep(us)
+#define side_clock()   spec_now_ms()
 #include "side_direct.h"
 int g_scan_direct;                      /* scan.h */
 static side_direct g_direct;
@@ -39,18 +45,27 @@ static int g_direct_off;                /* it did not go once: DJI's search for 
 static void direct_leave(void) {
     if (direct_end(&g_direct) == 0) return;
     g_direct_off = 1;
+    if (g_direct.sends) return;             /* its user says it */
     fprintf(stderr, "scan: a radio chip may not be back, from now on through DJI's search\n");
 }
 
+int scan_doubts(void) { return g_direct.sends; }
+
+static int direct_doubts(void) {
+    radio_close();
+    fprintf(stderr, "scan: the transmitter is not known to be off: the radio is loaded again, and from then on through DJI's search\n");
+    return -2;
+}
+
 /* The levels of n channels on SCAN_GAIN's scale. 0, 1: told to stop, -1: not this way */
-static int direct_scan(const uint16_t *at, int n, const volatile int *stop, void (*heard)(void *, int, double), void *who) {
+static int direct_scan(const uint16_t *at, int n, int ms, const volatile int *stop, void (*heard)(void *, int, const direct_heard *), void *who) {
     if (g_direct_off || !g_scan_direct) return -1;
     if (!g_direct.on) {
         radio_gain(SCAN_GAIN);
         if (radio_tune(DIRECT_MHZ) < 0) g_direct.why = "the radio does not tune";
         else if (direct_begin(&g_direct) == 0) g_direct.why = NULL;
     }
-    const int r = g_direct.on ? direct_sweep(&g_direct, at, n, g_scan_direct, stop, heard, who) : -1;
+    const int r = g_direct.on ? direct_sweep(&g_direct, at, n, g_scan_direct, ms, stop, heard, who) : -1;
     if (r < 0) { g_direct_off = 1; fprintf(stderr, "scan: through DJI's search, %s\n", g_direct.why ? g_direct.why : "?"); }
     return r;
 }
@@ -86,14 +101,13 @@ static radio_frame_t *next(void) {
     return radio_next(ms);
 }
 
-/* Collect LEVEL_FRAMES frames whose actual gain matches `want_gain` (or unknown-firmware
- * RADIO_GAIN_NONE), skipping any frames still taken at an older gain. */
-static double level_collect(int want_gain, int require_epoch, uint32_t prev_epoch, int *got_gain, uint32_t *last_epoch) {
-    double v[LEVEL_FRAMES];
-    int n = 0, skip = LEVEL_SKIP, waited = 0;
+/* Collect frames into r until it has `frames`, whose actual gain matches `want_gain` (or unknown-firmware
+ * RADIO_GAIN_NONE), skipping any frames still taken at an older gain. The middle one of all in r, or -1: none. */
+static double level_collect(int want_gain, int require_epoch, uint32_t prev_epoch, int *got_gain, uint32_t *last_epoch, int skip, int frames, const volatile int *stop, readings *r) {
+    int waited = 0;
     int actual = RADIO_GAIN_NONE;
     uint32_t ep = prev_epoch;
-    while (n < LEVEL_FRAMES) {
+    while (r->n < frames && !(stop && *stop)) {
         radio_frame_t *f = next();
         if (!f) break;
         const int fg = f->gain;
@@ -108,22 +122,24 @@ static double level_collect(int want_gain, int require_epoch, uint32_t prev_epoc
         actual = fg;
         ep = fe;
         if (skip) skip--;
-        else if (f->u.h.n) v[n++] = f->u.h.peak;
+        else if (f->u.h.n) r->v[r->n++] = f->u.h.peak;
         radio_done();
     }
     if (got_gain) *got_gain = actual;
     if (last_epoch) *last_epoch = ep;
-    if (!n) return -1;
-    qsort(v, (size_t)n, sizeof *v, cmp_level);
-    return v[n / 2];
+    if (!r->n) return -1;
+    qsort(r->v, (size_t)r->n, sizeof *r->v, cmp_level);
+    return r->v[r->n / 2];
 }
 
 /* Measure median peak at SCAN_GAIN; if strong (> 1200), switch in-stream to GAIN_STRONG
  * so gain_set_gapless opens a fresh receive window at the lower gain and frames still at
- * SCAN_GAIN are skipped instead of misread as clipped GAIN_STRONG readings. */
-static double level_measure(int mhz, int *gain_out, int *last_mhz, int *last_gain) {
+ * SCAN_GAIN are skipped instead of misread as clipped GAIN_STRONG readings.
+ * frames: so many readings, LEVEL_FRAMES or more, into r; the longer visits end early at *stop. */
+static double level_measure(int mhz, int *gain_out, int *last_mhz, int *last_gain, int frames, const volatile int *stop, readings *r) {
     int gain = SCAN_GAIN;
     const int need_reopen = (*last_mhz == mhz) && (*last_gain != SCAN_GAIN);
+    r->n = 0;
     radio_gain(SCAN_GAIN);
     if (radio_tune(mhz) < 0 || start() < 0) return -1;
     *last_mhz = mhz;
@@ -143,17 +159,18 @@ static double level_measure(int mhz, int *gain_out, int *last_mhz, int *last_gai
         }
     }
     int got = RADIO_GAIN_NONE;
-    double lvl = level_collect(SCAN_GAIN, wait_epoch, epoch, &got, &epoch);
+    double lvl = level_collect(SCAN_GAIN, wait_epoch, epoch, &got, &epoch, LEVEL_SKIP, LEVEL_FRAMES, NULL, r);
     if (lvl > 1200 && got == SCAN_GAIN) {
         radio_gain(GAIN_STRONG);
         int got2 = RADIO_GAIN_NONE;
-        const double lvl2 = level_collect(GAIN_STRONG, 0, epoch, &got2, &epoch);
+        r->n = 0;
+        const double lvl2 = level_collect(GAIN_STRONG, 0, epoch, &got2, &epoch, LEVEL_SKIP, frames, frames > LEVEL_FRAMES ? stop : NULL, r);
         if (lvl2 >= 0) {
             gain = GAIN_STRONG;
             lvl = lvl2;
             *last_gain = GAIN_STRONG;
-        }
-    }
+        } else r->v[r->n++] = lvl;
+    } else if (lvl >= 0 && frames > LEVEL_FRAMES) lvl = level_collect(got, 0, epoch, NULL, NULL, 0, frames, stop, r);
     radio_stop();
     if (gain_out) *gain_out = gain;
     return lvl;
@@ -212,11 +229,12 @@ static int video(int mhz, int gain, double *offset, int *last_mhz, int *last_gai
 }
 
 #if TG_SCAN_DIRECT
-static void spot_heard(void *who, int i, double level) { spot_t *const s = who; s[i].level = level < 1 ? 1 : level; s[i].gain = SCAN_GAIN; }
+static void spot_heard(void *who, int i, const direct_heard *h) { spot_t *const s = who; s[i].level = h->mid < 1 ? 1 : h->mid; s[i].gain = SCAN_GAIN; }
 #endif
 
 int scan(const char *path, int common, const volatile int *stop) {
     static spot_t s[ANALOG_BANDS * 8];
+    static readings r;
     int n = 0, hits[TRIES], nhits = 0;
     int last_mhz = 0, last_gain = RADIO_GAIN_NONE;
     if (radio_open() < 0) return -1;
@@ -233,8 +251,9 @@ int scan(const char *path, int common, const volatile int *stop) {
 #if TG_SCAN_DIRECT
     uint16_t at_mhz[ANALOG_BANDS * 8];
     for (int i = 0; i < n; i++) at_mhz[i] = (uint16_t)s[i].mhz;
-    if (direct_scan(at_mhz, n, stop, spot_heard, s) == 0) measured = n;
+    if (direct_scan(at_mhz, n, 0, stop, spot_heard, s) == 0) measured = n;
     direct_leave();
+    if (g_direct.sends) return direct_doubts();
     if (measured != n)
 #endif
     /* a radio that gives nothing on the first two channels gives nothing on the rest: it needs a new load */
@@ -244,7 +263,7 @@ int scan(const char *path, int common, const volatile int *stop) {
         for (int k = 0; k < i && near < 0; k++) if (abs(s[k].mhz - s[i].mhz) <= 2) near = k;
         if (near >= 0) { s[i].level = s[near].level; s[i].gain = s[near].gain; continue; }
         s[i].gain = SCAN_GAIN;
-        s[i].level = level_measure(s[i].mhz, &s[i].gain, &last_mhz, &last_gain);
+        s[i].level = level_measure(s[i].mhz, &s[i].gain, &last_mhz, &last_gain, LEVEL_FRAMES, NULL, &r);
         measured += s[i].level >= 0;
         if (s[i].level < 1) s[i].level = 1;
     }
@@ -328,20 +347,24 @@ static void live_check_video(analog_spec_t *st, const double lin[SPEC_MAX], int 
     if (!*stop) memcpy(st->hit, next_hit, sizeof st->hit);
 }
 
-/* For the home screen the sweep goes to its file: twice a second, and at the end of each. One that cannot be written is no
+/* For the home screen the sweep goes to its file: five times a second, and at the end of each. One that cannot be written is no
  * reason to end the sweep: the next one is tried */
-#define LEVELS_EVERY_MS 500
+#ifndef LEVELS_EVERY_MS
+#define LEVELS_EVERY_MS 200
+#endif
+static visits g_visits[SPEC_MAX];       /* by st's slots */
 static int levels_write(const analog_spec_t *st) {
     static int64_t last;
     static int at;                  /* between two sweeps: still the last one it listened to */
-    char text[SPEC_MAX * 20 + 20];
+    char text[SPEC_MAX * VISITS_LINE + 60];
     size_t n = 0;
     if (st->cursor >= 0) at = st->freq[st->cursor];
     if (st->cursor >= 0 && last && st->ts_ms - last < LEVELS_EVERY_MS) return 0;
     text[0] = 0;
     for (int i = 0; i < st->count && i < SPEC_MAX; i++)
-        if (st->valid[i]) n += (size_t)snprintf(text + n, sizeof text - n, "%d %d %d\n", st->freq[i], st->dbm[i], st->hit[i] != 0);
-    if (n && at) snprintf(text + n, sizeof text - n, "now %d\n", at);
+        if (st->valid[i]) n = visits_line(&g_visits[i], st->freq[i], st->hit[i], st->ts_ms, text, sizeof text, n);
+    if (n && at) n += (size_t)snprintf(text + n, sizeof text - n, "now %d\n", at);
+    if (n) snprintf(text + n, sizeof text - n, "by analog %lld\n", (long long)st->ts_ms);
     last = st->ts_ms;
     static int failed;
     const int fails = n && radio_levels_store(RADIO_LEVELS, text) != 0;
@@ -355,16 +378,32 @@ static int publish(analog_spec_tx_t *tx, analog_spec_t *st, int home) { return h
 #if TG_SCAN_DIRECT
 #define VIDEO_EVERY_MS 10000            /* of the same strong channels; new ones at once: the check needs DJI's search and takes seconds */
 typedef struct {
-    analog_spec_t *st; double *lin; analog_spec_tx_t *tx; int home, gone;
+    analog_spec_t *st; double *lin; analog_spec_tx_t *tx; int home, gone, longer;         /* longer: LONG_MS on each */
     int n; uint16_t mhz[SPEC_MAX]; uint8_t first[SPEC_MAX];     /* the channels to tune to: st's, those within 2 MHz once */
+    uint8_t order[SPEC_MAX];                                    /* st's slots; first[] counts in it */
     uint64_t strong; int64_t checked;
 } live_direct_t;
-static void live_heard(void *who, int i, double level) {
+static void live_channels(live_direct_t *l, int shown) {
+    l->n = 0;
+    scan_order(l->st, shown, l->order);
+    for (int i = 0; i < l->st->count; i++) {
+        const uint16_t mhz = l->st->freq[l->order[i]];
+        if (!l->n || !scan_same(mhz, l->mhz[l->n - 1])) { l->first[l->n] = (uint8_t)i; l->mhz[l->n++] = mhz; }
+    }
+}
+static void live_heard(void *who, int i, const direct_heard *h) {
     live_direct_t *const l = who;
     const int end = i + 1 < l->n ? l->first[i + 1] : l->st->count;
-    if (level < 1) level = 1;
-    for (int k = l->first[i]; k < end; k++) { l->lin[k] = level; spec_update_slot(l->st, k, level_to_dbm(level)); l->st->cursor = k; }
+    const double level = h->mid < 1 ? 1 : h->mid;
     l->st->ts_ms = spec_now_ms();
+    for (int o = l->first[i]; o < end; o++) {
+        const int k = l->order[o];
+        l->lin[k] = level;
+        spec_update_slot(l->st, k, level_to_dbm(level));
+        visits_add(&g_visits[k], level_to_dbm(level), level_to_dbm(h->least), level_to_dbm(h->most), l->longer, l->st->ts_ms);
+        if (!l->home) l->st->cursor = k;
+    }
+    if (l->home) l->st->cursor = l->order[l->first[i]];
     if (!l->gone && publish(l->tx, l->st, l->home) < 0) l->gone = 1;
 }
 /* Is there something to look for a picture on? What was heard before and has gone silent is none any more */
@@ -398,21 +437,31 @@ int scan_live(const char *status_path, int common, uint64_t req_id, const volati
     double lin[SPEC_MAX];
     for (int i = 0; i < SPEC_MAX; i++) lin[i] = 1.0;
 
+    memset(g_visits, 0, sizeof g_visits);
+    static readings r;
     int deaf = 0, announced = 0, peer_gone = 0;
     int last_mhz = 0, last_gain = RADIO_GAIN_NONE;
 #if TG_SCAN_DIRECT
     live_direct_t direct = { .st = &st, .lin = lin, .tx = &tx, .home = home };
-    for (int i = 0; i < st.count; i++) if (!direct.n || st.freq[i] - direct.mhz[direct.n - 1] > 2) { direct.first[direct.n] = (uint8_t)i; direct.mhz[direct.n++] = st.freq[i]; }
 #endif
     while (!*stop && !peer_gone) {
         int measured = 0, tried = 0;
+        const int longer = home && st.sweeps > 0;          /* first all of them as fast as it goes */
+        /* Home's channels as it shows them. With a mhz it shows another receiver's, whose list rises */
+        const int shown = home && !radio_wanted_now().mhz;
+        uint8_t order[SPEC_MAX];
+        scan_order(&st, shown, order);
 #if TG_SCAN_DIRECT
-        const int way = direct_scan(direct.mhz, direct.n, stop, live_heard, &direct);
+        direct.longer = longer;
+        live_channels(&direct, shown && g_scan_direct != 2);        /* 2 listens to two at once, far apart: by MHz */
+        const int way = direct_scan(direct.mhz, direct.n, direct.longer ? LONG_MS : 0, stop, live_heard, &direct);
+        if (g_direct.sends) break;
         if (way == 1 || direct.gone) break;
         if (way == 0) {
             if (!announced && status_path && *status_path && files_replace(status_path, "state=live\nlink=0\n", 18) == 0) announced = 1;
             if (live_due(&direct)) {
                 direct_leave();
+                if (g_direct.sends) break;
                 last_mhz = 0; last_gain = RADIO_GAIN_NONE;
                 live_check_video(&st, lin, &last_mhz, &last_gain, stop);
                 if (*stop) break;
@@ -427,16 +476,20 @@ int scan_live(const char *status_path, int common, uint64_t req_id, const volati
 #endif
         int prev_mhz = 0, prev_dbm = SPEC_DBM_NONE;
         double prev_lin = 1.0;
-        for (int i = 0; i < st.count && !*stop && !peer_gone; i++) {
-            const int mhz = st.freq[i];
+        int prev_i = 0;
+        for (int o = 0; o < st.count && !*stop && !peer_gone; o++) {
+            const int i = order[o], mhz = st.freq[i];
+            int cursor = i;
             int dbm;
             double nlvl;
-            if (prev_mhz > 0 && mhz - prev_mhz <= 2) {
+            if (prev_mhz > 0 && scan_same(mhz, prev_mhz)) {
+                if (home) cursor = st.cursor;
                 dbm = prev_dbm;
                 nlvl = prev_lin;
+                g_visits[i] = g_visits[prev_i];
             } else {
                 int gain = SCAN_GAIN;
-                const double lvl = level_measure(mhz, &gain, &last_mhz, &last_gain);
+                const double lvl = level_measure(mhz, &gain, &last_mhz, &last_gain, longer ? LEVEL_LONG : LEVEL_FRAMES, stop, &r);
                 tried++;
                 if (lvl >= 0) {
                     measured++;
@@ -455,10 +508,13 @@ int scan_live(const char *status_path, int common, uint64_t req_id, const volati
                 prev_mhz = mhz;
                 prev_dbm = dbm;
                 prev_lin = nlvl;
+                prev_i = i;
+                visits_add(&g_visits[i], dbm, level_to_dbm(level_norm(r.v[0], gain)), level_to_dbm(level_norm(r.v[r.n - 1], gain)), longer, spec_now_ms());
             }
             lin[i] = nlvl;
             spec_update_slot(&st, i, dbm);
-            st.cursor = i;
+            st.cursor = cursor;
+            if (home && o + 1 < st.count && scan_same(st.freq[order[o + 1]], prev_mhz)) continue;       /* to the file with all its places */
             st.ts_ms = spec_now_ms();
             if (publish(&tx, &st, home) < 0) { peer_gone = 1; break; }
             if (!announced && status_path && *status_path &&
@@ -480,6 +536,7 @@ int scan_live(const char *status_path, int common, uint64_t req_id, const volati
     if (!home) analog_spec_tx_close(&tx);
 #if TG_SCAN_DIRECT
     direct_leave();
+    if (g_direct.sends) return direct_doubts();
 #endif
     radio_close();
     if (deaf) { fprintf(stderr, "scan_live: the radio measured nothing\n"); return -2; }

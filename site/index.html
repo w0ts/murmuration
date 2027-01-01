@@ -6,10 +6,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Murmuration · About</title>
 <meta name="description" content="A home screen for tinkerglass on the DJI Goggles 3: drones, receivers, recordings and settings in one place. Experimental, not for flying yet. With a demo in the browser.">
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23171716'/%3E%3Cpath fill='none' stroke='%238f9cf0' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round' d='M5 13q4-4 6 1 2-5 6-1M15 23q4-4 6 1 2-5 6-1M19 9q2.500-3 4 .5 1.500-3.500 4-.5'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23171716'/%3E%3Cpath fill='none' stroke='%234cc497' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round' d='M5 13q4-4 6 1 2-5 6-1M15 23q4-4 6 1 2-5 6-1M19 9q2.500-3 4 .5 1.500-3.500 4-.5'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://w0ts.github.io/site-style/common.css">
 <style>
-:root { --accent: #8f9cf0; --accent-text-l: #4a55c4; --accent-text-d: #8f9cf0; }
+:root { --accent: #4cc497; --accent-text-l: #0b6e4f; --accent-text-d: #4cc497; }
 figure { margin: var(--sp-3) 0; }
 figcaption { margin-top: var(--sp-1); font-size: 13px; color: var(--dim); }
 .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: var(--sp-3); }
@@ -22,7 +22,7 @@ figcaption { margin-top: var(--sp-1); font-size: 13px; color: var(--dim); }
 <main>
   <!--w0ts:header-->
 
-  <div class="wip"><b>Experimental, not for flying yet</b>For the DJI Goggles 3 only. Most of it was tested on a computer only, the rest on the bench. It has not been flown.</div>
+  <div class="wip"><b>Experimental, not for flying yet</b>For the DJI Goggles 3 only. Most of it was tested on a computer only, the rest on the bench.</div>
 
   <section>
     <h2>A home screen for tinkerglass on the DJI Goggles 3</h2>
@@ -30,14 +30,14 @@ figcaption { margin-top: var(--sp-1); font-size: 13px; color: var(--dim); }
     <p>Murmuration builds on the work of the tinkerglass authors and of the people behind Analog and fpvOS. Without them it would not exist. It is a separate experiment and not an official tinkerglass project. If you want the original, go to <a href="https://github.com/tinkerglass-org/tinkerglass">tinkerglass</a>.</p>
     <div class="buttons"><a class="button big" href="demo/">Open the demo</a><a class="button big quiet" href="https://github.com/w0ts/murmuration">Source</a></div>
     <figure>
-      <a href="demo/"><img class="shot" src="img/home.webp" alt="Home: a row of drones, a row of receivers, the latest recordings, and icons for network, web page, mirroring and settings; behind them a flock of birds in a dusk sky" width="1440" height="810"></a>
-      <figcaption>Home, in the demo. The demo is made from the same source as the program on the goggles and runs in the browser (about 4 MB). Drones, recordings and values are made up. The demo also shows HDZero, which is not in the published source.</figcaption>
+      <a href="demo/"><img class="shot" src="img/home.webp" alt="Home: a row of drones, a row of receivers, the latest recordings, and icons for network, web page, mirroring and settings; behind them a computed landscape in place of the front camera" width="1440" height="810"></a>
+      <figcaption>Home, in the demo. The demo is made from the same source as the program on the goggles and runs in the browser (about 3 MB). Drones, recordings and values are made up. The demo also shows HDZero, which is not in the published source. In the demo fpvOS starts and shows a test picture. On the goggles it is locked.</figcaption>
     </figure>
   </section>
 
   <section>
     <h2>Motivation</h2>
-    <p>The DJI Goggles 3 can receive more than DJI's own link: the tinkerglass community has written mods for Analog and fpvOS. Murmuration began in December 2026 with one pair of goggles that was to be used with all three.</p>
+    <p>The DJI Goggles 3 can receive more than DJI's own link: the tinkerglass community has written receivers for Analog and fpvOS. Murmuration began in December 2026 with one pair of goggles that was to be used with all three.</p>
     <p>The aim is a home screen from which all three can be started, one receiver at a time. Safety is a condition: test from memory first, a rescue mode, a way back. If parts of it turn out to be useful, they may be offered to tinkerglass.</p>
   </section>
 
@@ -45,12 +45,12 @@ figcaption { margin-top: var(--sp-1); font-size: 13px; color: var(--dim); }
     <h2>What it does</h2>
     <ul>
       <li><b>Home.</b> My drones, receivers and recordings on one screen. A drone keeps its receiver and channel.</li>
-      <li><b>Receivers in one place.</b> DJI's own link, Analog and fpvOS. Only one runs at a time, and their panels work the same way.</li>
-      <li><b>Web page.</b> Recordings, live screen, settings and logs in a browser, over USB or Wi-Fi. The settings are the same as on the goggles.</li>
+      <li><b>Receivers in one place.</b> DJI's own link, Analog and fpvOS (locked in this version). Only one runs at a time, and their panels work the same way.</li>
+      <li><b>Web page.</b> Recordings, live screen, settings and logs in a browser, over Wi-Fi. The settings are the same as on the goggles.</li>
       <li><b>Recordings.</b> Play them on the goggles or in the browser, download them, or open them as a network folder.</li>
       <li><b>Screen mirroring.</b> The goggles' screen in a browser, DJI's video on a PC, and a computer's screen on the goggles.</li>
       <li><b>Betaflight setup.</b> Read and change a flight controller's video channel, rates and PIDs over USB-C, without a computer. For the bench only, off as delivered.</li>
-      <li><b>The flock.</b> Behind Home fly 1500 simulated starlings and a predator. Such a flock is called a murmuration. Other backgrounds can be chosen.</li>
+      <li><b>Background.</b> Plain, one of five skies, or your own picture.</li>
     </ul>
     <div class="shots">
       <figure>
@@ -68,23 +68,36 @@ figcaption { margin-top: var(--sp-1); font-size: 13px; color: var(--dim); }
     </div>
   </section>
 
+  <!--mac-app--><!--/mac-app-->
+
   <section>
     <h2>State</h2>
     <ul>
       <li><b>Goggles 3 only</b> (<code>zv902</code>), firmware <code>01.00.1600</code>. No other goggles and no other firmware.</li>
-      <li><b>For the bench, propellers off, at your own risk.</b> It takes the radio from DJI's software, and fpvOS transmits on 5.8 GHz. There is no warranty.</li>
-      <li><b>Do not transmit with fpvOS yet.</b> Its heat protection read old temperature values in all versions up to load-eighteen. This is fixed in load-nineteen, but not yet proven on the goggles. Until that is done, do not transmit with fpvOS, with any version.</li>
-      <li><b>Mended on 2026-12-29:</b> with the front camera behind Home, the goggles could crash and restart (seen twice, each time after more than an hour).</li>
-      <li><b>No package to download.</b> There is only the source; its README says how to build it.</li>
+      <li><b>For the bench, propellers off, at your own risk.</b> It takes the radio from DJI's software. There is no warranty.</li>
+      <li><b>fpvOS is a receiver under test.</b> It is locked as delivered: it does not transmit, and no session starts, so there is no fpvOS picture. The earlier versions published here (up to load-nineteen) have no such lock and can transmit. Do not use fpvOS with them: their heat protection is not proven, and up to load-eighteen it read old temperature values.</li>
+      <li><b>Tried on the goggles</b> on 1 January 2027, from memory only: version 30 started, passed its own health check and opened Home. That build also had parts that are not in this source, and still the old colours.</li>
+      <li><b>DJI's firmware updates are blocked as delivered</b>, and the goggles tell DJI's apps the installed firmware version in the updater's place; another version can be chosen. Both can be switched off.</li>
+      <li><b>No package for the goggles to download.</b> There is only the source; its README says how to build it.</li>
+    </ul>
+    <p>New in this version, tested on a computer only and not yet confirmed on the goggles:</p>
+    <ul>
+      <li><b>Armed drone:</b> before another receiver, DJI, pairing or a recording ends its picture, Home asks.</li>
+      <li><b>Update from a computer:</b> refused while a drone is known to be armed.</li>
+      <li><b>Web page over Wi-Fi:</b> a change needs only the password, no login first, also while a receiver runs.</li>
+      <li><b>Analog:</b> goggles switched off while it runs: it does not start by itself at the next power-on, unless Auto-start last receiver is on. The last channel stays chosen.</li>
+      <li><b>fpvOS:</b> power and bandwidth of the air unit are one setting for Home, channel list and web page. No effect while fpvOS is locked.</li>
     </ul>
     <p>What it does not do:</p>
     <ul>
       <li>HDZero is not in the published source.</li>
+      <li>The web page over the USB cable is not available in this version.</li>
       <li>No Walksnail, Ascent or OpenIPC.</li>
       <li>Video sharing is locked while a receiver runs, until it has been tested on the goggles.</li>
-      <li>Home does not find Analog drones by itself: the search for all drones and Analog's scanner are off, not tested on the goggles yet. The search's radio part is not in the published source. It looks for paired fpvOS drones and uses DJI's own link.</li>
+      <li>Sharing with the front camera on is new and has not been tried. The program that makes this video is not in the published source.</li>
+      <li>Home does not find Analog drones by itself: the search for all drones is off, and Analog starts on its last channel unless a scan is chosen. Neither is confirmed on the goggles yet. The search's radio part is not in the published source.</li>
       <li>Betaflight setup has never been tried with a real flight controller, only with Betaflight's simulator.</li>
-      <li>Our panels over DJI's picture have not been tried with a DJI drone.</li>
+      <li>Over DJI's picture only the left panel is ours, the others are DJI's. It is not flight-tested.</li>
       <li>No sound in recordings, and no AirPlay from an iPhone.</li>
       <li>It does not replace DJI's firmware: it runs on top of it. No file of DJI is in the source.</li>
     </ul>
@@ -95,11 +108,13 @@ figcaption { margin-top: var(--sp-1); font-size: 13px; color: var(--dim); }
     <ul>
       <li><a href="https://github.com/tinkerglass-org/tinkerglass">tinkerglass</a>, the base: <a href="https://github.com/zuim">Zuim</a>, <a href="https://toolya.dev">grom-labs</a> (toolya, natartos) and <a href="https://github.com/tinkerglass-org/tinkerglass/graphs/contributors">contributors</a></li>
       <li><a href="https://github.com/tinkerglass-org/tinkerglass-mod-analog">Analog</a>: MacieGx, yi5, LAP87 (<a href="https://github.com/LAP87/OpenDJI">OpenDJI</a>), dmitrii-galantsev, IIIEBA, FLORIANSV35, Zuim, stv0g, TamairNV, wrexik and others; <a href="https://github.com/nitinbngowda/OpenN3Display">OpenN3Display</a> by nitinbngowda</li>
-      <li><a href="https://github.com/bkleiner/tinkerglass-mod-fpvos">fpvOS</a>: Benedikt Kleiner; from <a href="https://github.com/apoorv1in/fpvDROID">fpvDROID</a>, <a href="https://github.com/gehee/Open8030">Open8030</a>, <a href="https://github.com/gehee/fpvOS">fpvOS</a> and the <a href="https://github.com/E420Z/Dji-N3-G3-ceva-x-dsp-sdk-asm-dsm">CEVA-X tools</a></li>
+      <li><a href="https://github.com/raven-analog/raven">Raven</a>: the DJIGoggles3Analog contributors: how Home's recorder checks that a frame rate was taken, and, by LAP87, all four antennas on the Goggles N3</li>
+      <li><a href="https://github.com/OpenOFDM/tinkerglass-mod-fpvos">fpvOS</a>: Benedikt Kleiner, apoorv1in (DoTheDIY), earlynerd and <a href="https://github.com/OpenOFDM/tinkerglass-mod-fpvos/graphs/contributors">contributors</a>. HUD, menu and Stats from <a href="https://github.com/gehee/fpvOS">fpvOS</a>, <a href="https://github.com/gehee/kestrel-gnd">kestrel-gnd</a> and <a href="https://github.com/gehee/kestrel-air">kestrel-air</a> by gehee; radio from <a href="https://github.com/apoorv1in/fpvDROID">fpvDROID</a> by apoorv1in, <a href="https://github.com/gehee/Open8030">Open8030</a> by mh1412 and the <a href="https://github.com/E420Z/Dji-N3-G3-ceva-x-dsp-sdk-asm-dsm">CEVA-X tools</a> by E420Z and the CEVA-XC toolchain by yi5 (0x796935); Goggles N3, change from Analog and record times from <a href="https://github.com/OpenOFDM/openofdm">OpenOFDM</a> by fpvdangy, j4sper and others, and <a href="https://github.com/earlynerd/tinkerglass-mod-open-ofdm">its tinkerglass mod</a> by earlynerd</li>
       <li><a href="https://github.com/tinkerglass-org/tinkerglass-mod-network">Network</a>: dmitrii-galantsev. <a href="https://github.com/Quintin-Online/tinkerglass-mod-airdrop">AirDrop</a>: Quintin. <a href="https://github.com/tinkerglass-org/tinkerglass-mod-screencast">Screencast</a>: rodrigoniebla-cyber</li>
+      <li>DJI's camera view beside a receiver: from <a href="https://github.com/OpenOFDM/openofdm">OpenOFDM</a> by fpvdangy</li>
       <li>Betaflight setup follows <a href="https://github.com/kalabayevaltair/tinkerglass-mod-bfconfig">BF Configurator</a> by kalabayevaltair; written anew</li>
-      <li><a href="https://github.com/FLORIANSV35/tinkerglass-mod-backpack">ELRS Backpack</a>: FLORIANSV35, LeoArs06. <a href="https://github.com/tinkerglass-org/tinkerglass-mod-aircraft-list">Aircraft List</a>, <a href="https://github.com/tinkerglass-org/tinkerglass-mod-realview-wide">Real View Wide</a> and <a href="https://github.com/tinkerglass-org/tinkerglass-mod-osd-fonts">OSD fonts</a>: Zuim</li>
-      <li>OSD letters: <a href="https://github.com/iNavFlight/inav-configurator">INAV</a>, <a href="https://github.com/betaflight/betaflight-configurator">Betaflight</a>. Font: <a href="https://www.brailleinstitute.org/freefont/">Atkinson Hyperlegible</a></li>
+      <li><a href="https://github.com/FLORIANSV35/tinkerglass-mod-backpack">ELRS Backpack</a>: FLORIANSV35, LeoArs06. <a href="https://github.com/tinkerglass-org/tinkerglass-mod-aircraft-list">Aircraft List</a>, <a href="https://github.com/tinkerglass-org/tinkerglass-mod-realview-wide">Real View Wide</a> and <a href="https://github.com/tinkerglass-org/tinkerglass-mod-osd-fonts">OSD fonts</a>: Zuim. <a href="https://github.com/tfourj/tinkerglass-mod-update-blocker">Update Blocker</a>: tfourj</li>
+      <li>OSD letters: <a href="https://github.com/iNavFlight/inav-configurator">INAV</a>, <a href="https://github.com/betaflight/betaflight-configurator">Betaflight</a>. Fonts: <a href="https://www.brailleinstitute.org/freefont/">Atkinson Hyperlegible</a>, <a href="https://github.com/m4rc1e/Chakra-Petch">Chakra Petch</a> (HUD)</li>
     </ul>
     <p>They did not make, check or approve this version. Somebody is missing? <a href="https://github.com/w0ts/murmuration/issues">Open an issue</a>.</p>
   </section>

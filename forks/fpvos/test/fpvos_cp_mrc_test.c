@@ -77,7 +77,7 @@ static void hop_comes_through(struct fpvos_cp_mrc_state *cp, fpvos_cp_ci16 y[3][
     g_hops++;
 }
 
-/* The hint for symbol 0's signs is wrong: they are found all the same */
+/* The hint for symbol 0's signs is wrong: with four antennas they are found all the same, in the one estimate that there is time for */
 static int g_hints;
 static void hint_does_not_matter(struct fpvos_cp_mrc_state *cp, const fpvos_cp_ci16 *const yp[3][4], const uint32_t *lead, const fpvos_comb_cov *quiet,
                                  uint32_t clip, uint32_t rates) {
@@ -495,10 +495,49 @@ static void test_clean_mcs10(void) {
     CHECK(all <= 8u);
 }
 
+/* Regression test: timing offsets inside the CP (+8..+20, -24 samples) create a linear phase
+ * slope across tones (2.0..3.7 deg/tone). Smoothing over +-2 active tones + exact anchor
+ * alignment + arc-boosted interpolation must keep MCS 10 near 0 passes (was 27..144/fail). */
+static void test_timing_offset_mcs10(void) {
+    static ar8030_burst_tables bt;
+    static ar8030_cf air[LEN];
+    static uint8_t sent[2 * WORDS][L];
+    static ar8030_ci16 x[4][LEN];
+    CHECK(ar8030_burst_tables_make(&bt, 4) == 0);
+    const int len = burst_test_air(&bt, 10, 0, 0, 942u, air, sent);
+    double sum = 0.0;
+    for (int i = LEAD; i < LEAD + 27 * bt.symbol; i++) sum += air[i].re * air[i].re + air[i].im * air[i].im;
+    const double scale = 450.0 / sqrt(sum / (27.0 * bt.symbol));
+    const double noise = 450.0 * pow(10.0, -45.0 / 20.0) * sqrt((double)bt.fft / bt.tones / 2.0);
+    const double ant_gain[4] = { 0.85, 0.40, 1.00, 0.90 };
+    const double ant_ph[4]   = { 0.0, 1.3, -2.1, 0.7 };
+    const int shifts[5] = { -24, 8, 12, 16, 20 };
+    for (int si = 0; si < 5; si++) {
+        const int shift = shifts[si];
+        for (int a = 0; a < 4; a++) {
+            const double c = cos(ant_ph[a]), s = sin(ant_ph[a]);
+            for (int i = 0; i < len; i++) {
+                const int j = i + shift;
+                const double sr = (j >= 0 && j < len) ? air[j].re * scale * ant_gain[a] : 0.0;
+                const double si_v = (j >= 0 && j < len) ? air[j].im * scale * ant_gain[a] : 0.0;
+                x[a][i].i = (int16_t)lround(fmax(-2048.0, fmin(2047.0, sr * c - si_v * s + noise * nrand())));
+                x[a][i].q = (int16_t)lround(fmax(-2048.0, fmin(2047.0, sr * s + si_v * c + noise * nrand())));
+            }
+        }
+        fpvos_comb_cov quiet;
+        measure_quiet(x, 256, &quiet);
+        uint32_t passes = 0u;
+        const int fail = decode_burst_per_tone(&bt, x, &quiet, 4u, 0u, 1, 1, 450.0, &passes, NULL);
+        printf("cp_mrc_test: MCS 10 timing=%+3d -> failed=%d passes=%u\n", shift, fail, passes);
+        CHECK(fail == 0 && passes <= 8u);
+    }
+}
+
 int main(void) {
     test_weights_end();
     test_smooth_ends();
     test_clean_mcs10();
+    test_timing_offset_mcs10();
     test_tables_match();
     test_precision_matrix();
     test_end_to_end_multipath_and_irc();

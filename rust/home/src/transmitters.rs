@@ -13,7 +13,7 @@ use std::path::Path;
 use home_ui::tg;
 
 use crate::call::{self, Heard, Secret};
-use crate::notes;
+use crate::notes::{self, OnDisk};
 
 pub const MOST: usize = 4;
 const FILE: u64 = 1024;
@@ -30,6 +30,8 @@ pub struct Transmitters {
     list: Vec<Transmitter>,
     /// A counter that the file does not have
     is_new: bool,
+    /// The file could not be read, and nobody writes over it
+    is_unread: bool,
 }
 
 fn transmitter(line: &str) -> Option<Transmitter> {
@@ -46,11 +48,19 @@ impl Transmitters {
                 list.push(one);
             }
         }
-        Self { list, is_new: false }
+        Self { list, ..Self::default() }
+    }
+
+    pub(crate) fn on_disk(path: &Path) -> OnDisk {
+        notes::on_disk(path, FILE, |key| key == "radio")
     }
 
     pub fn load(path: &Path) -> Self {
-        notes::read(path, FILE).map_or_else(Self::default, |text| Self::parse(&text))
+        Self::on_disk(path).text().map_or_else(|| Self { is_unread: true, ..Self::default() }, |text| Self::parse(&text))
+    }
+
+    pub fn is_unread(&self) -> bool {
+        self.is_unread
     }
 
     fn text(&self) -> String {
@@ -59,6 +69,10 @@ impl Transmitters {
 
     /// It outlasts a power cut in the next moment. The file before it stands when this fails
     pub fn store(&mut self, path: &Path) -> io::Result<()> {
+        if self.is_unread {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        notes::make_way(path, &Self::on_disk(path))?;
         let (text, new) = (self.text(), path.with_extension("new"));
         let whole = || {
             // one that is left there may be open to others

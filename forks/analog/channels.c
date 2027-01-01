@@ -7,7 +7,7 @@
  *   scan-results.txt  the last scan: "band ch freq nf rms [rms3 pk2 pk3] est_dbm hit"
  *                     (band: one letter, ch: 1-based; est_dbm and hit are the
  *                     last two columns in both layouts the radio writes)
- *   analog.conf       key=value, kept across updates: mode, band, channel
+ *   analog.conf       key=value, kept across updates: band, channel (whether it is on: mode_now.h)
  *                     (0-based), freq_mhz, locked, scan_bands; unknown keys pass through
  *   analog.status     link
  *   flying            there while an O4 aircraft is armed
@@ -42,6 +42,7 @@
 
 #include "tg_ui.h"
 #include "bands.h"
+#include "conf_take.h"
 #include "files_lock.h"
 #include "now_dir.h"
 #include "spectrum.h"
@@ -88,7 +89,6 @@ static void conf_load(conf_t *c, const char *text)
     c->band = -1;
     const char *b = kv_find(text, "band");
     if (b) c->band = analog_band_index(*b);
-    c->mode = kv_int(text, "mode", 0);
     c->locked = kv_int(text, "locked", 0);
     c->channel = kv_int(text, "channel", 0);
     c->freq = kv_int(text, "freq_mhz", 0);
@@ -105,11 +105,9 @@ static int conf_write(const char *path, const kv_t *kv, int nkv)
     static char cur[16384], out[16384 + 256];
     size_t o = 0;
     int done[8] = { 0 };
-    const int lock = files_lock(path);
+    const int lock = conf_take(path, cur, sizeof cur);
     if (lock < 0) return -1;
-    const long n = tgc_read(path, cur, sizeof cur);
-    if (n < 0) cur[0] = 0;
-    int ok = n < 0 ? files_missing(path) : n < (long)sizeof cur - 1;
+    int ok = 1;
     for (const char *p = cur; ok && p && *p; ) {
         const char *eol = strchr(p, '\n');
         size_t len = eol ? (size_t)(eol - p) : strlen(p);
@@ -212,6 +210,7 @@ static void reload_conf(const char *path, conf_t *c, char *text, size_t n)
 {
     long r = tgc_read(path, text, n);
     conf_load(c, r >= 0 ? text : "");
+    c->mode = files_is_on(path);
 }
 
 static int is_armed(const char *dir)
@@ -303,24 +302,24 @@ typedef struct {
 #define PW           (POP_X + POP_W - PAD - PX)               /* 864 */
 #define TOP          (POP_Y + PAD + 125)                      /* 221 */
 
-#define C_PANE_ROW   0xff1a1c2du
-#define C_PANE_SEL   0xff252942u
-#define C_PANE_CHIP  0xff212437u
-#define C_PANE_DIM   0xff141521u
-#define C_ACCENT     0xff8f9cf0u
-#define C_ACCENT_INK 0xff0e1654u
-#define C_TEXT       0xffeeeef4u
-#define C_MUTED      0xffaeb1c0u
-#define C_DIM        0xff696c81u
+#define C_PANE_ROW   THEME_ANALOG_ROW
+#define C_PANE_SEL   THEME_ANALOG_ROW_ON
+#define C_PANE_CHIP  THEME_ANALOG_CHIP
+#define C_PANE_DIM   THEME_ANALOG_ROW_OFF
+#define C_ACCENT     THEME_ACCENT
+#define C_ACCENT_INK THEME_TOOL_INK
+#define C_TEXT       THEME_TEXT
+#define C_MUTED      THEME_TOOL_MUTED
+#define C_DIM        THEME_ANALOG_DIM
 #define C_LINE       0x28ffffffu
-#define C_HIT_BG     0xff132820u
-#define C_HIT_EDGE   0xff2f7a50u
+#define C_HIT_BG     THEME_OVER(0x28, THEME_GOOD)
+#define C_HIT_EDGE   THEME_OVER(0x80, THEME_GOOD)
 
 static void draw_signal_bars(tg_ui *ui, int x, int y, int level, uint32_t col)
 {
     for (int i = 0; i < 4; i++) {
         int bh = 5 + i * 3;
-        tg_ui_rect(ui, x + i * 5, y + 14 - bh, 3, bh, 1, i < level ? col : 0xff3b3e52u);
+        tg_ui_rect(ui, x + i * 5, y + 14 - bh, 3, bh, 1, i < level ? col : THEME_ANALOG_BAR);
     }
 }
 
@@ -440,7 +439,7 @@ static void draw_matrix_content(tg_ui *ui, const conf_t *c, const scan_t *sc, co
             if (hit) draw_signal_bars(ui, cx + cw - 28, ry + 16, bars, TG_UI_DOT_GREEN);
             else if (last && ok) tg_ui_rect(ui, cx + cw - 18, ry + 16, 8, 8, 4, C_MUTED);
             tg_ui_text(ui, TG_FONT_MONO, cx + 12, ry + 54, freq,
-                       !ok ? 0xff434657u : sel ? C_TEXT : hit ? C_MUTED : C_DIM);
+                       !ok ? THEME_ANALOG_OFF : sel ? C_TEXT : hit ? C_MUTED : C_DIM);
         }
     }
 
@@ -471,7 +470,7 @@ static void draw_matrix_content(tg_ui *ui, const conf_t *c, const scan_t *sc, co
 #define SPEC_DB_BOT   (-100)
 #define SPEC_START_MS 25000
 #define SPEC_STALE_MS 4000
-#define C_SPEC_BEST   0xff34f5a4u
+#define C_SPEC_BEST   THEME_GOOD
 #define C_SPEC_HOT    0xffe5484du
 #define C_SPEC_PEAK   0xd8ffffffu
 
@@ -642,7 +641,7 @@ static void draw_spectrum_content(tg_ui *ui, const view_t *v)
                 tg_ui_rect(ui, x, py1 - 6 - bh, bar_w, bh, 3, is_live ? spec_bar_color(sp->dbm[i], i == best) : C_DIM);
                 const int py = spec_db_to_y(sp->peak[i], py0 + 8, py1 - 6);
                 if (py <= y - 5) tg_ui_rect(ui, x, py, bar_w, 2, 1, is_live ? C_SPEC_PEAK : C_MUTED);
-                if (i == best) tg_ui_rect(ui, x + bar_w / 2 - 1, py0 + 44, 2, y - (py0 + 44) - 4, 1, 0x7034f5a4u);
+                if (i == best) tg_ui_rect(ui, x + bar_w / 2 - 1, py0 + 44, 2, y - (py0 + 44) - 4, 1, THEME_OVER(0x70, C_SPEC_BEST));
             } else {
                 tg_ui_rect(ui, x, py1 - 10, bar_w, 4, 2, C_DIM);
             }
@@ -684,7 +683,7 @@ static void draw_spectrum_content(tg_ui *ui, const view_t *v)
             if (px_tag < px0) px_tag = px0;
             if (px_tag + pw_tag > px1) px_tag = px1 - pw_tag;
             if (px_tag >= last_tag_x + 6) {
-                tg_ui_rect(ui, px_tag, py0 + 14, pw_tag, 28, 6, 0xd8121321u);
+                tg_ui_rect(ui, px_tag, py0 + 14, pw_tag, 28, 6, THEME_ANALOG_TAG);
                 tg_ui_outline(ui, px_tag, py0 + 14, pw_tag, 28, 6, 1, mcol);
                 tg_ui_text(ui, TG_FONT_SMALL, px_tag + 6, py0 + 10, tl, mcol);
                 last_tag_x = px_tag + pw_tag;
@@ -873,17 +872,17 @@ static int tune_channel(const char *cmd_p, const char *conf_p, int band, int ch,
         v->failed = 1;
         return -1;
     }
-    char bstr[2], cstr[8], fstr[16], mstr[4], lstr[4];
+    char bstr[2], cstr[8], fstr[16], lstr[4];
     bstr[0] = ANALOG_BAND_LETTER[band]; bstr[1] = 0;
     snprintf(cstr, sizeof cstr, "%d", ch);
     snprintf(fstr, sizeof fstr, "%d", freq);
-    snprintf(mstr, sizeof mstr, "1");
     snprintf(lstr, sizeof lstr, "1");
     const kv_t kv[] = {
-        { "mode", mstr }, { "band", bstr }, { "channel", cstr },
+        { "band", bstr }, { "channel", cstr },
         { "freq_mhz", fstr }, { "locked", lstr },
     };
-    if (conf_write(conf_p, kv, 5) != 0) {
+    const int on = files_mode(conf_p, 1);
+    if (conf_write(conf_p, kv, 4) != 0 || on != 0) {
         tgc_log('W', "analog", "%c%d was not saved", ANALOG_BAND_LETTER[band], ch + 1);
         v->note = "Tuned, not saved";
         v->failed = 1;
@@ -1106,8 +1105,8 @@ int main(int argc, char **argv)
     if (!ui) return 1;
 
     conf_t c;
-    long n = tgc_read(conf_p, text, sizeof text);
-    conf_load(&c, n >= 0 ? text : "");
+    long n;
+    reload_conf(conf_p, &c, text, sizeof text);
     status_t st = { .link = live, .armed = is_armed(now_dir) };
     scan_t sc;
     n = tgc_read(scan_p, text, sizeof text);

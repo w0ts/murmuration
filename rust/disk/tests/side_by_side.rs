@@ -119,6 +119,10 @@ impl World {
 
     fn can_write(&self, can: bool) {
         fs::set_permissions(self.root.join("run/radio"), Permissions::from_mode(if can { 0o755 } else { 0o555 })).unwrap();
+        // nor over the old one, which only this Home does
+        if let Ok(want) = File::open(self.radio("want")) {
+            want.set_permissions(Permissions::from_mode(if can { 0o644 } else { 0o444 })).unwrap();
+        }
     }
 }
 

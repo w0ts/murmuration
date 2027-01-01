@@ -9,6 +9,8 @@ license.workspace = true
 tg-plugin.workspace = true
 # whether an aircraft may be in the air
 tg-air.workspace = true
+# whether the receiver loses pictures meanwhile
+tg-panel.workspace = true
 # DJI's video, the Wi-Fi's program, and room for the link on a full storage
 tg-sys.workspace = true
 # waits on many connections and steps back for other programs, without unsafe code

@@ -11,6 +11,7 @@ use std::process::{Child, Command};
 use std::rc::Rc;
 use std::time::SystemTime;
 
+use home_ui::redraw::mix;
 use home_ui::{child, tg, Canvas};
 
 use crate::clips::Clip;
@@ -52,10 +53,17 @@ pub struct Picture {
     pub w: usize,
     pub h: usize,
     /// RGB565, line by line
-    pub pixels: Vec<u16>,
+    pixels: Rc<[u16]>,
+    /// A hash of all that: it is drawn again with each page
+    made: u64,
 }
 
 impl Picture {
+    fn new(w: usize, h: usize, pixels: Rc<[u16]>) -> Self {
+        let made = pixels.iter().fold(mix(w as u64, h as u64), |made, p| mix(made, u64::from(*p)));
+        Self { w, h, pixels, made }
+    }
+
     /// The colour at x, y of a picture that is made w by h: between the four pixels around it, in steps of 1/256
     pub fn at(&self, x: i32, y: i32, w: i32, h: i32) -> u32 {
         if (w, h) == (self.w as i32, self.h as i32) {
@@ -71,6 +79,45 @@ impl Picture {
         kit::between(row(top), row(top + 1), down)
     }
 
+    /// It is made for a place of this size, or one line higher, as all are that are not wide: then no pixel of it is made anew, which takes
+    /// four times as long as all the rest, at each press
+    fn fits(&self, w: i32, h: i32) -> bool {
+        let (pw, ph) = (self.w as i32, self.h as i32);
+        pw <= w && ph <= h + 1 && (pw == w || ph >= h)
+    }
+
+    /// How large it is in a place of this size
+    fn shown(&self, w: i32, h: i32) -> (i32, i32) {
+        let (pw, ph) = (self.w as i32, self.h as i32);
+        match () {
+            () if self.fits(w, h) => (pw, ph.min(h)),
+            () if pw * h > ph * w => (w, (w * ph / pw).max(1)),
+            () => ((h * pw / ph).max(1), h),
+        }
+    }
+
+    /// `None`: not so many pixels
+    pub fn of(w: usize, h: usize, pixels: &[u16]) -> Option<Self> {
+        (!pixels.is_empty() && pixels.len() == w * h).then(|| Self::new(w, h, pixels.into()))
+    }
+
+    /// As it is in a file, see [`Picture::parse`]
+    pub fn bytes(&self) -> Vec<u8> {
+        let side = |n: usize| u16::try_from(n).unwrap_or(u16::MAX).to_le_bytes();
+        let pixels = self.pixels.iter().flat_map(|p| p.to_le_bytes());
+        MAGIC.iter().copied().chain(side(self.w)).chain(side(self.h)).chain(pixels).collect()
+    }
+
+    /// A line of it
+    pub(crate) fn line(&self, y: usize) -> &[u16] {
+        &self.pixels[y * self.w..][..self.w]
+    }
+
+    /// Tells it apart from every other one, for [`Canvas::paint`]
+    pub(crate) fn made(&self) -> u64 {
+        self.made
+    }
+
     /// A file, of so many pixels at most
     pub fn parse(b: &[u8], most: (usize, usize)) -> Option<Self> {
         let (head, body) = b.split_at_checked(HEAD)?;
@@ -79,8 +126,8 @@ impl Picture {
         if !head.starts_with(MAGIC) || w > most.0 || h > most.1 || body.len() != w * h * 2 {
             return None;
         }
-        let pixels: Vec<u16> = body.as_chunks().0.iter().copied().map(u16::from_le_bytes).collect();
-        (!pixels.is_empty()).then_some(Self { w, h, pixels })
+        let pixels: Rc<[u16]> = body.as_chunks().0.iter().copied().map(u16::from_le_bytes).collect();
+        (!pixels.is_empty()).then(|| Self::new(w, h, pixels))
     }
 }
 
@@ -90,13 +137,22 @@ fn rgb(p: u16) -> u32 {
 }
 
 impl Small {
+    /// Nothing is seen below it in a place of this size
+    pub fn hides(&self, w: i32, h: i32) -> bool {
+        matches!(self, Small::There(p) if p.shown(w, h) == (w, h))
+    }
+
     /// As large as fits, in its own shape; without one: an empty place
     pub fn draw(&self, c: &mut impl Canvas, b: Area) {
-        c.rect(b.x, b.y, b.w, b.h, 8, kit::BACK);
+        if !self.hides(b.w, b.h) {
+            c.rect(b.x, b.y, b.w, b.h, 8, kit::BACK);
+        }
         let Small::There(p) = self else { return };
-        let (pw, ph) = (p.w as i32, p.h as i32);
-        let (w, h) = if pw * b.h > ph * b.w { (b.w, (b.w * ph / pw).max(1)) } else { ((b.h * pw / ph).max(1), b.h) };
-        c.paint(b.x + (b.w - w) / 2, b.y + (b.h - h) / 2, w, h, &|x, y, _| p.at(x, y, w, h));
+        let (w, h) = p.shown(b.w, b.h);
+        // as it is made, without a line that is too much
+        let (pw, ph) = if p.fits(b.w, b.h) { (p.w as i32, p.h as i32) } else { (w, h) };
+        let (what, p) = (p.made, p.clone());
+        c.paint(what, [b.x + (b.w - w) / 2, b.y + (b.h - h) / 2, w, h], Rc::new(move |x, y, _| p.at(x, y, pw, ph)));
     }
 }
 
@@ -412,13 +468,54 @@ mod tests {
         root.put(name.to_str().unwrap(), [MAGIC, &w.to_le_bytes(), &h.to_le_bytes(), body].concat(), when);
     }
 
+    /// What was drawn, the ground of a tile as `None`, and what each picture shows at its corner
+    #[derive(Default)]
+    struct Drawn(Vec<([i32; 4], Option<u32>)>);
+
+    impl Canvas for Drawn {
+        fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, _: i32, _: u32) {
+            self.0.push(([x, y, w, h], None));
+        }
+        fn outline(&mut self, _: i32, _: i32, _: i32, _: i32, _: home_ui::Edge, _: u32) {}
+        fn text(&mut self, _: home_ui::Font, _: i32, _: i32, _: &str, _: u32) {}
+        fn text_width(&mut self, _: home_ui::Font, _: &str) -> i32 {
+            0
+        }
+        fn line_height(&mut self, _: home_ui::Font) -> i32 {
+            0
+        }
+        fn wipe(&mut self, _: [i32; 4]) {}
+        fn paint(&mut self, _: u64, area: [i32; 4], f: home_ui::Pixels) {
+            self.0.push((area, Some(f(1, 0, 0))));
+        }
+    }
+
+    /// The pixel at (1, 0) is white, its neighbours are black
+    fn drawn(w: usize, h: usize) -> Vec<([i32; 4], Option<u32>)> {
+        let small = Small::There(Picture::new(w, h, (0..w * h).map(|i| if i == 1 { 0xffff } else { 0 }).collect()));
+        let mut c = Drawn::default();
+        small.draw(&mut c, crate::kit::area(90, 748, 328, 184));
+        c.0
+    }
+
+    #[test]
+    fn nothing_below_a_picture_that_hides_it() {
+        let white = Some(0xffff_ffff);
+        assert_eq!(drawn(328, 184), [([90, 748, 328, 184], white)]);
+        // 4:3 is one line higher than its place: that line goes, and none of its pixels is made anew
+        assert_eq!(drawn(246, 185), [([90, 748, 328, 184], None), ([131, 748, 246, 184], white)]);
+        assert_eq!(drawn(328, 185), [([90, 748, 328, 184], white)]);
+        // smaller ones are still made larger, in their own shape
+        assert_eq!(drawn(164, 46)[1].0, [90, 794, 328, 92]);
+    }
+
     #[test]
     fn a_picture() {
         let root = Folder::new("previews");
         let (a, b) = (clip("100MEDIA/A.MOV", 1), clip("100MEDIA/B.MOV", 1));
         assert_eq!(read(root.as_ref(), &a), Small::NotYet);
         put(&root, &a, 2, 1, &[1, 2, 3, 4], 5);
-        assert_eq!(read(root.as_ref(), &a), Small::There(Picture { w: 2, h: 1, pixels: vec![0x201, 0x403] }));
+        assert_eq!(read(root.as_ref(), &a), Small::There(Picture::new(2, 1, [0x201, 0x403].into())));
         assert_eq!(read(root.as_ref(), &Clip { when: 2, ..a.clone() }), Small::NotYet);
         for (w, h, body) in [(0, 0, &[][..]), (2, 1, &[1, 2, 3]), (500, 1, &[0; 1000]), (0, 0, &[1])] {
             put(&root, &b, w, h, body, 5);
@@ -505,8 +602,7 @@ mod tests {
     fn one_after_the_other() {
         let root = Folder::new("album");
         let script = "#!/bin/sh\n[ $1 = --picture ] || exit 9\necho \"$2\" >>\"$0.log\"\ncase $2 in *SLOW*) trap 'rm \"$3\"; exit 3' TERM ;; esac\nprintf 'TGP1\\1\\0\\1\\0\\377\\377' >\"$3\"\ncase $2 in *SLOW*) while :; do sleep 0.05; done ;; esac\n";
-        root.put("player", script, 1);
-        fs::set_permissions(root.path("player"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        root.program("player", script);
         let (program, card) = (root.path("player"), root.path("card"));
         let clips = [clip("A.MOV", 9), clip("B.MOV", 8), clip("SLOW.MOV", 7)];
         let mut album = Album::new(root.path("own"));
@@ -515,7 +611,7 @@ mod tests {
 
         around.open = true;
         until(&mut album, &mut around, |a| a.making.is_some() && file(a.folder(), &clips[2]).exists());
-        let white = Small::There(Picture { w: 1, h: 1, pixels: vec![0xffff] });
+        let white = Small::There(Picture::new(1, 1, [0xffff].into()));
         let is: Vec<_> = album.of(&clips).iter().map(|p| **p == white).collect();
         assert_eq!(is, [true, true, false]); // what is half made is not shown
         assert_eq!(*album.of(&[clip("X.MOV", 1)])[0], Small::NotYet);
@@ -531,8 +627,7 @@ mod tests {
     #[test]
     fn killed() {
         let root = Folder::new("killed");
-        root.put("player", "#!/bin/sh\necho \"$2\" >>\"$0.log\"\nprintf x >\"$3\"\ncase $2 in *LARGE*) kill -9 $$ ;; esac\n", 1);
-        fs::set_permissions(root.path("player"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        root.program("player", "#!/bin/sh\necho \"$2\" >>\"$0.log\"\nprintf x >\"$3\"\ncase $2 in *LARGE*) kill -9 $$ ;; esac\n");
         let (program, card, clips) = (root.path("player"), root.path("card"), [clip("LARGE.MOV", 9), clip("B.MOV", 8)]);
         let mut album = Album::new(root.path("own"));
         let mut around = Around { program: &program, card: &card, clips: &clips, open: true, quiet: Quiet::default(), ms: 0, now: 1000 };
@@ -551,8 +646,7 @@ mod tests {
     fn why_there_is_none() {
         let root = Folder::new("why");
         let script = "#!/bin/sh\n[ -e \"$0.good\" ] && { printf x >\"$3\"; exit 0; }\necho x >>\"$0.log\"\necho \"Not enough memory: $(($(wc -l <\"$0.log\"))) MB are free\"\nexit 3\n";
-        root.put("player", script, 1);
-        fs::set_permissions(root.path("player"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        root.program("player", script);
         let (program, card, clips) = (root.path("player"), root.path("card"), [clip("A.MOV", 9)]);
         let mut album = Album::new(root.path("own"));
         let mut around =
@@ -575,9 +669,10 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(root.path("player.log")).unwrap().len(), 4, "it was tried twice");
         assert_eq!(album.said, ["High temperature", "Not enough memory:  MB are free"]);
+        // the next step starts the third try, which looks for this file
+        root.put("player.good", "", 1);
         album.step(&around);
         assert_eq!(album.waits(), Some("Not enough memory: 2 MB are free"));
-        root.put("player.good", "", 1);
         until(&mut album, &mut around, |a| a.making.is_some());
         until(&mut album, &mut around, |a| a.making.is_none());
         assert!(album.said.is_empty() && album.waits().is_none() && file(album.folder(), &clips[0]).exists());
@@ -597,7 +692,8 @@ mod tests {
 
     #[test]
     fn made_larger_and_smaller() {
-        let two = Picture { w: 2, h: 1, pixels: vec![0xffff, 0] };
+        let two = Picture::new(2, 1, [0xffff, 0].into());
+        assert!(two.made != Picture::new(1, 2, [0xffff, 0].into()).made && two.made != Picture::new(2, 1, [0xffff, 1].into()).made);
         assert_eq!([0, 1].map(|x| two.at(x, 0, 2, 1)), [0xffff_ffff, 0xff00_0000]);
         let line: Vec<_> = (0..8).map(|x| two.at(x, 0, 8, 1) & 255).collect();
         assert!(line.is_sorted_by(|a, b| a >= b) && line[0] == 255 && line[7] == 0 && line[3] > 128 && line[4] < 128, "{line:?}");

@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { linuxC } from "../../../../host/testing.ts";
 import { tmpDir } from "../../../../host/leftovers.ts";
+import { hex } from "../../../sdk/test/theme.ts";
 
 const { after, before, test } = linuxC;
 
@@ -36,7 +37,7 @@ test("a canvas starts transparent, draws with the fonts, presents nothing and ta
   });
   assert.equal(p.status, 0, p.stdout + p.stderr);
   // straight alpha over transparency keeps the colour's own alpha (the overlay card premultiplies)
-  assert.equal(p.stdout, "palette=8f9cf0/112233 corner=40/20 styled=0/1 invalid=0\nblank=0 text_w=1 drawn=1 half_alpha=128 present=-1 key=1\noutline_diffs=0\n");
+  assert.equal(p.stdout, `palette=${hex("ACCENT").slice(2)}/112233 corner=40/20 styled=0/1 invalid=0\nblank=0 text_w=1 drawn=1 half_alpha=128 present=-1 key=1\noutline_diffs=0\n`);
   assert.deepEqual(readdirSync(join(run, "display")), [], "no lease, no popup");
 });
 
@@ -62,6 +63,17 @@ test("a popup opened while core.display clears stale lock files keeps its own", 
     encoding: "utf8",
   });
   assert.equal(p.stdout, "quiet=held removed=held checked=held taken=refused\n", p.stderr);
+});
+
+test("who waits for a popup's next page is woken up by it", () => {
+  const root = join(TMP, "wake"), run = join(root, "data/tinkerglass/run");
+  mkdirSync(join(run, "display"), { recursive: true });
+  mkdirSync(join(root, "data/tinkerglass/log"), { recursive: true });
+  const p = spawnSync(BIN, ["wake"], {
+    env: { ...process.env, TG_ROOT: root, TG_RUN_ROOT: run, TG_UI_FONTS: join(REPO, "device/lib/ui/font") },
+    encoding: "utf8",
+  });
+  assert.equal(p.stdout, "present=0 woken=1\n", p.stderr);
 });
 
 test("scroll mode: sel is how many rows are above, none while the rail has the keys; the rest is counted", () => {

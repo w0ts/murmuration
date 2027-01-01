@@ -10,6 +10,16 @@ static char g_settings[128];
 static _Atomic int g_up = 1000000;      /* ms since the goggles' start */
 #define SERVICE_UP_MS() g_up
 #define SERVICE_DDR "devfreq"           /* relative to g_dir, the test's working directory */
+#ifdef TG_SIDE_BUILD
+static _Atomic int g_plain;             /* asked for the usual program; it stays this one */
+#define SERVICE_PLAIN(hook, dir) ((void)(hook), (void)(dir), g_plain++)
+#endif
+#include "../radio_between.h"
+static _Atomic int g_next, g_rests, g_says;      /* the next receiver waits for the radio */
+static const radio_peer *next_peer(const char *me) { (void)me; return g_next ? &RADIO_PEERS[1] : NULL; }
+static int between_say(const char *me) { (void)me; g_says++; return 0; }
+#define radio_next_peer next_peer
+#define radio_between_say between_say
 #include "../view/service.c"
 #include "../view/ddr.c"
 #include "../view/settings.c"
@@ -41,7 +51,7 @@ int gfsk_quiet(void) { g_quiets++; if (g_quiet_fails) return -1; g_quiet = 1; re
 void gfsk_back(void) { g_quiet = 0; }
 static int g_full, g_full_late;         /* a recording's change in DJI's capture; late: made while the radio is put back */
 int capture_full(int on) { const int was = g_full; g_full = on; return was == on ? CAPTURE_OK : CAPTURE_CHANGED; }
-int radio_rest(void) { return -1; }     /* only with the home screen: obey_test */
+int radio_rest(void) { if (!g_next) return -1; g_rests++; return 0; }   /* only with the home screen: obey_test */
 int radio_stock(int wait) { (void)wait; g_late |= g_quiet; g_stocks++; if (g_full_late) g_full = 1; g_hooked = 0; g_held = 0; return 0; }
 int radio_hold(void) { g_hold_tries++; if (g_hold_fails) return -1; g_holds++; g_held = 1; g_hooked = 0; return 0; }
 /* The panel's clock */
@@ -128,6 +138,7 @@ static int child(int argc, char **argv) {
         argc = 9;
     }
     if (argc != 9) return 2;
+    if (!strcmp(how, "two-off")) return VIEW_PLAIN;
     if (!strcmp(how, "falls")) signal(SIGTERM, SIG_DFL);        /* dies of it, on its way out */
     else if (strcmp(how, "deaf")) signal(SIGTERM, on_term); else signal(SIGTERM, SIG_IGN);
     analog_settings_t was, set;
@@ -1028,6 +1039,90 @@ static void a_killed_service_s_ddr_goes_back(void) {
     end();
 }
 
+#ifdef TG_SIDE_BUILD
+/* The scanner's build, whose radio program never ran before: two failures, and the usual program is to take over, with the same order */
+static void usual_instead(void)
+{
+    g_plain = 0; g_load_fails = 1; start(R5, "good");
+    CHECK(until("analog.status", "freq=5806") && !g_plain && g_loads == 2);         /* one is none */
+    end();
+    g_plain = 0; g_load_fails = 2; start(R5, "good");
+    CHECK(until("analog.status", "freq=5806") && g_plain == 1);
+    end(); CHECK(g_stocks == 1);
+    g_plain = 0; start(R6, "crash");
+    for (int i = 0; i < 400 && !g_plain; i++) usleep(5000);
+    CHECK(g_plain == 1);
+    end();
+    g_plain = 0; start(R5, "two-off");                  /* two antennas are out: at once, and the radio is loaded anew */
+    for (int i = 0; i < 400 && g_loads < 2; i++) usleep(5000);
+    CHECK(g_plain == 1 && g_loads >= 2);
+    end();
+    side_mark(g_dir, SIDE_OUT); start(R5, "good");      /* a radio loaded anew has all four */
+    CHECK(until("analog.status", "freq=5806") && !side_marked(g_dir, SIDE_OUT));
+    end();
+    start(R5, "good");                                  /* a scan found a transmitter's register not at rest: the radio is loaded anew before anything else */
+    CHECK(until("analog.status", "freq=5806") && g_loads == 1);
+    side_mark(g_dir, SIDE_SENDS); file("analog.cmd", R6);
+    CHECK(until("analog.status", "freq=5843") && g_loads == 2 && !side_marked(g_dir, SIDE_SENDS));
+    file("analog.cmd", R5);
+    CHECK(until("analog.status", "freq=5806") && g_loads == 2);
+    end();
+    /* a picture that only begins again keeps the radio as it is: its drone may fly. The next channel does not */
+    analog_settings_t set;
+    settings_read(g_settings, &set);
+    file("settings.conf", "wide=0\n"); start(R5, "good");
+    CHECK(until("analog.status", "freq=5806") && g_loads == 1);
+    side_mark(g_dir, SIDE_SENDS); gone("analog.status"); file("settings.conf", "wide=1\n");
+    CHECK(until("analog.status", "freq=5806") && g_loads == 1 && side_marked(g_dir, SIDE_SENDS));
+    file("analog.cmd", R6);
+    CHECK(until("analog.status", "freq=5843") && g_loads == 2 && !side_marked(g_dir, SIDE_SENDS));
+    end(); gone("settings.conf");
+    start(R5, "crash");                                 /* nor when it crashed, the first time */
+    CHECK(until("analog.status", "freq=5806") && g_loads == 1);
+    side_mark(g_dir, SIDE_SENDS); gone("analog.status");
+    CHECK(until("analog.status", "freq=5806") && g_loads == 1 && side_marked(g_dir, SIDE_SENDS));
+    end();
+    /* a list opens over it: the picture is over, the radio is loaded at once */
+    char p[128];
+    start(R5, "good"); CHECK(until("analog.status", "freq=5806"));
+    { const int was = g_loads; side_mark(g_dir, SIDE_SENDS); snprintf(p, sizeof p, "%s/%s", g_dir, SERVICE_LIST);
+      const int fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+      CHECK(flock(fd, LOCK_EX) == 0 && until("analog.status", "state=paused"));
+      for (int i = 0; i < 400 && side_marked(g_dir, SIDE_SENDS); i++) usleep(5000);
+      CHECK(g_loads == was + 1 && !side_marked(g_dir, SIDE_SENDS));
+      close(fd); CHECK(until("analog.status", "freq=5806") && g_loads == was + 1); }
+    end();
+    want_t w = parse(R6), v; char line[96];
+    want_line(&w, line, sizeof line); v = parse(line); CHECK(v.what == W_VIEW && v.mhz == 5843 && !strcmp(v.name, "R6"));
+    w = parse("search live common 1f"); want_line(&w, line, sizeof line); CHECK(!strcmp(line, "search live common 1f\n"));
+    w = parse("search all"); want_line(&w, line, sizeof line); CHECK(!strcmp(line, "search all\n"));
+}
+#endif
+
+/* The next receiver waits: it gets the radio as it rests. Not one whose transmitters are in doubt: DJI's firmware goes in between */
+static void the_next_gets_no_radio_in_doubt(void) {
+#ifdef TG_SIDE_BUILD
+    const int most = 1;
+#else
+    const int most = 0;
+#endif
+    for (int doubt = 0; doubt <= most; doubt++) {
+        start(R5, "good"); CHECK(until("analog.status", "freq=5806"));
+        g_next = 1; g_rests = g_says = 0;
+        const int was = g_stocks;
+#ifdef TG_SIDE_BUILD
+        if (doubt) CHECK(side_mark(g_dir, SIDE_SENDS) == 0);
+#endif
+        file("analog.cmd", "set-mode digital\n"); pthread_join(T, NULL);
+        CHECK(g_rc == 0 && g_rests == !doubt && g_says == !doubt && g_stocks - was == doubt);
+        g_next = 0; gone("radio");
+    }
+#ifdef TG_SIDE_BUILD
+    start(R5, "good");                                  /* and Analog again */
+    CHECK(until("analog.status", "freq=5806") && g_loads == 1 && !side_marked(g_dir, SIDE_SENDS));
+    end();
+#endif
+}
 int main(int argc, char **argv) {
     if (argc > 1) return child(argc, argv);
     signal(SIGUSR1, on_quit);
@@ -1055,6 +1150,10 @@ int main(int argc, char **argv) {
     a_park_released_with_the_list_open_says_paused(); a_radio_that_cannot_be_held_keeps_its_picture();
     a_park_lowers_ddr_and_puts_it_back(); a_killed_service_s_ddr_goes_back();
     a_program_waits_for_the_radio(); a_failed_load_ends_it(); an_armed_aircraft_never_meets_it(); a_stop_while_it_waits(); a_stop_as_the_load_ends(); it_is_told_before_it_is_killed(); one_that_dies_early_is_replaced();
+    the_next_gets_no_radio_in_doubt();
+#ifdef TG_SIDE_BUILD
+    usual_instead();
+#endif
     CHECK(log_starts > 0 && log_starts == log_stops);
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);

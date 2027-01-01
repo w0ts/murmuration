@@ -2,15 +2,17 @@
 
 use std::fs;
 
+use home_pages::services::BACKPACK;
+
 use super::*;
 
 const STATUS: &str = "source=analog\nchannel=R5\nmhz=5806\nvideo=1\nsignal=3\n";
 
 /// Every wish has a higher number, over all the tests here
-struct Radio<'w>(&'w World, u32);
+pub(super) struct Radio<'w>(pub &'w World, pub u32);
 
 impl Radio<'_> {
-    fn channel(&mut self, mhz: i32, name: &str, receiver: &str, ask: i32) {
+    pub fn channel(&mut self, mhz: i32, name: &str, receiver: &str, ask: i32) {
         self.wish("channel", &format!("mhz={mhz}\nname={name}\nreceiver={receiver}\nask={ask}\n"));
     }
     fn wish(&mut self, what: &str, lines: &str) {
@@ -18,7 +20,7 @@ impl Radio<'_> {
         let text = format!("boot={BOOT}\npid={}\nseq={}\n{lines}end=1\n", std::process::id(), self.1);
         self.0.put(&format!("run/radio/backpack.{what}"), &text);
     }
-    fn said(&self, what: &str) -> String {
+    pub fn said(&self, what: &str) -> String {
         let text = fs::read_to_string(self.0 .0.join(format!("run/radio/backpack.{what}.said"))).unwrap_or_default();
         assert!(text.contains(&format!("seq={}\n", self.1)), "no answer: {text}");
         text.lines().find_map(|l| l.strip_prefix("said=")).unwrap().into()
@@ -31,6 +33,7 @@ pub(super) fn all(w: &World) {
     asked(w, &mut r);
     none_runs(w, &mut r);
     never(w, &mut r);
+    armed(w, &mut r);
     recording(w, &mut r);
     ["channel", "channel.said", "record", "record.said"].iter().for_each(|f| w.away(&format!("run/radio/backpack.{f}")));
     ["run/radio/recording", "run/radio/record"].iter().for_each(|f| w.away(f));
@@ -98,6 +101,10 @@ fn none_runs(w: &World, r: &mut Radio) {
     app.place = Place::Home;
     later(&mut app, 300);
     let was = w.want();
+    // the program that would receive it is named
+    r.channel(5333, "L1", "", 0);
+    later(&mut app, 300);
+    assert_eq!((r.said("channel").as_str(), app.place), ("Analog: no channel L1", Place::Home));
     r.channel(5658, "R1", "", 0);
     later(&mut app, 1200);
     assert_eq!((app.place, w.want()), (Place::VtxAsk, was), "always a question");
@@ -144,6 +151,50 @@ fn never(w: &World, r: &mut Radio) {
     later(&mut app, 300);
     assert_eq!((r.said("channel"), w.want()), ("Drone armed".into(), was));
     w.away("run/radio/flying");
+}
+
+/// "Armed" by the drone's own radio: no channel changes, whatever the setting says, and nothing is asked. Not known: as set
+fn armed(w: &World, r: &mut Radio) {
+    let is_on = |app: &mut App| app.core.now.list = vec![Service { id: BACKPACK.into(), phase: Phase::On, ..Service::default() }];
+    let says = |app: &App, armed: i32, age: i64| {
+        let text = format!("boot={BOOT}\npid={}\narmed={armed}\nat={}\nend=1\n", std::process::id(), app.now - age);
+        w.put("run/radio/backpack.arm", &text);
+    };
+    // the word may have come just before the wish
+    for (receiver, ask) in [("analog", 0), ("analog", 1), ("", 0)] {
+        let (mut app, _lock) = w.analog();
+        is_on(&mut app);
+        later(&mut app, 1000);
+        let was = w.want();
+        says(&app, 1, 0);
+        r.channel(5658, "R1", receiver, ask);
+        later(&mut app, 300);
+        assert_eq!((r.said("channel").as_str(), app.place, w.want()), ("Drone armed", Place::Live, was), "{receiver} {ask}");
+        w.away("run/radio/backpack.arm");
+    }
+    // armed while the question is there: it goes, and nothing changes
+    let (mut app, lock) = w.analog();
+    is_on(&mut app);
+    let was = w.want();
+    r.channel(5658, "R1", "analog", 1);
+    later(&mut app, 1200);
+    assert_eq!(app.place, Place::VtxAsk);
+    app.key(Key::Right);
+    says(&app, 1, 0);
+    app.key(Key::Ok);
+    assert_eq!((r.said("channel").as_str(), app.place, w.want()), ("R1 not set", Place::Live, was), "also by a Yes in that moment");
+    drop((app, lock));
+    // disarmed, a word that got too old, none at all
+    for (word, age) in [(Some(0), 0), (Some(1), 11_000), (None, 0)] {
+        let (mut app, _lock) = w.analog();
+        is_on(&mut app);
+        w.away("run/radio/backpack.arm");
+        word.iter().for_each(|armed| says(&app, *armed, age));
+        r.channel(5658, "R1", "analog", 0);
+        later(&mut app, 300);
+        assert_eq!(r.said("channel"), "R1 set, was R5", "{word:?} {age}");
+    }
+    w.away("run/radio/backpack.arm");
 }
 
 fn recording(w: &World, r: &mut Radio) {

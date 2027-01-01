@@ -4,9 +4,8 @@
 use std::fs;
 use std::time::SystemTime;
 
-use home_pages::home::{Place, Wish};
+use home_pages::home::{Home, Place, Wish};
 use home_pages::recordings::Wish as OfClip;
-use home_pages::up_down::{self, Where};
 use home_pages::{dji_page, first, gallery, grid, list, notes};
 use home_ui::{tg, Key};
 
@@ -53,7 +52,7 @@ fn name(wish: &Wish) -> String {
         Wish::OpenLog { .. } => "Go.Logs".into(),
         Wish::Service(_) => "Go.Service".into(),
         Wish::Start(craft) => format!("Start.{}", craft.source.about().id),
-        Wish::Card(OfClip::Deleted { .. }) => "Card.Deleted".into(),
+        Wish::Card(OfClip::Delete(_)) => "Card.Delete".into(),
         Wish::Card(what) => format!("Card.{}", first_word(&format!("{what:?}"))),
         other => first_word(&format!("{other:?}")).into(),
     }
@@ -73,8 +72,11 @@ impl App {
 
     /// What this button would do now. None: this page does not say
     fn would(&mut self, key: Key) -> Option<Vec<Wish>> {
-        if self.search.is_open() {
+        if self.is_covered_page() {
             return None;
+        }
+        if key == Key::Up && self.top_would_open() {
+            return Some(vec![Wish::TopPanel]);
         }
         let sel = self.sel;
         match self.place {
@@ -93,6 +95,7 @@ impl App {
             Place::DjiPair => Some(dji_page::key_pair(&mut row(sel), key)),
             Place::Clips => Some(match key {
                 Key::Back => vec![Wish::Leave],
+                _ if sel == gallery::SETTING => self.with_home(|h| gallery::setting_key(h, key)),
                 Key::Ok if !self.recordings.slot_trouble.is_empty() => vec![Wish::LookAtCard],
                 Key::Ok => gallery::open(self.recordings.clips.list.len(), row(sel), false).into_iter().collect(),
                 _ => vec![],
@@ -113,7 +116,7 @@ impl App {
                 let (label, n) = self.with_home(|h| first::tells(h, focus));
                 (format!("Home, {:?}", focus.line), label, focus.at as i32, n, n)
             }
-            Place::Clips => ("Recordings".into(), String::new(), self.sel, self.recordings.clips.list.len(), self.recordings.shown.seen.len()),
+            Place::Clips => ("Recordings".into(), self.setting_in_focus(), self.sel, self.recordings.clips.list.len(), self.recordings.shown.seen.len()),
             place if Place::list(place as i32).is_some() => {
                 let nav = self.nav();
                 self.with_home(|h| list::tells(h, &nav))
@@ -123,9 +126,16 @@ impl App {
         format!("title={}\nlabel={}\nid={id}\nrows={rows}\nseen={seen}\n", plain(&title), plain(&label))
     }
 
-    fn here_text(&mut self) -> String {
-        let own = self.own_setting(up_down::KEY).to_owned();
-        let swapped = |place| u8::from(up_down::meant(&own, place, Key::Up) != Key::Up);
+    fn setting_in_focus(&mut self) -> String {
+        let label = |h: &Home| gallery::setting(h).label.unwrap_or_default().into_owned();
+        if self.sel == gallery::SETTING {
+            self.with_home(label)
+        } else {
+            String::new()
+        }
+    }
+
+    pub(crate) fn here_text(&mut self) -> String {
         let nav = self.nav();
         let sel = if self.place == Place::Home { self.focus.at as i32 } else { self.sel };
         let runs = if self.is_running() || self.receive.receives() { self.receive.running.source.about().id } else { "" };
@@ -144,22 +154,23 @@ impl App {
             u8::from(self.program.is_some() || self.cover.away || self.cover.over.is_some()),
         );
         text += &format!(
-            "keys={}\nkey_at={}\nkey_wall={}\nswap_menus={}\nswap_picture={}\ndoing={}\nruns={runs}\nlast={last}\nhold={}\nbar={}\nplayer={:?}\nplayer_at={}\nnotice={}\n",
+            "keys={}\nkey_at={}\nkey_wall={}\ndoing={}\nruns={runs}\nlast={last}\nhold={}\nbar={}\nplayer={:?}\nplayer_at={}\nnotice={}\n",
             self.here.keys,
             self.here.key_at,
             self.here.key_wall_ms,
-            swapped(Where::Menus),
-            swapped(Where::OverPicture),
             first_word(&format!("{:?}", self.receive.doing)),
             self.fleet.hold,
-            if self.place == Place::Bar { format!("{:?}", self.bar.kind) } else { String::new() },
+            match self.top.panel {
+                Some(_) => "Top".into(),
+                None if self.place == Place::Bar => format!("{:?}", self.bar.kind),
+                None => String::new(),
+            },
             self.play.player.is,
             self.play.player.at / 1000,
             plain(&self.notice),
         );
         text += &self.focus_lines();
-        for (pressed, word) in KEYS {
-            let key = self.meant(Where::Menus, pressed);
+        for (key, word) in KEYS {
             if let Some(wishes) = self.would(key) {
                 text += &format!("does_{word}={}\n", wishes.iter().map(name).collect::<Vec<_>>().join(" "));
             }
@@ -206,7 +217,7 @@ mod tests {
     #[test]
     fn a_name_has_nothing_of_the_user_in_it() {
         let secret = || "Attic".to_string();
-        let typing = Wish::Type { title: secret(), text: secret(), key: secret(), most: 9, typed: Typed::Part };
+        let typing = Wish::Type { title: secret(), text: secret(), key: secret(), most: 9, typed: Typed::Part(0) };
         let set = Wish::Set(3, vec![(secret(), secret())]);
         let ask = Wish::Ask { what: "set", a: secret(), b: secret() };
         assert_eq!([typing, set, ask, Wish::Say(secret())].map(|w| name(&w)), ["Type", "Set", "Ask", "Say"]);

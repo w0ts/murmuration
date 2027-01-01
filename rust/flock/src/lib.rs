@@ -1,4 +1,10 @@
-//! The flock behind Home's pages, and the evening it flies in. Nothing but arithmetic: it knows no file, no screen and no setting.
+//! The evening behind Home's pages, its blur and its grain. Nothing but arithmetic: it knows no file, no screen and no setting.
 
-pub mod flock;
+mod blue;
+pub mod blur;
+pub mod grain;
 pub mod sky;
+/// Home's own colours: the skies are among them
+#[path = "../../home/src/theme.rs"]
+pub mod theme;
+pub mod theme_h;

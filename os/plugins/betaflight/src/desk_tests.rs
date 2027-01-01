@@ -279,7 +279,7 @@ fn what_nobody_knows_is_part_of_the_question() {
         .unwrap()
         .state
         .clone();
-    assert!(yes.contains("may be flying") && yes.contains("only if no drone is flying"));
+    assert_eq!(yes, "DJI drone lost while armed");
     let answered = u.press("yes").unwrap();
     assert_eq!(
         answered,
@@ -293,6 +293,7 @@ fn what_nobody_knows_is_part_of_the_question() {
     u.go(&["restart"]);
     u.air = Air::Ask(Question::Lost(2));
     assert_eq!(u.press("yes"), None);
+    assert!(u.page().note.contains("Drone status changed"));
 }
 
 #[test]

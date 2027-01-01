@@ -47,21 +47,29 @@
 #include "logstamp.h"
 #include "pace.h"
 #include "picture.h"
+#include "grain.h"
+#include "sharp.h"
 #include "radio.h"
 #include "frame_ring.h"
 #include "scan.h"
 #include "side.h"
 #include "side_switch.h"
+#include "beside_once.h"
+#include "scan_order.h"
 #if TG_SCAN_BESIDE
 #include "../radio_obey.h"
 #include "../spectrum.h"
 #endif
+#include "../radio_drone.h"
+#include "../radio_obey.h"
 #include "screen.h"
 #include "service.h"
 #include "trim.h"
 #include "video.h"
 #include "tg_contract.h"
 #include "panel_blur.h"
+
+#define RADIO_ME "analog"               /* our name in the home screen's files */
 
 
 /* Ahead of the goggles' other programs, which keep all four cores busy: with normal priority half of a
@@ -311,6 +319,7 @@ static void *scaler(void *arg) {
     (void)arg;
     static scaler_t s;
     static calm_t calm;
+    static grain_t grain;
     first_in_line(PRIO_WORK);
     for (;;) {
         pthread_mutex_lock(&P.mu);
@@ -353,13 +362,15 @@ static void *scaler(void *arg) {
                 for (int l = lines; l < have || (state == SHOW && rows < g_height);) {
                     const int e = l + 8 < have ? l + 8 : have;
                     field_calm(&calm, f, l, e);
+                    field_grain(&grain, f, l, e);
+                    field_sharp(f, l, e);
                     field_tone(&s, &tone, f, l, e);
                     picture_across(&s, f, l, e);
                     l = e;
                     const int r = state == SHOW && l >= have ? g_height : picture_ready(&s, f, rows, l);
                     if (r > rows) {
                         picture_down(&s, f, b->y, b->uv, b->stride, rows, r);
-                        if (panel) pb_rows(b->y, b->uv, b->stride, rows, r);
+                        if (panel) { pb_fresh(rows, r); pb_rows(b->y, b->uv, b->stride, rows, r); }
                         if (chase) screen_rows(b, rows, r);
                         if (follow) {
                             const double t = (double)now_us();
@@ -404,7 +415,7 @@ static void *scaler(void *arg) {
         if (panel) {
             if (state == SHOW) pb_field(f->y[0], f->c[0][0], f->c[1][0], f->h, g_width, g_height);
             pb_end(state == SHOW, (uint32_t)busy, late ? (uint32_t)most + 1u : 0u);
-        }
+        } else if (state == SHOW) pb_plain(late ? (uint32_t)most + 1u : 0u);
         pthread_mutex_lock(&P.mu);
         /* a field we gave up on (no buffer) may still be growing: it is ours until it ends */
         while (P.state[i] == GROWING && !P.quit) pthread_cond_wait(&P.cv, &P.mu);
@@ -461,7 +472,8 @@ static void field_begin(void) {
     K.done = 0;
     /* a new field phase (the decoder's flywheel locked onto one): the votes of the old one say nothing */
     static int v_locked;
-    if (D.v_locked && !v_locked) memset(&V.parity, 0, sizeof V.parity);
+    if (D.phase_changed || (D.v_locked && !v_locked)) memset(&V.parity, 0, sizeof V.parity);
+    D.phase_changed = 0;
     v_locked = D.v_locked;
     const int lower = parity_next(&V.parity, D.vs_frac);
     V.hsync0 = D.hsync_count; V.lines = 0; V.f = NULL;
@@ -510,6 +522,9 @@ static void noise(const uint8_t *ph, int n) {
     V.jumps += noise_steps(ph, n); V.steps += (unsigned)n;
 }
 static uint64_t g_jumps, g_steps;       /* since the start, as g_fields */
+#if TG_SCAN_BESIDE
+static uint64_t g_snow;                 /* both in one word, 32 bits of each, the jumps' at bit 32; atomic, for the scan beside the picture */
+#endif
 static unsigned g_lines;
 
 /* Every field is shown, however bad: a pilot gets out from behind an obstacle with what is left in the snow. */
@@ -518,6 +533,9 @@ static void field_end(uint64_t t_us) {
     const unsigned lines = D.hsync_count - V.hsync0;
     const int clear = lines > 200 && V.jumps * 100ull < V.steps * (uint64_t)NOISE_CLEAR;
     g_jumps += V.jumps; g_steps += V.steps; g_lines += lines;
+#if TG_SCAN_BESIDE
+    __atomic_store_n(&g_snow, g_jumps << 32 | (g_steps & 0xffffffffu), __ATOMIC_RELAXED);
+#endif
     V.jumps = V.steps = 0;
     V.synced += (unsigned)clear;
     if (!clear || !K.done) K.have = 0;
@@ -1094,10 +1112,22 @@ static void flight_log(const char *f, ...) {
 /* The settings file, read again every second on later.h's thread: the picture's threads do not wait for flash */
 static analog_settings_t g_set_next;
 static int g_set_read;                  /* atomic: g_set_next holds a reading not taken yet */
+/* The drone's own over them. NULL: none for us (radio_drone.h). `text` keeps it */
+static const char *drone_text(char text[RADIO_DRONE_MAX]) {
+    char boot[64];
+    if (!g_status) return NULL;             /* on the bench there is no request */
+    radio_boot_id(RADIO_BOOT_ID, boot, sizeof boot);
+    return radio_drone_load(RADIO_ROOT "/" RADIO_DRONE_FILE, boot, RADIO_ME, g_name, text) ? text : NULL;
+}
+static void settings_now(analog_settings_t *s) {
+    static int wide = -1;                   /* first at the start, then on one thread only */
+    char text[RADIO_DRONE_MAX];
+    settings_read_drone(TG_PATH_CONFIG "/" SETTINGS_FILE, drone_text(text), &wide, s);
+}
 static void settings_fetch(void) {
     pb_look();
     if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) return;
-    settings_read(TG_PATH_CONFIG "/" SETTINGS_FILE, &g_set_next);
+    settings_now(&g_set_next);
     __atomic_store_n(&g_set_read, 1, __ATOMIC_RELEASE);
 }
 
@@ -1115,7 +1145,7 @@ static void panel_say(const char *line) {
 static void flight_report(int mhz, uint64_t t, uint64_t start) {
     static uint64_t last, lost0, jumps0, steps0;
     static unsigned single0, pair0;
-    static unsigned fields0, synced0;
+    static unsigned fields0, synced0, late0;
     static radio_stats_t r0;
     radio_stats_t r;
     radio_stats(&r);
@@ -1155,13 +1185,17 @@ static void flight_report(int mhz, uint64_t t, uint64_t start) {
     char waited[96] = "";
     if (!radio_small())         /* else the frames do not pass through the ring */
         snprintf(waited, sizeof waited, " | waited for the decoder: %u of %u frames at most, %u dropped", radio_waited(), FRAME_RING, r.overruns - r0.overruns);
-    char late[200] = "";
+    char late[240] = "";
     pthread_mutex_lock(&G.mu);
     if (G.late[0].fields + G.late[1].fields)
         snprintf(late, sizeof late, " | late at the panel: %u of %u clear fields (%u groups of rows, %.2f ms at most), %u of %u noisy ones (%u, %.2f ms)",
                  G.late[1].late, G.late[1].fields, G.late[1].groups, G.late[1].most / 1e3, G.late[0].late, G.late[0].fields, G.late[0].groups, G.late[0].most / 1e3);
     memset(G.late, 0, sizeof G.late);
     pthread_mutex_unlock(&G.mu);
+    const unsigned dropped = g_out.late;            /* fields that were never scaled: the scaler was behind */
+    const size_t used = strlen(late);
+    snprintf(late + used, sizeof late - used, " | dropped %u", dropped - late0);
+    late0 = dropped;
     flight_log("t=%.0f %d MHz bw=%s fields/s=%.1f synced=%u%% noise=%.1f%% weak=%d signal_db=%d gain=%d | lost: decoder %.2f%% ring %.2f%% "
                "pauses %u (%.0f ms) | gain changes %u, restarts %u | hook %.1f cycles/sample, usb %.1f | pairs %u%%%s%s%s%s",
                (t - start) / 1e6, mhz, (g_flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", f / s, f ? (V.synced - synced0) * 100 / f : 0,
@@ -1177,6 +1211,9 @@ static void tone_read(void) {
     char path[300], text[256];
     tone_file_t t;
     if (!g_status) return;
+    char drone[RADIO_DRONE_MAX];
+    tone_set_t own;
+    if (drone_text(drone) && settings_drone_tone(drone, &own)) { hud_tone_set(tone_pack(own)); return; }
     beside_status(path, sizeof path, TONE_FILE);
     FILE *f = fopen(path, "r");
     if (!f) return;
@@ -1190,37 +1227,143 @@ static void tone_read(void) {
 /* ---- the other channels while the picture runs (side_scan.h) ---- */
 static side_scan g_beside;
 static int g_beside_quit;               /* atomic */
+static int g_beside_lost;               /* atomic: the radio is to be loaded anew, and that costs no picture of a drone that may fly */
+/* SIDE_SENDS stands from before antennas 0 and 1 go until their chip was seen at home as it was: whoever comes after a viewer that died meanwhile
+ * finds it. at: since when they are not to go, ms */
+static struct { int stands; int64_t at; } g_beside_mark;
+/* Before the word to go is given; 1: it may be */
+static int beside_may(void) {
+    g_beside_mark.at = 0;
+    if (g_beside_mark.stands) return 1;
+    if (side_mark(ANALOG_NOW_DIR, SIDE_SENDS) != 0) { side_never(&g_beside, "its note cannot be written"); return 0; }
+    return g_beside_mark.stands = 1;
+}
+/* After it was taken back. 1: nothing is open any more. The radio's thread has asked since, so it has seen that */
+static int beside_over(void) {
+    if (!g_beside_mark.stands) return 1;
+    if (!g_beside_mark.at) g_beside_mark.at = (int64_t)(now_us() / 1000u);
+    if (__atomic_load_n(&g_beside.clock, __ATOMIC_ACQUIRE) <= g_beside_mark.at || __atomic_load_n(&g_beside.gone, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&g_beside.anew, __ATOMIC_ACQUIRE)) return 0;
+    side_unmark(ANALOG_NOW_DIR, SIDE_SENDS);
+    g_beside_mark.stands = 0;
+    return 1;
+}
+#define SEEN_MS 5000                    /* the note of the last clear picture is written anew */
+#define LAST_LOOK_MS 300                /* at the end of a viewer: home, and a look, take some 0.15 s */
+#ifndef DARK_MS
+#define DARK_MS 60000                   /* loading the radio takes seconds without any picture: not while a pilot may come out from behind a wall */
+#endif
+/* Backpack says "armed": then not after that time either. Not known is not armed: the picture has been gone for a minute */
+static int beside_armed(void) {
+    char word[64];
+    return radio_read(RADIO_ROOT "/run/radio/" SIDE_ARMED, word, sizeof word) > 0 && side_armed(word, (int64_t)(now_us() / 1000u));     /* the time after it was read */
+}
+
+/* The picture since the last look, a field at least, as side_guard.h wants it. home: all four antennas were its */
+static side_pic beside_pic(int home) {
+    static uint64_t kept0, snow0, looked;
+    static side_pic last;
+    const uint64_t us = now_us(), kept = __atomic_load_n(&g_kept, __ATOMIC_RELAXED), snow = __atomic_load_n(&g_snow, __ATOMIC_RELAXED);
+    const uint32_t all = (uint32_t)kept - (uint32_t)kept0, on_time = (uint32_t)(kept >> 32) - (uint32_t)(kept0 >> 32), w = __atomic_load_n(&g_heard, __ATOMIC_RELAXED);
+    const uint32_t steps = (uint32_t)snow - (uint32_t)snow0, jumps = (uint32_t)(snow >> 32) - (uint32_t)(snow0 >> 32);
+    float a[4], sum = 0;
+    if (all < 200u && us - looked < 100000u) { last.home = home; return last; }       /* no whole field since */
+    looked = us;
+    for (int i = 0; i < 4; i++) { __atomic_load(&g_antnow[i], &a[i], __ATOMIC_RELAXED); sum += a[i]; }
+    kept0 = kept; snow0 = snow;
+    return last = (side_pic){ .lines = all ? (int)(100ull * (on_time < all ? on_time : all) / all) : 0, .video = w && __atomic_load_n(&g_video, __ATOMIC_RELAXED),
+                       .noise = steps ? (int)(1000ull * jumps / steps) : -1, .db = w ? signal_db((int)(w & 0xffffu), (int)(w >> 16 & 255u) - 128) : 0,
+                       .share = sum > 0 ? (int)(100 * (a[0] + a[1]) / sum) : -1, .home = home };
+}
 static void *beside(void *arg) {
     (void)arg;
     side_guard guard = { 0 };
     char text[SIDE_MAX * 20 + 200], word[64];
-    uint64_t was = 0;
     int64_t wrote = 0;
-    int shown = 0, rested = 0, told = 0;
+    int shown = 0, rested = 0, told = 0, noted = 0, off = 0, kept = 0;
+    int64_t dark = 0;                   /* since when there is no picture */
+    side_back back = { 0 };
+    int said = 0, opened = 0, times = 0;        /* for the log: the rest it told of, since the panel was opened */
+    int64_t before = 0, scanned = 0, idle = 0;  /* ms */
+    int64_t seen = side_seen(ANALOG_NOW_DIR, g_beside.mhz, (int64_t)(now_us() / 1000u));
+    if (seen) { guard.real = seen; guard.seen = (int64_t)(now_us() / 1000u); }        /* the viewer before this one had a picture */
+    int went = 0;                       /* went: antennas 0 and 1 were told to go, a moment ago */
     for (int quit = 0; !quit;) {
         quit = __atomic_load_n(&g_beside_quit, __ATOMIC_ACQUIRE);
         const int64_t now = (int64_t)(now_us() / 1000u);
-        const uint64_t kept = __atomic_load_n(&g_kept, __ATOMIC_RELAXED);
-        const uint32_t all = (uint32_t)kept - (uint32_t)was, on_time = (uint32_t)(kept >> 32) - (uint32_t)(was >> 32), w = __atomic_load_n(&g_heard, __ATOMIC_RELAXED);
-        const int video = w && __atomic_load_n(&g_video, __ATOMIC_RELAXED), lines = all ? (int)(100ull * (on_time < all ? on_time : all) / all) : 0;
-        was = kept;
-        const int rests = side_guard_step(&guard, lines, video, now);
-        const int open = !quit && radio_small() && radio_read(RADIO_ROOT "/run/radio/" SIDE_FILE, word, sizeof word) > 0 && side_word(word, now);
-        __atomic_store_n(&g_beside.go, open && !rests, __ATOMIC_RELEASE);
+        const side_pic pic = beside_pic(!went && !__atomic_load_n(&g_beside.away, __ATOMIC_ACQUIRE));
+        const int open = !quit && (g_beside.no || radio_small()) && radio_read(RADIO_ROOT "/run/radio/" SIDE_FILE, word, sizeof word) > 0 && side_word(word, now);
+        if (open && !opened) side_guard_open(&guard, now);
+        const int video = pic.video, rests = side_guard_step(&guard, &pic, now);
+        if (guard.real - seen >= SEEN_MS) side_seen_keep(ANALOG_NOW_DIR, g_beside.mhz, seen = guard.real);
+        const int go = open && !rests && !g_beside.no && __atomic_load_n(&g_beside.state, __ATOMIC_ACQUIRE) >= 0 && beside_may();
         const int st = __atomic_load_n(&g_beside.state, __ATOMIC_ACQUIRE);
+        __atomic_store_n(&g_beside.go, go ? now : 0, __ATOMIC_RELEASE);
+        if (!go) for (int ms = 0; !beside_over() && quit && ms < LAST_LOOK_MS; ms += 10) usleep(10000);
+        const int64_t took = opened ? now - before : 0;
+        if (went) { scanned += took; g_beside.heard = now; } else if (said) idle += took;
+        before = now;
+        went = go && st > 0;
+        const int resting = open && side_guard_says(rests) ? rests : 0;
+        if (said && !resting && open)
+            fprintf(stderr, "background scan goes on: noise %.1f %%, %.0f dBm, antennas 0 and 1 have %.0f %%\n", guard.noise / 10, guard.db, guard.share);
+        if (opened && !open)
+            fprintf(stderr, "background scan, this opening of the panel: %.1f s scanned, %.1f s rested, %d rests; a piece waited %d us at most for a radio chip\n", (double)scanned / 1e3, (double)idle / 1e3, times,
+                    __atomic_load_n(&g_beside.us, __ATOMIC_RELAXED));
+        if (open && !opened) { scanned = idle = 0; times = 0; }
+        opened = open;
+        times += resting && !said;
+        const int tells = resting && resting != said;
+        said = resting;
+        if (tells)
+            fprintf(stderr, "background scan rests: %s, noise %.1f %% (%.1f %% with all four), %.0f dBm (%.0f), antennas 0 and 1 have %.0f %%\n", side_guard_says(rests),
+                    guard.noise / 10, guard.noise0 / 10, guard.db, guard.db0, guard.share);
+        int ms = 0;
+        const int say = side_back_step(&back, went, open && rests == SIDE_WAITS, __atomic_load_n(&g_beside.away, __ATOMIC_ACQUIRE), now, &ms);
+        if (say == SIDE_LEFT) fprintf(stderr, "antennas: 0 and 1 listen on the other channels\n");
+        else if (say == SIDE_HOMED) fprintf(stderr, "antennas: all four are back in the picture after %d ms\n", ms);
+        else if (say == SIDE_NOT_HOME) fprintf(stderr, "antennas: 0 and 1 are NOT back in the picture\n");
+        const int sent = __atomic_load_n(&g_beside.sent, __ATOMIC_ACQUIRE), anew = __atomic_load_n(&g_beside.anew, __ATOMIC_ACQUIRE);
+        /* a transmitter that may be on costs a running picture only when this drone is surely disarmed */
+        if (sent == 2 && !quit && radio_read(RADIO_ROOT "/run/radio/" SIDE_FILE, word, sizeof word) > 0 && side_disarmed(word, (int64_t)(now_us() / 1000u))) __atomic_store_n(&g_beside_lost, 1, __ATOMIC_RELEASE);
+        if (video || (st != -2 && !anew)) dark = 0;
+        else if (!dark) dark = now;
+        else if (now - dark > DARK_MS && !beside_armed()) __atomic_store_n(&g_beside_lost, 1, __ATOMIC_RELEASE);
         __atomic_store_n(&g_ants_scan, !quit && (st == -2 || (open && !rests && st > 0)) ? 3u : 0u, __ATOMIC_RELAXED);     /* grey in the strip */
-        if (!told && __atomic_load_n(&g_beside.state, __ATOMIC_ACQUIRE) < 0) { told = 1; fprintf(stderr, "scan beside the picture: %s\n", g_beside.why); }
-        if (open != shown || (open && (rests != rested || now - wrote >= 500))) {
+        if (st == -2 && told != -2) side_mark(ANALOG_NOW_DIR, SIDE_OUT);
+        if (st > 0 && !noted) {
+            noted = 1;
+            if (g_beside.note[0]) fprintf(stderr, "background scan: a value of the radio chip is one step beside the table, it is kept:%s\n", g_beside.note);
+        }
+        if (anew && !kept) {            /* not again before the goggles are switched off and on, and a fresh radio for the next picture */
+            kept = 1;
+            side_mark(ANALOG_NOW_DIR, SIDE_OFF);
+            side_mark(ANALOG_NOW_DIR, SIDE_SENDS);
+        }
+        if (sent > off) {               /* the one line about it */
+            off = sent;
+            if (told > -1) told = -1;
+            fprintf(stderr, "background scan off: a transmitter register %s\n", sent == 2 ? "is NOT KNOWN to be 0" : "was not 0 and was set to 0");
+        }
+        if (st < told) { told = st; fprintf(stderr, "scan beside the picture: %s%s\n", g_beside.why, g_beside.odd); }
+        if (open != shown || (open && (rests != rested || now - wrote >= SIDE_SAY_MS))) {
             if (open || shown) {
-                side_text(&g_beside, open, rests, w ? signal_db((int)(w & 0xffffu), (int)(w >> 16 & 255u) - 128) : 0, video, text, sizeof text);
+                side_text(&g_beside, open, rests, pic.db, video, text, sizeof text);
                 if (radio_levels_store(RADIO_LEVELS, text) != 0 && open != shown) fprintf(stderr, "scan beside the picture: %s cannot be written\n", RADIO_LEVELS);
             }
             shown = open; rested = rests; wrote = now;
         }
-        if (!quit) usleep(100000);
+        if (!quit) usleep(went || __atomic_load_n(&g_beside.away, __ATOMIC_ACQUIRE) ? SIDE_AWAY_LOOK_MS * 1000 : 100000);
     }
     return NULL;
 }
+#endif
+
+#if TG_SCAN_DIRECT
+/* For the service, and for the next scan */
+#define SCAN_DOUBTS() do { if (scan_doubts()) { side_mark(ANALOG_NOW_DIR, SIDE_SENDS); side_mark(ANALOG_NOW_DIR, SIDE_INDIRECT); } } while (0)
+#else
+#define SCAN_DOUBTS() ((void)0)
 #endif
 
 /* What needs neither the radio nor the screen */
@@ -1246,19 +1389,34 @@ int main(int argc, char **argv) {
     int mhz = 0, secs = 0, antennas = RADIO_ALL;
     uint32_t flags = RADIO_FLAGS;
     int fixed_flags = 0, ready = -1;
+#if !TG_SCAN_BESIDE && TG_TUNE_LAYOUT == 1 && SCAN_BESIDE_ON
+    if (argc == 3 && !strcmp(argv[1], "serve")) {
+        const int once = beside_once(TG_PATH_CONFIG, SETTINGS_FILE);
+        if (once) fprintf(stderr, once > 0 ? "service: a stored scan_beside=0 is dropped, once\n" : "service: whether scan_beside=0 is stored is not known\n");
+    }
+#endif
     analog_settings_t set;
     settings_read(TG_PATH_CONFIG "/" SETTINGS_FILE, &set);
     const char *file = NULL;
     struct sigaction sa = { .sa_handler = on_signal };
     sigaction(SIGINT, &sa, NULL); sigaction(SIGTERM, &sa, NULL); sigaction(SIGHUP, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
-#if !TG_SCAN_BESIDE && TG_TUNE_LAYOUT == 1
-    if (argc == 3 && !strcmp(argv[1], "serve") && (set.scan_beside || set.scan_direct)) side_become(argv[2]);
+#if !TG_SCAN_BESIDE && TG_TUNE_LAYOUT == 1 && SCAN_BESIDE_ON
+    if (argc == 3 && !strcmp(argv[1], "serve") && (set.scan_beside || set.scan_direct)) {
+        fprintf(stderr, "service: background scan as delivered\n");      /* tools/onepackage/stays_off.py looks for it */
+        side_become(argv[2], ANALOG_NOW_DIR);
+    }
 #endif
 #if TG_SCAN_DIRECT
-    g_scan_direct = set.scan_direct;
+    g_scan_direct = side_marked(ANALOG_NOW_DIR, SIDE_INDIRECT) ? 0 : set.scan_direct;
 #endif
-    if (argc == 3 && !strcmp(argv[1], "serve")) return service(TG_PATH_ANALOG_DIR, ANALOG_NOW_DIR, "/proc/self/exe", argv[2], &g_exit);
+    if (argc == 3 && !strcmp(argv[1], "serve")) {
+        const int rc = service(TG_PATH_ANALOG_DIR, ANALOG_NOW_DIR, "/proc/self/exe", argv[2], &g_exit);
+#if TG_SCAN_BESIDE
+        side_well(ANALOG_NOW_DIR);      /* it did not crash */
+#endif
+        return rc;
+    }
     if (argc == 3 && !strcmp(argv[1], "load")) return radio_load(argv[2], &g_exit) < 0 ? (radio_stock(1), 1) : 0;
     if (argc == 2 && !strcmp(argv[1], "stock")) return gfsk_back(), radio_stock(1) < 0;
     if (argc == 2 && !strcmp(argv[1], "panel")) { const int r = screen_back() < 0; fflush(NULL); _exit(r); }    /* as at the end of main */
@@ -1267,9 +1425,11 @@ int main(int argc, char **argv) {
         if (argc > 4 && !strcmp(argv[4], "live")) {
             const uint64_t req_id = argc > 5 ? (uint64_t)strtoull(argv[5], NULL, 16) : 0;
             const int r = scan_live(argv[2], common, req_id, &g_exit);
+            SCAN_DOUBTS();
             return r == -2 ? SCAN_DEAF : r == -3 ? SCAN_NO_IPC : r < 0;
         }
         const int r = scan(argv[2], common, &g_exit);
+        SCAN_DOUBTS();
         return r == -2 ? SCAN_DEAF : r < 0;
     }
     for (int c; (c = getopt(argc, argv, "f:t:r:F:g:a:s:n:l:p:w")) != -1;) {
@@ -1293,7 +1453,7 @@ int main(int argc, char **argv) {
                         "       %s serve <hook>               what the menu starts (service.c)\n", argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
-    if (g_status) start_say("program");
+    if (g_status) { start_say("program"); settings_now(&set); }      /* from here on it is known who and what we are */
     if (ready >= 0 && !early(ready, &set)) _exit(0);       /* nothing was touched: there is nothing to put back */
 
     int rc = 1, scaling = 0, cleaning = 0, pacing = 0;
@@ -1311,9 +1471,11 @@ int main(int argc, char **argv) {
     if (g_status) start_say("tuned");
     if (ready < 0) tables(&set);
     tone_read();
-    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost);
+    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain, &g_sharp);
     D.no_weak = !set.weak_picture;
-    D.late_core = g_calm;
+    D.xc_on = set.cross_colour;
+    D.burst_cap = set.burst_filter;
+    D.late_core = g_calm != 0;
     if (!file) camera_start(g_status);
     if (screen_open(g_width, g_height, still_wanted) < 0) { if (g_covered) rc = VIEW_COVERED; goto out; }
     show_black();
@@ -1326,6 +1488,7 @@ int main(int argc, char **argv) {
     if (pthread_create(&th, NULL, scaler, NULL) != 0) goto out;
     scaling = 1;
     if (later_start() < 0) goto out;
+    PB.least = 1;           /* its small copy is made when the picture is out */
     if (!file && g_status) pb_start(TG_PATH_RUN "/" PB_FILE, NULL, panel_say)      /* (a weak signal is no more work, and the radio's thread goes first) */;
     if (!fixed_flags) {
         flags = (set.wide ? RADIO_FLAGS_20 : RADIO_FLAGS)
@@ -1341,11 +1504,21 @@ int main(int argc, char **argv) {
         flight_log("antennas: %s combined%s", (flags & IQP_F_FOUR) ? "all four" : "the best two",
                    (flags & IQP_F_CP_OFFLOAD) ? " (CP offload)" : "");
 #if TG_SCAN_BESIDE
-    if (set.scan_beside && !file && g_status && (flags & IQP_F_CP_OFFLOAD) && (flags & IQP_F_FAST_GAIN)) {
-        analog_spec_t all;
-        spec_build_table(&all, 0);
-        side_begin(&g_beside, mhz, all.freq, all.count);
-        radio_side(&g_beside);
+    if (set.scan_beside && !file && g_status) {
+        uint16_t all[SPEC_MAX];
+        const int shown = scan_shown(all);
+        side_begin(&g_beside, mhz, all, shown);
+        if (side_marked(ANALOG_NOW_DIR, SIDE_OFF)) side_never(&g_beside, "off since the goggles were switched on");
+        if (side_marked(ANALOG_NOW_DIR, SIDE_SENDS)) {      /* the viewer before had to end, and the radio was not loaded since: service.c */
+            side_never(&g_beside, "not known how the viewer before left the radio chip");
+            g_beside.sent = 2; g_beside.anew = 1;
+        }
+        if ((flags & IQP_F_CP_OFFLOAD) && (flags & IQP_F_FAST_GAIN)) radio_side(&g_beside);
+        else {
+            g_beside.no = flags & IQP_F_FOUR ? "radio setting" : SIDE_NO_ANTENNAS;
+            /* lost before the setting was changed: the radio says so only when it is asked */
+            if (side_marked(ANALOG_NOW_DIR, SIDE_OUT)) { g_beside.why = "two antennas are off since an earlier picture"; g_beside.state = -2; }
+        }
         listening = pthread_create(&be, NULL, beside, NULL) == 0;       /* before first_in_line: not real-time */
     }
 #endif
@@ -1410,9 +1583,11 @@ int main(int argc, char **argv) {
             if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
-                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost);
+                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain, &g_sharp);
                 D.no_weak = !set.weak_picture;
-                D.late_core = g_calm;
+                D.xc_on = set.cross_colour;
+                D.burst_cap = set.burst_filter;
+                D.late_core = g_calm != 0;
             }
             later_call(LATER_READ, settings_fetch);
             if (!file && !fixed_flags && set.wide != wide) { flight_log("bandwidth set to %s MHz: the picture starts again", set.wide ? "20" : "10"); rc = VIEW_RESTART; break; }
@@ -1421,6 +1596,9 @@ int main(int argc, char **argv) {
             if (!file && !fixed_flags && set.combine == 2 && set.cp_offload != cp_off) { flight_log("CP offload %s: the picture starts again", set.cp_offload ? "on" : "off"); rc = VIEW_RESTART; break; }
         }
         if (g_status) flight_report(mhz, t, start);
+#if TG_SCAN_BESIDE
+        if (__atomic_load_n(&g_beside_lost, __ATOMIC_ACQUIRE)) { rc = VIEW_PLAIN; break; }
+#endif
     }
 out:
     pthread_mutex_lock(&C.mu); C.end = 1; pthread_cond_broadcast(&C.cv); pthread_mutex_unlock(&C.mu);

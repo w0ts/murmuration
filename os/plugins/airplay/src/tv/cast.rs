@@ -9,12 +9,14 @@ use std::time::{Duration, Instant};
 
 use rustix::net::sockopt;
 use tg_sys::mdc::Media;
+use tg_sys::tcp;
 
 use super::client::{connect, Client};
 use super::clock::{time_in, Clock, LEAD};
+use super::even::Even;
 use super::find::Tv;
 use super::packet::{beat, Packer};
-use super::source::{Next, Source, CHANNEL};
+use super::source::{Came, Next, Source, CHANNEL};
 use super::{pair, Fail};
 use crate::codes::NO_CODE;
 use crate::display::Size;
@@ -36,8 +38,13 @@ const SAYS_EVERY: Duration = Duration::from_secs(2);
 const BEATS_EVERY: Duration = Duration::from_secs(1);
 /// Later it is no live picture any more.
 const TAKES_IN: Duration = Duration::from_secs(4);
-/// What waits in the system waits longer than what is with us, and cannot be thrown away.
-const ON_ITS_WAY_MAX: usize = 192 << 10;
+/// What waits in the system cannot be thrown away any more, and all behind it is as late. The system takes up to twice as much: a few
+/// pictures of 56 kB. Less holds up the largest view where the way there and back is long: simulated with 18 Mbit/s and 60 ms, 96 kB
+/// brought 196 of 243 pictures, 222 ms old, and this 238, 56 ms old.
+const ON_ITS_WAY_MAX: usize = 128 << 10;
+/// For the log: when all is well, and when pictures were left out or late.
+const TELLS_EVERY: Duration = Duration::from_secs(30);
+const TELLS_TROUBLE: Duration = Duration::from_secs(10);
 const SCREEN: i32 = 110;
 /// As another program says it, which works with an Apple TV.
 const VERSION: &str = "980.71.1";
@@ -109,6 +116,102 @@ impl Cast {
     pub fn code(&self, code: &str) {
         // it may be over by now
         let _ = self.codes.send(code.into());
+    }
+}
+
+/// How the pictures went, for the log.
+struct Sent {
+    since: Instant,
+    pictures: u32,
+    /// The TV was to show them before they were on their way.
+    late: u32,
+    bytes: usize,
+    /// The longest time from one to the next, and until the system had taken one.
+    gap: Duration,
+    took: Duration,
+    last: Option<Instant>,
+    /// Packets that were sent once more, before.
+    again: u32,
+    /// What the network had not carried yet of those before, whenever one was sent: all of it, the most, and how often it was known.
+    held: usize,
+    held_most: usize,
+    held_known: usize,
+}
+
+impl Sent {
+    fn new() -> Self {
+        Sent {
+            since: Instant::now(),
+            pictures: 0,
+            late: 0,
+            bytes: 0,
+            gap: Duration::ZERO,
+            took: Duration::ZERO,
+            last: None,
+            again: 0,
+            held: 0,
+            held_most: 0,
+            held_known: 0,
+        }
+    }
+
+    /// `made`: when it came to us. `begun`: when the system began to take it.
+    fn picture(&mut self, bytes: usize, made: Instant, begun: Instant) {
+        let now = Instant::now();
+        self.pictures += 1;
+        self.late += u32::from(now.saturating_duration_since(made) > LEAD);
+        self.bytes += bytes;
+        self.gap = self.gap.max(self.last.map_or(Duration::ZERO, |l| now - l));
+        self.took = self.took.max(now - begun);
+        self.last = Some(now);
+    }
+
+    /// `held`: what the system still had of those before.
+    fn was_held(&mut self, held: Option<usize>) {
+        if let Some(held) = held {
+            self.held += held;
+            self.held_most = self.held_most.max(held);
+            self.held_known += 1;
+        }
+    }
+
+    fn is_due(&self, left_out: u32) -> bool {
+        let is_well = self.late == 0 && left_out == 0;
+        let every = if is_well { TELLS_EVERY } else { TELLS_TROUBLE };
+        self.since.elapsed() >= every
+    }
+
+    /// One line, and it begins to count anew.
+    fn told(&mut self, came: Came, way: Option<tcp::Way>) -> String {
+        let again = way.map_or(self.again, |way| way.again);
+        let new = Sent {
+            last: self.last,
+            again,
+            ..Sent::new()
+        };
+        let old = std::mem::replace(self, new);
+        let ms = |time: Duration| time.as_millis();
+        let way = way.map_or("way unknown".into(), |way| {
+            let more = way.again.saturating_sub(old.again);
+            format!("way {} ms, {more} packets again", ms(way.takes))
+        });
+        let held = old.held.checked_div(old.held_known);
+        let held = held.map_or("held unknown".into(), |mean| {
+            format!("held {} kB, {} at most", mean / 1000, old.held_most / 1000)
+        });
+        format!(
+            "video {:.1} s: {} made, {} sent, {} left out, {} late, {} kB; {way}; {held}; delay {} ms; longest gap {} ms made, {} ms sent; longest send {} ms",
+            old.since.elapsed().as_secs_f32(),
+            came.pictures,
+            old.pictures,
+            came.left_out,
+            old.late,
+            old.bytes / 1000,
+            ms(LEAD),
+            ms(came.gap),
+            ms(old.gap),
+            ms(old.took),
+        )
     }
 }
 
@@ -419,12 +522,34 @@ impl Run {
         Ok(running)
     }
 
-    fn pictures(&self, session: &Session, mut to: Packer, clock: &Clock) -> Result<(), Fail> {
+    fn pictures(&self, session: &Session, to: Packer, clock: &Clock) -> Result<(), Fail> {
         let source = Arc::new(Source::new(self.job.to != To::ItsWay));
+        let mut sent = Sent::new();
+        let done = self.send(session, to, clock, &source, &mut sent);
+        // also of one that ended early
+        self.tell(session, &source, &mut sent);
+        done
+    }
+
+    fn tell(&self, session: &Session, source: &Source, sent: &mut Sent) {
+        let told = sent.told(source.came_so_far(), tcp::way(&session.pictures));
+        self.say(Event::Log(told));
+    }
+
+    fn send(
+        &self,
+        session: &Session,
+        mut to: Packer,
+        clock: &Clock,
+        source: &Arc<Source>,
+        sent: &mut Sent,
+    ) -> Result<(), Fail> {
         let mut service = self.job.media.connect(source.clone()).map_err(Fail::Dji)?;
         service.receive(&CHANNEL).map_err(Fail::Dji)?;
         let (begun, mut last) = (Instant::now(), None::<Instant>);
         let mut screen = &session.pictures;
+        // the Mac's program makes its pictures for this TV, when it can: they come as they are to be shown
+        let mut even = (self.job.to == To::ItsWay).then(Even::default);
         let mut meter = Meter::new(self.job.trace.clone());
         while !self.stop.is_over() {
             if session.left.is_over() {
@@ -432,10 +557,13 @@ impl Run {
             }
             match source.next(TURN) {
                 Next::Unit(unit) => {
-                    let packets = to.pack(&unit, clock.stamp(unit.at))?;
-                    let sent = Instant::now();
+                    let at = even.as_mut().map_or(unit.at, |even| even.time(unit.at));
+                    let packets = to.pack(&unit, clock.stamp(at))?;
+                    sent.was_held(tcp::held(screen));
+                    let begun = Instant::now();
                     screen.write_all(&packets)?;
-                    meter.picture(packets.len(), unit.key, sent.elapsed());
+                    meter.picture(packets.len(), unit.key, begun.elapsed());
+                    sent.picture(packets.len(), unit.at, begun);
                     if let (None, Some(size)) = (last, to.size) {
                         self.say(Event::Showing(size));
                         last = Some(Instant::now());
@@ -450,6 +578,9 @@ impl Run {
             if last.is_some_and(|l| l.elapsed() >= BEATS_EVERY) {
                 screen.write_all(&beat())?;
                 last = Some(Instant::now());
+            }
+            if sent.is_due(source.left_out_so_far()) {
+                self.tell(session, source, sent);
             }
         }
         Ok(())
@@ -526,4 +657,41 @@ fn uuid() -> io::Result<String> {
         &all[20..],
     ];
     Ok(parts.join("-"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_hears_of_trouble_soon_and_else_seldom() {
+        let since = |seconds| Sent {
+            since: Instant::now() - Duration::from_secs(seconds),
+            ..Sent::new()
+        };
+        assert!(!since(9).is_due(1));
+        assert!(since(10).is_due(1));
+        assert!(!since(10).is_due(0) && !since(29).is_due(0));
+        assert!(since(30).is_due(0));
+        let late = Sent {
+            late: 1,
+            ..since(10)
+        };
+        assert!(late.is_due(0));
+    }
+
+    #[test]
+    fn the_log_says_what_the_network_did_not_carry_yet() {
+        let mut sent = Sent::new();
+        assert!(sent
+            .told(Came::default(), None)
+            .contains("; held unknown; "));
+        sent.was_held(Some(0));
+        sent.was_held(None);
+        sent.was_held(Some(56_000));
+        let told = sent.told(Came::default(), None);
+        assert!(told.contains("; held 28 kB, 56 at most; "), "{told}");
+        // and it begins to count anew
+        assert!(sent.told(Came::default(), None).contains("held unknown"));
+    }
 }

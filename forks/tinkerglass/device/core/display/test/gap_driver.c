@@ -1,6 +1,7 @@
 /* display.c's own ui_read and lease_is, cut out by the test, with a pipe for a button device. Commands on stdin, one per line:
  * lease 0|1, busy 0|1, home 0|1 (it is installed), menu 0|1 (DJI's is open), at <ms>, key <code> <value>. A key's line is what DJI's UI got of it,
- * and whether Home was asked for. */
+ * and whether Home was asked for. edge <n>: the worker's word on our left panel,
+ * console 0|1: the setting "Joystick Left shortcut". */
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
@@ -34,6 +35,14 @@ static void worker_wake(void) {}
 #define major(d) ((void)(d), INPUT_MAJOR)
 #undef minor
 #define minor(d) ((void)(d), 64)
+/* ... the goggles' joystick */
+static long sys(long nr, int fd, unsigned long a, void *p) {
+    if (nr != __NR_ioctl) return syscall(nr, fd, a, p);
+    snprintf(p, 16, EDGE_JOYSTICK);
+    return 0;
+}
+#define syscall(nr, fd, a, b) sys(nr, fd, (unsigned long)(a), (void *)(b))
+enum { WHOLE = 1 };      /* not the base's small library */
 #include UI_READ
 
 int main(void) {
@@ -47,14 +56,16 @@ int main(void) {
         else if (!strcmp(what, "menu")) g_ui_home = !a;
         else if (!strcmp(what, "busy")) g_ui_busy = a;
         else if (!strcmp(what, "home")) g_has_home = a;
+        else if (!strcmp(what, "console")) g_console_key = a;
+        else if (!strcmp(what, "edge")) { g_edge_word = a; g_edge_at = now_ms; }
         else if (!strcmp(what, "at")) now_ms = 100000 + a;
         else if (!strcmp(what, "key")) {
             struct input_event e = { .type = EV_KEY, .code = (unsigned short)a, .value = b }, got[4];
             if (write(p[1], &e, sizeof e) != sizeof e) return 2;
-            g_home_want = 0;
+            g_home_want = g_edge_want = g_edge_other = 0;
             ssize_t r = ui_read(p[0], got, sizeof got);
             if (r < 0 && errno != EAGAIN) return 2;
-            printf("%s%s\n", r > 0 ? "got" : "kept", g_home_want == HOME_BACK ? " home" : g_home_want ? " settings" : "");
+            printf("%s%s%s%s\n", r > 0 ? "got" : "kept", g_home_want == HOME_BACK ? " home" : g_home_want ? " settings" : "", g_edge_want == EDGE_LEFT ? " panel" : "", g_edge_other ? " other" : "");
         } else return 2;
     }
     return 0;

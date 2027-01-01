@@ -6,10 +6,15 @@
  * when DJI's radio does not answer any more, or the flight controller's wire is out. armed=0 only means that
  * nobody is linked, and none was lost. A loss is a loss, whatever was said before, and the user is asked.
  *
- * An air unit that does not come back within DJI_GONE_MS is no longer in the air: then nothing is asked (decided by the user). This
+ * An air unit that does not come back within DJI_GONE_MS is no longer in the air: then nothing is asked. This
  * is the only place that knows the time. Everybody else reads lost=: it is 0 again. The time runs only while DJI's radio
  * answers that nobody is linked. After any silence it begins again, and nobody guesses: it never ends early. One of DJI's own
  * drones flies home by itself, for minutes: it is asked about until the user answers, and so is one of a type nobody knows.
+ *
+ * aloft=<n> is the open loss of one whose motors were on when its link went; 0: of none that is known. It ends when one is linked
+ * again, when the loss ends, and with the user's answer. What covers DJI's picture or shares the goggles' waits for that alone
+ * (only a sure "armed" locks, and "not known" never does). was=1, only beside linked=-1: one was linked at the
+ * last sure word, and it is asked about; without it there was none, or it was surely gone. Who takes the radio goes by lost=, and asks.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -30,6 +35,8 @@ typedef struct {
     int linked, armed;          /* 1, 0; -1: not known */
     int lost;                   /* the number of the last loss; 0: nothing to fear */
     int losses;
+    int aloft;                  /* the open loss of one that was surely armed; 0: none */
+    int was;                    /* one was linked at the last sure word about the link */
     int type, mixed, unit;      /* DJI's type of the linked or lost one; it changed in this link; surely an air unit */
     int owes;                   /* the last loss of one that is not surely an air unit, until the user has answered for it */
     int heard;                  /* DJI's radio has said itself, twice, that nobody is linked */
@@ -43,12 +50,13 @@ static inline dji_track dji_track_step(dji_track t, int linked, int motors, int6
         if (t.linked != 1) t.type = t.mixed = t.unit = 0;
         t.until = motors ? now + DJI_CALM_MS : 0;
         t.armed = motors ? 1 : -1;
-        t.lost = 0;
+        t.lost = t.aloft = 0;
     } else {
-        if (t.linked == 1) t.lost = ++t.losses;
+        if (t.linked == 1) { t.lost = ++t.losses; t.aloft = t.armed == 1 ? t.lost : 0; }
         t.armed = now < t.until ? 1 : t.lost || linked < 0 ? -1 : 0;
     }
     t.linked = linked;
+    if (linked >= 0) t.was = linked == 1;
     return t;
 }
 
@@ -69,6 +77,7 @@ static inline dji_track dji_track_wait(dji_track t, int type, int hears, int ans
     if (t.owes && answered >= t.owes) t.owes = 0;   /* he was asked about all of them */
     if (t.linked != 0 || !t.lost || t.owes || !hears || step < 0 || step > DJI_STEP_MS) t.waited = 0;
     else if ((t.waited += step) >= DJI_GONE_MS) t.lost = 0;
+    if (!t.lost || answered >= t.aloft) t.aloft = 0;
     return t;
 }
 
@@ -78,6 +87,18 @@ static inline dji_track dji_track_again(int linked, int lost, int losses, int un
     dji_track t = { .linked = -1, .armed = -1, .lost = lost, .losses = losses > lost ? losses : lost, .unit = unit == 1, .owes = owes };
     if (linked != 0) t.lost = ++t.losses;
     if (t.lost && !t.unit) t.owes = t.lost;     /* here, too: the first look may already say connected */
+    return t;
+}
+
+/* ... and what it wrote last of the motors: armed, aloft */
+static inline dji_track dji_track_aloft(dji_track t, int armed, int aloft) {
+    t.aloft = armed == 1 || aloft > 0 ? t.lost : 0;
+    return t;
+}
+
+/* ... and whether one was linked at its last sure word: linked, was */
+static inline dji_track dji_track_was(dji_track t, int linked, int was) {
+    t.was = linked == 1 || (linked < 0 && was == 1);
     return t;
 }
 
@@ -100,7 +121,8 @@ static inline void dji_say(char *out, size_t cap, const char *boot, int pid, con
     if (t->linked == 1 && quality >= 0) snprintf(signal, sizeof signal, "signal=%d\n", dji_bars(quality));
     if (t->linked == 1 && id[0]) snprintf(who, sizeof who, "id=%s\n", id);
     const char *heard = t->linked == 0 && t->heard ? "heard=1\n" : "";
-    snprintf(out, cap, "boot=%s\npid=%d\nlinked=%d\narmed=%d\nlost=%d\nlosses=%d\nunit=%d\nowes=%d\ntype=%d\naircraft=%s\n%s%s%s", boot, pid, t->linked, t->armed, t->lost, t->losses, t->unit, t->owes, type, dji_model(type), signal, who, heard);
+    const char *was = t->linked < 0 && t->was ? "was=1\n" : "";
+    snprintf(out, cap, "boot=%s\npid=%d\nlinked=%d\narmed=%d\nlost=%d\naloft=%d\nlosses=%d\nunit=%d\nowes=%d\ntype=%d\naircraft=%s\n%s%s%s%s", boot, pid, t->linked, t->armed, t->lost, t->aloft, t->losses, t->unit, t->owes, type, dji_model(type), signal, who, heard, was);
 }
 
 #endif

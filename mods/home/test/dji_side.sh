@@ -40,13 +40,15 @@ go() { grep -qx "go=$2" "$dir/$1/root/run/radio/dji_answer" || fail "$1" "DJI's 
 volume() { grep -qsx "volume=$2" "$dir/$1/root/data/tinkerglass/config/home.conf" || fail "$1" "Settings did not open"; }
 no_answer() { [ ! -e "$dir/$1/root/run/radio/dji_answer" ] || fail "$1" "answered"; }
 
-LOUDER=UP,UP,OK,DOWN,OK,DOWN,RIGHT        # in Settings: the volume, to see that it is open
+LOUDER=DOWN,DOWN,DOWN,DOWN,OK,DOWN,OK,DOWN,RIGHT        # in Settings: the volume, to see that it is open
 # ---- in and out ---- the first tile is a DJI aircraft, the second an analog one
 in_out() { drive in_out OK,WAIT,HIDDEN,SHOW,WAIT,THERE; hidden in_out; there in_out; untouched in_out; }
 back_shows() { drive back_shows OK,WAIT,SHOW,HIDDEN; shown back_shows; }
 left_there() { drive left_there OK,WAIT,SETTINGS,$LOUDER; volume left_there 60; }                       # Left opens our Settings ...
 left_back() { drive left_back OK,WAIT,SETTINGS,$LOUDER,BACK,BACK,BACK,WAIT,HIDDEN,THERE; hidden left_back; there left_back; }        # ... and Back leads to DJI's screen
 left_alone() { FIRST=--settings; drive left_alone $LOUDER,BACK,BACK,BACK,WAIT,THERE; volume left_alone 60; left left_alone; }       # no Home yet: it ends again
+left_asks() { drive left_asks OK,WAIT,MUTE,SETTINGS,WAIT,RIGHT,OK,WAIT,$LOUDER,BACK,BACK,BACK,WAIT,HIDDEN,THERE; volume left_asks 60; hidden left_asks; there left_asks; untouched left_asks; }        # nobody knows: the question, and its Yes leads on
+left_cancels() { drive left_cancels OK,WAIT,MUTE,SETTINGS,WAIT,OK,WAIT,HIDDEN,THERE; hidden left_cancels; there left_cancels; untouched left_cancels; [ ! -e "$dir/left_cancels/root/run/radio/answered" ] || fail left_cancels "an answer"; }
 from_receiver() { drive from_receiver RIGHT,OK,WAIT,SHOW,LEFT,OK,WAIT,WAIT,HIDDEN; want from_receiver none; hidden from_receiver; }      # the receiver stops first
 from_armed() { drive from_armed RIGHT,OK,WAIT,ARM,SHOW,LEFT,OK,WAIT,HIDDEN; want from_armed analog; up from_armed; shown from_armed; }
 # ---- Home dies there ----
@@ -57,10 +59,12 @@ dies_stop() { AGAIN=; drive dies_stop RIGHT,OK,WAIT,DIE,WAIT,HOLD_BACK,WAIT; wan
 dies_ui() { AGAIN=; drive dies_ui RIGHT,OK,WAIT,DJI_UI,WAIT,WAIT; want dies_ui analog; up dies_ui; }       # DJI's UI crashed: Home and the receiver are gone, and both come back
 dies_starting() { AGAIN=--settings; drive dies_starting RIGHT,OK,DIE,BACK,WAIT,THERE; there dies_starting; want dies_starting analog; up dies_starting; }       # Back out of Settings: Home stays with a receiver that starts
 # ---- DJI's menus want the radio ---- (DIE at the end: with the question open, before the end of the buttons answers it)
-# A receiver is stopped without a question only when it says itself that its drone is disarmed. Not known: the question, and no answer keeps it
+# With a picture or a signal the receiver is stopped without a question only when its drone is surely disarmed. Not known: the question, and no
+# answer keeps it. Without a picture and a signal: rust/home/src/receive_test.rs
 ground() { mkdir -p "$dir/$1/root"; echo armed=0 >"$dir/$1/root/says"; }
 ask_unsure() { drive ask_unsure RIGHT,OK,WAIT,ASKS_aircraft,WAIT,HIDDEN,DIE; want ask_unsure analog; up ask_unsure; no_answer ask_unsure; shown ask_unsure; }
 ask_unsure_yes() { drive ask_unsure_yes RIGHT,OK,WAIT,ASKS_pair,WAIT,RIGHT,OK,WAIT; want ask_unsure_yes none; go ask_unsure_yes 1; }
+ask_unsure_keep() { drive ask_unsure_keep RIGHT,OK,WAIT,ASKS_aircraft,WAIT,OK,WAIT,HIDDEN; want ask_unsure_keep analog; up ask_unsure_keep; go ask_unsure_keep 0; hidden ask_unsure_keep; }      # only a question that is there can be answered with no
 ask_stops() { ground ask_stops; drive ask_stops RIGHT,OK,WAIT,ASKS_aircraft,WAIT,HIDDEN; want ask_stops none; go ask_stops 1; hidden ask_stops; }
 ask_pairs() { ground ask_pairs; drive ask_pairs RIGHT,OK,WAIT,ASKS_pair,WAIT; want ask_pairs none; go ask_pairs 1; }
 ask_free() { drive ask_free OK,WAIT,ASKS_aircraft,WAIT,HIDDEN; untouched ask_free; go ask_free 1; hidden ask_free; }
@@ -76,8 +80,8 @@ ask_button() { drive ask_button RIGHT,OK,WAIT,ASKS_button,WAIT,HIDDEN,DIE; want 
 ask_button_yes() { drive ask_button_yes RIGHT,OK,WAIT,ASKS_button,WAIT,RIGHT,OK,WAIT; want ask_button_yes none; go ask_button_yes 1; }
 ask_dies() { ground ask_dies; AGAIN=; drive ask_dies RIGHT,OK,WAIT,DIE,ASKS_aircraft,WAIT,WAIT; want ask_dies none; go ask_dies 1; }        # a new Home finds the request
 
-ALL="in_out back_shows left_there left_back left_alone from_receiver from_armed dies_there dies_left dies_over dies_stop dies_ui dies_starting
-ask_unsure ask_unsure_yes ask_stops ask_pairs ask_free ask_twice ask_armed ask_keep ask_back ask_sure ask_ends ask_silent ask_early ask_button ask_button_yes ask_dies"
+ALL="in_out back_shows left_there left_back left_alone left_asks left_cancels from_receiver from_armed dies_there dies_left dies_over dies_stop dies_ui dies_starting
+ask_unsure ask_unsure_yes ask_unsure_keep ask_stops ask_pairs ask_free ask_twice ask_armed ask_keep ask_back ask_sure ask_ends ask_silent ask_early ask_button ask_button_yes ask_dies"
 bad=0 n=0 pids=
 collect() { for p in $pids; do wait "$p" || bad=$((bad + 1)); done; pids=; n=0; }
 for t in ${ONLY:-$ALL}; do

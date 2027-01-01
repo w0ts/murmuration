@@ -64,6 +64,72 @@ fn a_clear_point_shows_what_is_under_it() {
     assert_eq!(paint(&memory, layers, (4, 4), 2).strips[0][..2], [178, 178]);
 }
 
+/// Colour and opacity of what lies over the video, one above the other in one picture
+#[test]
+fn what_lies_over_the_video_is_apart_with_its_opacity() {
+    let point = |light: u8, a: u8| [light, light, light, a];
+    // 4x4 points: clear, half and solid, and a second layer over the last
+    let row = [point(9, 0), point(9, 0), point(200, 128), point(200, 128)].concat();
+    let next = [point(100, 255), point(100, 255), point(50, 0), point(50, 0)].concat();
+    let first = [row.clone(), row, next.clone(), next].concat();
+    let half = [point(0, 0), point(0, 0), point(80, 255), point(80, 255)].concat();
+    let above = [point(0, 0).repeat(8), half.repeat(2)].concat();
+    let memory = file("over", &[first, above].concat());
+    let screen = |layers| Screen {
+        w: 4,
+        h: 4,
+        layers,
+        matrix: BLACK_WHITE,
+    };
+    let clear = |at| layer(Kind::Clear, at, (4, 4), 16);
+    let mut painter = Painter::default();
+    let over = painter.over(&memory, &screen(vec![clear(0), clear(64)]), 2);
+    let over = over.unwrap();
+    assert_eq!((over.w, over.h, over.strips.len()), (2, 2, 1));
+    let strip = &over.strips[0];
+    assert_eq!(strip.len(), 2 * 2 * STRIP * 3 / 2, "always whole");
+    // its colour is as strong as its opacity: over black
+    assert_eq!(strip[..4], [0, 100, 100, 80]);
+    assert_eq!(strip[2 * STRIP..][..4], [0, 128, 255, 255]);
+    // nothing in it: nothing to pack
+    let empty = file("nothing", &point(77, 0).repeat(16));
+    for layers in [vec![clear(0)], vec![]] {
+        let over = painter.over(&empty, &screen(layers), 2).unwrap();
+        assert_eq!(over.strips, [[0u8; 0]]);
+    }
+}
+
+/// Laid over the video again it is what the panel shows, but for the rounding
+#[test]
+fn both_parts_together_are_the_whole() {
+    let video: Vec<u8> = (0..64 * 64).map(|i| (i % 64 * 3 + 20) as u8).collect();
+    let point = |i: u32| {
+        let light = (i % 251) as u8;
+        [light, light, light, (i / 64 * 4) as u8]
+    };
+    let menu: Vec<u8> = (0..64 * 64).flat_map(point).collect();
+    let memory = file("both", &[video, vec![128; 64 * 32], menu].concat());
+    let under = layer(Kind::Video, 0, (64, 64), 64);
+    let menus = layer(Kind::Clear, 64 * 96, (64, 64), 256);
+    let all = vec![under.clone(), menus.clone()];
+    let whole = paint(&memory, all, (64, 64), 2);
+    let video = paint(&memory, vec![under], (64, 64), 2);
+    let screen = Screen {
+        w: 64,
+        h: 64,
+        layers: vec![menus],
+        matrix: BLACK_WHITE,
+    };
+    let over = Painter::default().over(&memory, &screen, 2).unwrap();
+    let of = |strip: &[u8], at: usize| i32::from(strip[at]);
+    for i in 0..32 * 32 {
+        let opacity = of(&over.strips[0], 32 * STRIP + i);
+        let laid = of(&over.strips[0], i) + of(&video.strips[0], i) * (255 - opacity) / 255;
+        let whole = of(&whole.strips[0], i);
+        assert!((laid - whole).abs() <= 3, "{i}: {laid}, {whole}");
+    }
+}
+
 #[test]
 fn colours_stay_what_they_are() {
     let red = [0, 0, 255, 0].repeat(16);

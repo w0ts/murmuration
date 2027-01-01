@@ -6,7 +6,7 @@ use std::path::Path;
 
 use tg_air::{Air, Question, Radio};
 
-use crate::bench::{self, Beside};
+use crate::bench::{self, Beside, ANOTHER};
 use crate::client::NOT_THERE;
 use crate::guard::{Guard, Level};
 use crate::rules::Picture;
@@ -16,7 +16,6 @@ use crate::rules::Picture;
 const SECRET: &str = "data/tinkerglass/run/home/secret";
 const BOOT: &str = "proc/sys/kernel/random/boot_id";
 const ARMED: &str = "Drone armed";
-const ANOTHER: &str = "Not tested beside this receiver yet";
 
 /// What there is now.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,6 +39,14 @@ impl Now {
         is_less: false,
     };
 
+    /// `why`: there is none for this reason either.
+    pub fn without_view(self, why: Option<&'static str>) -> Now {
+        Now {
+            view: self.view.or(why),
+            ..self
+        }
+    }
+
     pub fn why_not(&self, picture: Picture) -> Option<&'static str> {
         match picture {
             Picture::View => self.view,
@@ -47,12 +54,18 @@ impl Now {
         }
     }
 
-    pub fn look(root: &Path, guard: &mut Guard) -> Now {
+    /// `loses`: with the receiver that runs, `None` also while nobody knows. Why there is no whole view for its sake, for the user.
+    pub fn look(
+        root: &Path,
+        guard: &mut Guard,
+        mut loses: impl FnMut(Option<&'static str>) -> Option<&'static str>,
+    ) -> Now {
         let beside = match air(root) {
             Ok(beside) => beside,
             Err(why) => {
                 // it goes on counting
                 guard.look(false);
+                loses(None);
                 return Now {
                     view: Some(why),
                     feed: Some(why),
@@ -61,6 +74,7 @@ impl Now {
             }
         };
         let level = guard.look(beside.is_some());
+        let loses = loses(beside.map(|one| one.id));
         let boot = fs::read_to_string(root.join(BOOT)).unwrap_or_default();
         let open = beside.and_then(|_| bench::unlocked(root, boot.trim()));
         let open = open.filter(|(one, _)| Some(*one) == beside);
@@ -76,7 +90,7 @@ impl Now {
             }
         };
         Now {
-            view: why(Picture::View),
+            view: why(Picture::View).or(loses),
             feed: why(Picture::Feed),
             beside,
             is_bench: open.is_some(),
@@ -88,19 +102,27 @@ impl Now {
 /// The receiver that runs, if any: its own drone may be armed. `Err`: something else is in the air, or nobody knows. A drone on DJI's
 /// link always is.
 fn air(root: &Path) -> Result<Option<&'static Beside>, &'static str> {
-    let air = Air::look(root);
+    beside(Air::look(root), || Radio::look(root))
+}
+
+fn beside(
+    air: Air,
+    radio: impl FnOnce() -> Radio,
+) -> Result<Option<&'static Beside>, &'static str> {
     match air {
         Air::Clear => return Ok(None),
         Air::Ask(Question::Unknown) => return Err(NOT_THERE),
         Air::Ask(Question::Connected(_)) => return Err("DJI drone connected"),
-        Air::Ask(Question::Lost(_)) => return Err("DJI drone: connection lost"),
+        Air::Ask(Question::Lost(_)) => return Err("DJI drone lost while armed"),
         Air::Ask(Question::Receiver(_)) | Air::Armed => {}
     }
     let is_armed = air == Air::Armed;
-    match Radio::look(root) {
-        Radio::Receiver { lost: true, .. } => Err("DJI drone: connection lost"),
-        // the armed one is this receiver's, not another's
-        Radio::Receiver { id, armed, .. } if armed || !is_armed => {
+    match radio() {
+        // it ended between the two looks, and DJI's link has nothing either
+        Radio::Free if !is_armed => Ok(None),
+        Radio::Receiver { lost: true, .. } => Err("DJI drone lost while armed"),
+        // this receiver says it, not another
+        Radio::Receiver { id, dji_armed, .. } if dji_armed || !is_armed => {
             Beside::of(id).map(Some).ok_or(ANOTHER)
         }
         _ if is_armed => Err(ARMED),
@@ -122,7 +144,7 @@ mod tests {
 
     fn both(g: &Goggles) -> [Option<&'static str>; 2] {
         let mut guard = Guard::new(g.root(), Duration::ZERO);
-        let now = Now::look(g.root(), &mut guard);
+        let now = Now::look(g.root(), &mut guard, |_| None);
         Picture::ALL.map(|p| now.why_not(p))
     }
 
@@ -133,7 +155,10 @@ mod tests {
         for (says, why) in [
             ("linked=1\narmed=0\nlost=0\nlosses=1", "DJI drone connected"),
             ("linked=1\narmed=1\nlost=0\nlosses=1", ARMED),
-            ("linked=0\narmed=0\nlost=1", "DJI drone: connection lost"),
+            (
+                "linked=0\narmed=0\nlost=1\naloft=1",
+                "DJI drone lost while armed",
+            ),
             ("", "Starting"),
         ] {
             g.dji(says);
@@ -150,7 +175,7 @@ mod tests {
     fn beside_a_receiver_only_what_has_passed_or_is_unlocked() {
         let g = Goggles::new("beside");
         g.receiver("fpvos", true);
-        let locked = Some("Not tested beside fpvOS yet");
+        let locked = Some("Locked beside fpvOS");
         assert_eq!(both(&g), [locked; 2]);
         g.unlock("analog view");
         assert_eq!(both(&g), [locked; 2], "another receiver");
@@ -166,6 +191,29 @@ mod tests {
         assert_eq!(both(&g), [locked, None]);
         g.receiver("fpvos", false);
         assert_eq!(both(&g), [Some(ARMED); 2]);
+    }
+
+    #[test]
+    fn a_receiver_that_ended_between_two_looks_locks_nothing() {
+        let runs = Air::Ask(Question::Receiver("fpvOS"));
+        assert_eq!(beside(runs, || Radio::Free), Ok(None));
+        assert_eq!(beside(Air::Armed, || Radio::Free), Err(ARMED));
+        assert_eq!(beside(runs, || Radio::Dji("x".into())), Err(ANOTHER));
+    }
+
+    #[test]
+    fn what_the_receiver_loses_ends_the_view_alone() {
+        let g = Goggles::new("suffers");
+        g.receiver("analog", true);
+        let mut guard = Guard::new(g.root(), Duration::ZERO);
+        let mut now = |pair| {
+            g.unlock(pair);
+            let now = Now::look(g.root(), &mut guard, |id| id.map(|_| "Paused"));
+            Picture::ALL.map(|p| now.why_not(p))
+        };
+        let locked = Some("Locked beside Analog");
+        assert_eq!(now("analog view"), [Some("Paused"), locked]);
+        assert_eq!(now("analog feed"), [locked, None]);
     }
 
     #[test]
@@ -188,9 +236,25 @@ mod tests {
         assert_eq!(
             both(&g),
             [
-                Some("Not tested beside Analog yet"),
+                Some("Locked beside Analog"),
                 Some("Paused: high temperature")
             ]
         );
+    }
+
+    /// Its rule is `tg_air`'s alone: a DJI drone that was lost closes only when it was surely armed at that moment
+    #[test]
+    fn a_drone_lost_on_the_ground_or_not_known_closes_nothing() {
+        let g = Goggles::new("may-lost");
+        for armed in ["0", "-1"] {
+            g.dji(&format!("linked=0\narmed={armed}\nlost=1\naloft=0"));
+            assert_eq!(both(&g), [None; 2], "armed={armed}");
+            g.dji(&format!("linked=0\narmed={armed}\nlost=1"));
+            assert_eq!(both(&g), [None; 2], "armed={armed}, and no more is said");
+            g.dji(&format!("linked=0\narmed={armed}\nlost=2\naloft=2"));
+            assert!(both(&g).iter().all(Option::is_some), "armed={armed}");
+        }
+        g.dji("linked=1\narmed=0\nlost=0\nlosses=1");
+        assert_eq!(both(&g), [Some("DJI drone connected"); 2]);
     }
 }

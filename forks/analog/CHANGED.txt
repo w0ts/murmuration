@@ -3,10 +3,18 @@ based on commit dbc0350b37caee41b86cf798416254bb7f9ebe20 of 2026-12-29.
 Changed by w0ts in December 2026. New files and changes: Copyright (c) 2026 w0ts, under the licence of this folder,
 or that of the file where it names another one.
 
+  changed  NOTICE
   changed  README.md
+  changed  THIRD-PARTY-NOTICES
+  changed  adjust.c
+  changed  adjust_draw.h
   changed  aircraft_switch.c
+  new      assets/NOTICE
   changed  assets/tile.rgba
+  new      beside.h
   changed  channels.c
+  new      conf_lines.h
+  new      conf_take.h
   changed  contract.json
   changed  entry.c
   changed  files_lock.h
@@ -16,11 +24,13 @@ or that of the file where it names another one.
   changed  hook/hook.c
   new      hook/side_chip.h
   changed  mod.json
+  new      mode_now.h
   new      now_dir.h
   new      picture_places.h
   changed  playback.c
   changed  quickbar.c
   new      radio_between.h
+  new      radio_drone.h
   new      radio_obey.h
   new      radio_rec.h
   new      radio_say.h
@@ -30,6 +40,7 @@ or that of the file where it names another one.
   changed  record.c
   changed  record.h
   new      recorder.h
+  new      recorder_end.h
   new      recorder_move.h
   changed  see_through.c
   changed  see_through.h
@@ -37,7 +48,11 @@ or that of the file where it names another one.
   changed  spectrum.h
   changed  stock_ui.c
   changed  stock_ui.h
+  new      test/adjust_save_test.c
+  changed  test/build_gate_test.c
   changed  test/channels.test.ts
+  changed  test/colour_test.c
+  new      test/conf-take.test.ts
   new      test/console.test.ts
   new      test/console_test.c
   new      test/cp_side_test.c
@@ -46,16 +61,27 @@ or that of the file where it names another one.
   new      test/frame_gone_test.c
   new      test/frame_ring.test.ts
   new      test/frame_ring_test.c
+  changed  test/gfsk_test.c
+  new      test/grain.test.ts
+  new      test/grain_test.c
   changed  test/hud_test.c
+  new      test/leave.test.ts
+  new      test/leave_test.c
   new      test/leftover.test.ts
   new      test/leftover_test.c
+  new      test/levels.test.ts
+  new      test/levels_test.c
   new      test/load.test.ts
   new      test/load_test.c
+  new      test/mode_now.test.ts
+  new      test/mode_now_test.c
+  new      test/notices.test.ts
   new      test/obey.test.ts
   new      test/obey_service.c
   new      test/obey_test.c
   new      test/panel_blur.test.ts
   new      test/panel_blur_test.c
+  changed  test/picture_test.c
   new      test/radio_signs.test.ts
   new      test/radio_signs_test.c
   new      test/scan_clock_test.c
@@ -69,11 +95,19 @@ or that of the file where it names another one.
   new      test/side.test.ts
   new      test/side_chip_test.c
   new      test/side_direct_test.c
+  new      test/side_guard_test.c
   new      test/side_scan_test.c
   new      test/side_switch_test.c
+  new      test/side_view_test.c
   changed  test/spectrum.test.ts
   changed  test/sync_test.c
+  changed  test/tone.test.ts
+  new      test/type.test.ts
+  new      test/type_test.c
+  new      test/visits_test.c
+  changed  tone.h
   new      view/alive.h
+  new      view/beside_once.h
   new      view/camera.c
   new      view/camera.h
   new      view/camera_view.h
@@ -82,6 +116,9 @@ or that of the file where it names another one.
   changed  view/fm_cvbs_demod.c
   changed  view/fm_cvbs_demod.h
   new      view/frame_ring.h
+  changed  view/gfsk.c
+  new      view/grain.c
+  new      view/grain.h
   changed  view/hud.c
   changed  view/hud.h
   changed  view/iq_pack.h
@@ -91,6 +128,8 @@ or that of the file where it names another one.
   changed  view/load.h
   changed  view/logstamp.c
   new      view/panel_blur.h
+  changed  view/picture.c
+  changed  view/picture.h
   changed  view/quickkey.c
   changed  view/quickkey.h
   changed  view/radio.c
@@ -100,18 +139,23 @@ or that of the file where it names another one.
   new      view/ready.h
   changed  view/scan.c
   changed  view/scan.h
+  new      view/scan_order.h
   changed  view/screen.c
   changed  view/screen.h
   changed  view/service.c
   changed  view/service.h
   changed  view/settings.c
   changed  view/settings.h
+  new      view/sharp.c
+  new      view/sharp.h
   new      view/side.h
   new      view/side_direct.h
+  new      view/side_guard.h
   new      view/side_scan.h
   new      view/side_switch.h
   new      view/step.h
   changed  view/view.c
+  new      visits.h
   left out docs/screenshots/aircraft-list.png
   left out docs/screenshots/bottom-menu.png
   left out docs/screenshots/channel-list.png

@@ -4,7 +4,14 @@
  * catch up by, 60 to fall back), and pictures that take a few jittery ms to get here. The cases and the air unit's side are kestrel-gnd's
  * tools/test/lead_lock_test.cpp, with a 100 Hz screen as in the Goggles 3 and a 60 Hz one added.
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later
+ * Parts of this file are ported from kestrel-gnd, the receiver of fpvOS (https://github.com/gehee/kestrel-gnd):
+ * tools/test/lead_lock_test.cpp.
+ * Copyright (C) 2026 gehee and the kestrel-gnd contributors.
+ * Those parts are free software under the GNU General Public License, version 3, as published by the Free
+ * Software Foundation, and come WITHOUT ANY WARRANTY; see LICENSES/GPL-3.0-only.txt. Changed for this mod
+ * since 2026-12-28.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
  */
 #undef NDEBUG
 #include <assert.h>
@@ -118,10 +125,17 @@ int main(void) {
         assert(L.late == 0 && fabs(L.wait_us - 2000) < 1);
         assert(fpvos_lead_target(&L, 101, 8000, 1000, g + 20, 30) == g + 20); /* near enough: it stays */
         assert(fpvos_lead_target(&L, 0, 8000, 1000, 77, 30) == 77);
-        /* a few pictures far behind the rest are waited for */
+        /* a few pictures far behind the rest: LEAD waits for them, LEAD TIGHT lets them be late */
         for (int i = 0; i <= 100; i++) L.u[i] = i < 99 ? 1000 + 20.0 * i : 3900;
-        (void)fpvos_lead_target(&L, 101, 8000, 1000, fpvos_lead_target(&L, 101, 8000, 1000, 0, 30), 30);
+        const double all = fpvos_lead_target(&L, 101, 8000, 1000, 0, 30);
+        (void)fpvos_lead_target(&L, 101, 8000, 1000, all, 30);
+        const double wait = L.wait_us;
         assert(L.late == 0);
+        L.drop_us = FPVOS_LEAD_TIGHT_US;
+        const double tight = fpvos_lead_target(&L, 101, 8000, 1000, all, 30);
+        (void)fpvos_lead_target(&L, 101, 8000, 1000, tight, 30);
+        assert(L.late > 0.01 && L.late < 0.03 && L.wait_us < wait - 700);
+        L.drop_us = 0;
     }
     { /* the sorted cost is the plain one, wherever g is */
         static double s[400];

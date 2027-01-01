@@ -41,8 +41,12 @@ name = "smbshare"
 required-features = ["smbshare"]
 
 [[test]]
+name = "unsure"
+required-features = ["backpack", "firewall"]
+
+[[test]]
 name = "kept"
-required-features = ["airplay", "airplaytv", "backpack", "betaflight", "feed", "firewall", "pcdisplay", "smbshare"]
+required-features = ["airplay", "airplaytv", "backpack", "feed", "firewall", "pcdisplay", "smbshare"]
 
 # Everything that is off leaves nothing: tests/off.sh runs it as root in containers
 [[test]]
@@ -50,7 +54,7 @@ name = "off"
 path = "tests/off.rs"
 test = false
 harness = false
-required-features = ["airplay", "airplaytv", "betaflight", "firewall", "pcdisplay", "smbshare"]
+required-features = ["airplay", "airplaytv", "firewall", "pcdisplay", "smbshare"]
 
 [features]
 # not in the package until it was tried with an iPhone
@@ -59,7 +63,7 @@ airplay = ["dep:plugin-airplay"]
 airplaytv = ["dep:plugin-airplay", "plugin-airplay/tv"]
 # with the part mods/backpack; not in the package until it was tried on the goggles
 backpack = ["dep:plugin-backpack"]
-# not in the package until it was tried with a flight controller
+# left out of the package for now: BETAFLIGHT=1 puts it in (os/package/parts.json)
 betaflight = ["dep:plugin-betaflight"]
 # not in the package until it was tried with a Mac, a PC and an iPhone
 smbshare = ["dep:plugin-smbshare"]

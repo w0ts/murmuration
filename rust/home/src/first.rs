@@ -1,21 +1,26 @@
 //! The first page: the user's aircraft and a plus for another one, the receivers, the recordings, and Settings.
 
+use std::path::PathBuf;
+
 use home_ui::{Canvas, Edge, Font, Key};
 
+use crate::afresh;
 use crate::behind::ROOM;
-use crate::call::Name;
 use crate::channels::Source;
 use crate::days::moment;
 use crate::dji_page;
-use crate::fleet::{Craft, Fleet};
+use crate::fleet::{Craft, Fleet, Mark};
 use crate::gallery;
 use crate::home::{Home, Place, Wish};
 use crate::icons::{self, Icon};
 use crate::kit::{self, area, Area, ACCENT, BACK, BAD, DIM, EDGE, GOOD, HEADING, ON, TEXT, WARN};
 use crate::parts::{Press, HOME};
+use crate::photo;
 use crate::recordings;
-use crate::services::{Phase, Tone, BROWSER, FOLDER, NETWORK};
+use crate::services::{Phase, Services, Tone, BROWSER, FOLDER, NETWORK, TV};
+use crate::settings::Group;
 use crate::slot::Is;
+use crate::start_on;
 use crate::storage;
 use crate::tile;
 
@@ -28,7 +33,7 @@ const WIDE: i32 = 1740;
 const PLUS: i32 = 76;
 /// The clock's room, left of the battery
 const CLOCK: i32 = 96;
-const CRAFT_SHOWN: usize = 4;
+pub const CRAFT_SHOWN: usize = 4;
 /// The newest recordings, as in their own page
 pub const CLIPS_SHOWN: usize = 3;
 
@@ -83,7 +88,6 @@ struct Top {
     service: &'static str,
 }
 
-const TV: &str = "airplaytv";
 const TOP: [Top; 9] = [
     Top { name: "Auto-start last receiver", icon: Icon::Resume, service: "" },
     Top { name: "Wi-Fi", icon: Icon::Network, service: NETWORK },
@@ -100,34 +104,54 @@ const TOP: [Top; 9] = [
 /// How an icon stands
 struct State {
     on: bool,
+    /// It is on its way: a ring turns round it
+    starts: bool,
     word: String,
     color: u32,
 }
 
 fn state(h: &Home, t: &Top) -> State {
-    let as_on = |on: bool| State { on, word: if on { "On" } else { "Off" }.into(), color: ON };
+    let as_on = |on: bool| State { on, starts: false, word: if on { "On" } else { "Off" }.into(), color: ON };
     if t.icon == Icon::Resume {
         return as_on(h.fleet.resume);
     }
     if let Some(trouble) = storage::trouble(&h.slot, &h.room).filter(|_| t.icon == Icon::Card) {
-        return State { on: true, word: format!("{}: {}", trouble.of, trouble.word), color: trouble.color };
+        return State { on: true, starts: false, word: format!("{}: {}", trouble.of, trouble.word), color: trouble.color };
     }
     if let Some((_, on)) = room(h).filter(|_| t.icon == Icon::Room) {
+        if on && h.room_starts {
+            return State { on: false, starts: true, word: "Starting".into(), color: ON };
+        }
         // never "on" with nothing to be seen
         let why = if h.room_why.is_empty() { "no video yet" } else { &h.room_why };
-        return if on && h.room_waits { State { on: false, word: why.into(), color: ON } } else { as_on(on) };
+        return if on && h.room_waits { State { on: false, starts: false, word: why.into(), color: ON } } else { as_on(on) };
     }
     if t.service.is_empty() {
-        return State { on: false, word: String::new(), color: ON };
+        return State { on: false, starts: false, word: String::new(), color: ON };
     }
     if let Some(s) = h.services.list.iter().find(|s| s.id == t.service) {
+        // never as off: the user has it on
+        if let Some(why) = s.trouble() {
+            return State { on: true, starts: false, word: why.into(), color: s.color() };
+        }
+        if t.service == NETWORK && h.services.is_unfiltered() {
+            return State { on: true, starts: false, word: format!("{}, no network filter", s.word()), color: BAD };
+        }
         let warns = s.phase == Phase::On && s.tone >= Tone::Warning;
-        return State { on: s.is_on(), word: s.word().into(), color: if warns { s.color() } else { ON } };
+        let starts = s.starts();
+        return State { on: s.is_on() && !starts, starts, word: s.word().into(), color: if warns { s.color() } else { ON } };
     }
     match h.parts.find(t.service) {
         Some(p) => as_on(p.entries.iter().any(|e| e.kind == Press::Switch && e.on)),
-        None => State { on: false, word: "Not available".into(), color: ON },
+        // the program of all of them has stopped: a fault
+        None => State { on: true, starts: false, word: "Not available".into(), color: BAD },
     }
+}
+
+/// The names of the icons in the top row whose service starts, and the front camera's
+pub fn starting(services: &Services, room_starts: bool) -> Vec<&'static str> {
+    let starts = |t: &&Top| (t.icon == Icon::Room && room_starts) || services.list.iter().any(|s| s.id == t.service && s.starts());
+    TOP.iter().filter(starts).map(|t| t.name).collect()
 }
 
 /// Home's own part, and whether the front cameras are to be seen behind Home
@@ -149,13 +173,18 @@ fn tops<'t>(h: &Home) -> Vec<&'t Top> {
         .collect()
 }
 
-/// Those of the list, and behind them those that are only heard
+/// Those of the list that are shown, and behind them those that are only heard. The joystick counts these places; a drone's number in
+/// the list is another one when a receiver is missing
 fn drones(h: &Home) -> usize {
-    h.fleet.crafts.len() + h.found.tiles.len()
+    h.drones().len() + h.found.tiles.len()
 }
 
 fn drone<'h>(h: &'h Home<'_>, i: usize) -> Option<&'h Craft> {
-    h.fleet.crafts.get(i).or_else(|| h.found.tiles.get(i.checked_sub(h.fleet.crafts.len())?))
+    let shown = h.drones();
+    match shown.get(i) {
+        Some(number) => h.fleet.crafts.get(*number),
+        None => h.found.tiles.get(i.checked_sub(shown.len())?),
+    }
 }
 
 /// Tiles of drones that are only heard have come or gone, from `was` to `now`, behind `own` others: what was in focus still is. The
@@ -271,6 +300,10 @@ fn draw_top(c: &mut impl Canvas, h: &Home, f: Focus, cells: &Cells) {
         let off = if focus || t.icon == Icon::Settings { TEXT } else { DIM };
         kit::tile(c, b, b.h / 2, focus);
         icons::draw(c, t.icon, middle(b), b.y + b.h / 2, if s.on { s.color } else { off });
+        if s.starts && h.rings.contains(&t.name) {
+            // the frame of the one in focus has the colour of the others' ring
+            icons::ring(c, middle(b), b.y + b.h / 2, h.ring_at, if focus { TEXT } else { ON });
+        }
         if s.on {
             // the frame of the one in focus has the same colour: a gap keeps them apart
             if focus {
@@ -290,18 +323,22 @@ fn draw_top(c: &mut impl Canvas, h: &Home, f: Focus, cells: &Cells) {
     }
 }
 
-/// One aircraft: the drawing, with its name. `heard`: there is a signal on its channel
+/// One aircraft: its photo, or the drawing, with its name. `heard`: there is a signal on its channel
 pub fn draw_craft(c: &mut impl Canvas, h: &Home, craft: &Craft, heard: bool, b: Area, focus: bool) {
     let is_on = h.is_on(craft);
+    let line = craft.sub();
     let (sub, color) = match () {
         _ if h.runs(craft) => ("Running".into(), GOOD),
-        _ if is_on => (format!("On, {}", craft.sub()), GOOD),
+        _ if is_on => (format!("On, {line}"), GOOD),
         _ if heard && craft.name.is_empty() => (format!("Signal, {}", craft.channel), GOOD),
-        _ if heard => (format!("Signal, {}", craft.sub()), GOOD),
-        _ => (craft.sub(), DIM),
+        _ if heard => (format!("Signal, {line}"), GOOD),
+        _ => (line, DIM),
     };
     kit::tile(c, b, 24, focus);
-    kit::drone(c, middle(b), b.y + 98, craft.source.about().rotor);
+    match h.photos.of(craft) {
+        Some(own) => photo::fill(c, b, 24, own),
+        None => kit::drone(c, middle(b), b.y + 98, craft.source.about().rotor),
+    }
     if is_on && !focus {
         c.outline(b.x, b.y, b.w, b.h, Edge { radius: 24, width: 4 }, GOOD);
     }
@@ -320,7 +357,7 @@ fn lifted(c: &mut impl Canvas, f: Focus, focus: bool, b: Area) -> Area {
 
 /// Beside "My drones": the ones that are on, also when their tiles are further along. Of one that nobody can tell: no name
 fn who_is_on(h: &Home) -> String {
-    let names: Vec<&str> = h.calls.on.iter().filter_map(|i| h.fleet.crafts.get(*i)).map(|c| &*c.name).collect();
+    let names: Vec<&str> = h.calls.on.iter().filter_map(|i| h.drone(*i)).map(|c| &*c.name).collect();
     match names[..] {
         [] if h.calls.nameless => "Drone linked, name unknown".into(),
         [] => String::new(),
@@ -329,9 +366,11 @@ fn who_is_on(h: &Home) -> String {
 }
 
 /// This drone, which is on, for the joystick; `None` when the joystick is on such a one already, or on a tile that is moved
-pub fn to_the_one_on(h: &Home, f: Focus, name: &Name) -> Option<Focus> {
-    let is_there = f.lifted.is_some() || (f.line == Line::Craft && h.calls.on.contains(&f.at));
-    let at = h.calls.on.iter().copied().find(|i| h.fleet.crafts.get(*i).is_some_and(|c| c.radio.as_ref() == Some(name))).filter(|_| !is_there)?;
+pub fn to_the_one_on(h: &Home, f: Focus, mark: Mark) -> Option<Focus> {
+    let shown = h.drones();
+    let is_there = f.lifted.is_some() || (f.line == Line::Craft && shown.get(f.at).is_some_and(|i| h.calls.on.contains(i)));
+    let is_named = |i: &usize| h.calls.on.contains(i) && h.fleet.crafts[*i].mark() == Some(mark);
+    let at = shown.iter().position(is_named).filter(|_| !is_there)?;
     let mut to = Focus { line: Line::Craft, at, ..f };
     to.follow(h);
     Some(to)
@@ -340,18 +379,24 @@ pub fn to_the_one_on(h: &Home, f: Focus, name: &Name) -> Option<Focus> {
 fn draw_crafts(c: &mut impl Canvas, h: &Home, f: Focus, cells: &Cells) {
     c.text(Font::Small, LEFT, 150, "My drones", HEADING);
     let from = c.text_width(Font::Small, "My drones") + 32;
-    kit::text(c, Font::Small, LEFT + from, 150, WIDE - from, &who_is_on(h), GOOD);
-    let n = drones(h);
+    // never as if there were none
+    let trouble = afresh::of_drones(h);
+    if trouble.is_empty() {
+        kit::text(c, Font::Small, LEFT + from, 150, WIDE - from, &who_is_on(h), GOOD);
+    } else {
+        kit::text(c, Font::Small, LEFT + from, 150, WIDE - from, trouble, WARN);
+    }
+    let (n, shown) = (drones(h), h.drones());
     for i in f.first..n.min(f.first + CRAFT_SHOWN) {
         let focus = f.line == Line::Craft && f.at == i;
         let b = lifted(c, f, focus, cells.place(Line::Craft, i));
         let at = f.under(Line::Craft, i);
         if let Some(craft) = drone(h, at) {
-            let heard = at >= h.fleet.crafts.len() || h.found.own.contains(&at);
+            let heard = shown.get(at).is_none_or(|number| h.found.own.contains(number));
             draw_craft(c, h, craft, heard, b, focus);
         }
     }
-    draw_plus(c, cells.place(Line::Craft, n), f.line == Line::Craft && f.at == n, n == 0);
+    draw_plus(c, cells.place(Line::Craft, n), f.line == Line::Craft && f.at == n, n == 0 && !h.fleet.is_unread());
     kit::scroll(c, area(LEFT, 492, WIDE, 10), f.first as i32, CRAFT_SHOWN as i32, n as i32);
     if f.first > 0 {
         c.text(Font::Strong, LEFT - 44, 312, "‹", ACCENT);
@@ -405,6 +450,7 @@ fn receiver(h: &Home, source: Source) -> (String, u32, Option<i32>) {
         },
         _ if source == Source::Dji => (if dji_page::is_on(h) { "Home panels" } else { "DJI menus" }.into(), DIM),
         _ if !h.fleet.used[source as usize] => ("Choose a channel".into(), DIM),
+        _ if start_on::tile_scans(h, source) => (format!("Scan, last: {}", h.fleet.receivers[source as usize]), DIM),
         _ => (format!("Last: {}", h.fleet.receivers[source as usize]), DIM),
     };
     (said, color, signal)
@@ -416,7 +462,7 @@ fn draw_receivers(c: &mut impl Canvas, h: &Home, f: Focus, cells: &Cells) {
     if is_legacy(h, all.len()) {
         let (b, focus) = (cells.place(Line::Receiver, all.len()), f.line == Line::Receiver && f.at == all.len());
         kit::tile(c, b, 20, focus);
-        kit::text(c, Font::Strong, b.x + 27, b.y + 15, b.w - 54, LEGACY, TEXT);
+        h.logos.head(c, Source::Dji, "legacy", [b.x + 27, b.y + 15, b.w - 54]);
         kit::text(c, Font::Small, b.x + 27, b.y + 60, b.w - 54, "DJI screen", DIM);
     }
     for i in 0..all.len() {
@@ -424,7 +470,7 @@ fn draw_receivers(c: &mut impl Canvas, h: &Home, f: Focus, cells: &Cells) {
         let b = lifted(c, f, f.line == Line::Receiver && f.at == i, cells.place(Line::Receiver, i));
         let (said, color, signal) = receiver(h, source);
         kit::tile(c, b, 20, f.line == Line::Receiver && f.at == i);
-        kit::text(c, Font::Strong, b.x + 27, b.y + 15, b.w - 54, source.about().name, TEXT);
+        h.logos.head(c, source, "", [b.x + 27, b.y + 15, b.w - 54]);
         kit::text(c, Font::Small, b.x + 27, b.y + 60, b.w - 54, &said, color);
         if let Some(signal) = signal {
             kit::bars(c, b.x + b.w - 86, b.y + 56, signal);
@@ -451,16 +497,14 @@ fn draw_clips(c: &mut impl Canvas, h: &Home, f: Focus, cells: &Cells) {
         let (title, sub, color) = match i {
             0 => (format!("Last {REPLAY_S} s"), if cells.clips > 0 { "Replay" } else { "No recordings" }.into(), ACCENT),
             _ if i > cells.clips => {
-                let known = h.card.total > 0 || h.slot.is == Is::Ready;
-                let sub = if known { format!("{} on the card", h.card.total) } else { h.slot.brief().into() };
                 let trouble = storage::trouble(&h.slot, &h.room).map(|t| (t.said, t.color));
-                room = trouble.or_else(|| Some((storage::free(&h.slot, &h.room)?, DIM)));
+                room = trouble.or_else(|| Some((storage::below(&h.slot, &h.room)?, DIM)));
                 let sub = match two_lines(&mut room) {
                     Some((first, color)) => {
                         sub_color = color;
                         first
                     }
-                    None => sub,
+                    None => on_the_card(h),
                 };
                 ("All recordings".into(), sub, TEXT)
             }
@@ -479,6 +523,16 @@ fn draw_clips(c: &mut impl Canvas, h: &Home, f: Focus, cells: &Cells) {
     }
 }
 
+/// How many recordings, or why nobody knows. Those of a card that a computer has cannot be opened
+fn on_the_card(h: &Home) -> String {
+    let known = h.slot.is != Is::AtTheComputer && (h.card.total > 0 || h.slot.is == Is::Ready);
+    if known {
+        format!("{} on the card", h.card.total)
+    } else {
+        h.slot.brief().into()
+    }
+}
+
 /// What is wrong with the card, when it has two parts: both lines of the tile. The first one, and its colour; the second one stays
 fn two_lines(room: &mut Option<(String, u32)>) -> Option<(String, u32)> {
     let (said, color) = room.as_mut()?;
@@ -488,7 +542,7 @@ fn two_lines(room: &mut Option<(String, u32)>) -> Option<(String, u32)> {
     Some((first, *color))
 }
 
-/// The receiver in focus, when a press starts it on its last channel
+/// The receiver in focus, when a press starts it on its last channel, or with a scan
 fn starts_at_once(h: &Home, f: Focus) -> Option<Source> {
     let source = h.receivers().get(f.at).copied().filter(|_| f.line == Line::Receiver)?;
     let runs = h.receiver.running.as_ref().is_some_and(|c| c.source == source);
@@ -513,15 +567,21 @@ fn draw_arrows(c: &mut impl Canvas, h: &Home, cells: &Cells, f: Focus) {
 /// The number of the tile in focus, when holding the joystick does something
 fn tile_at(h: &Home, f: Focus) -> Option<usize> {
     match f.line {
-        Line::Craft => (f.at < h.fleet.crafts.len()).then_some(f.at),
+        Line::Craft => h.drones().get(f.at).copied(),
         Line::Receiver => h.receivers().get(f.at).map(|s| tile::number(*s)),
         _ => None,
     }
 }
 
-/// The place of the tile in focus on the screen, for what shows how long it is held
+/// The place of the tile in focus on the screen, for what shows how long it is held: of a recording its picture, as in their own page
 fn held_area(cells: &Cells, f: Focus) -> Area {
-    cells.place(f.line, f.at)
+    let b = cells.place(f.line, f.at);
+    Area { h: if f.line == Line::Clip { gallery::PICTURE } else { b.h }, ..b }
+}
+
+/// The recording in focus, by its place in the list
+fn clip_at(h: &Home, f: Focus) -> Option<usize> {
+    f.at.checked_sub(1).filter(|i| f.line == Line::Clip && *i < clips_shown(h))
 }
 
 /// Each tile that is on the screen, for who points at it
@@ -547,34 +607,56 @@ pub fn point(h: &Home, f: &mut Focus, line: u8, at: usize) -> bool {
     true
 }
 
-/// `notice`: what Home has to say. `fills`: kit::fills
-pub fn draw(c: &mut impl Canvas, h: &Home, f: Focus, notice: &str, fills: i32) {
+/// The joystick is down on the one in focus. `fills`: kit::fills
+fn draw_pressed(c: &mut impl Canvas, cells: &Cells, f: Focus, fills: i32) {
+    let b = cells.place(f.line, f.at);
+    match f.line {
+        Line::Clip if (1..=cells.clips).contains(&f.at) => gallery::press_cell(c, (b.x, b.y)),
+        Line::Craft if f.at < cells.crafts => kit::pressed(c, b, 24, kit::FRAME),
+        Line::Top | Line::Craft => kit::pressed(c, b, b.h / 2, kit::FRAME),
+        Line::Receiver | Line::Clip => kit::pressed(c, b, 20, kit::FRAME),
+    }
+    kit::fills(c, held_area(cells, f), fills);
+}
+
+/// `notice`: what Home has to say. `held`: the joystick is down on the one in focus, and how far that has come (kit::fills)
+pub fn draw(c: &mut impl Canvas, h: &Home, f: Focus, notice: &str, held: Option<i32>) {
     let cells = Cells::new(h, f);
     draw_top(c, h, f, &cells);
     draw_crafts(c, h, f, &cells);
     draw_receivers(c, h, f, &cells);
     draw_clips(c, h, f, &cells);
     put_spots(c, h, f, &cells);
-    kit::fills(c, held_area(&cells, f), fills);
+    if let Some(fills) = held {
+        draw_pressed(c, &cells, f, fills);
+    }
     draw_arrows(c, h, &cells, f);
+    let (said, color) = foot_line(h, f, notice);
+    c.text(Font::Small, LEFT, 1000, &said, color);
+}
+
+/// What the keys do now, or what there is to say
+fn foot_line(h: &Home, f: Focus, notice: &str) -> (String, u32) {
     let at_once = starts_at_once(h, f);
     let hold = tile_at(h, f).is_some() && !h.fleet.menu;
-    let on = h.fleet.crafts.get(f.at).filter(|c| f.line == Line::Craft && h.is_on(c)).map(|c| &*c.name);
-    let (said, color) = match h.receives() {
+    let on = drone(h, f.at).filter(|c| f.line == Line::Craft && h.is_on(c)).map(|c| &*c.name);
+    match h.receives() {
         _ if f.lifted.is_some() => ("Left, Right: move. Press: drop. Back: cancel.".into(), TEXT),
         _ if !notice.is_empty() => (notice.into(), TEXT),
         _ if on.is_some() => (format!("Press: start {}. Hold: edit or move. Back: return.", on.unwrap_or_default()), DIM),
         _ if h.search.looking => ("Searching for fpvOS drone".into(), DIM),
         _ if h.found.listening => ("Searching for drones".into(), DIM),
         _ if at_once.is_some() => {
-            let on = &h.fleet.receivers[at_once.unwrap_or_default() as usize];
-            (format!("Press: start on {on}. Hold: channels, edit or move. Back: return."), DIM)
+            let source = at_once.unwrap_or_default();
+            let does = if start_on::tile_scans(h, source) { "scan".into() } else { format!("start on {}", h.fleet.receivers[source as usize]) };
+            (format!("Press: {does}. Hold: channels, edit or move. Back: return."), DIM)
         }
+        None if clip_at(h, f).is_some() => (gallery::HOLD.into(), DIM),
+        None if tile(h, f) == Some(Tile::Clips) => ("Press: open. Hold: settings. Back: return.".into(), DIM),
         Some(running) => (format!("Joystick: choose. Press: open. Back: video. Hold Back: stop {}.", running.said()), DIM),
         None if hold => ("Joystick: choose. Press: open. Hold: edit or move. Back: return.".into(), DIM),
         None => ("Joystick: choose. Press: open. Back: return.".into(), DIM),
-    };
-    c.text(Font::Small, LEFT, 1000, &said, color);
+    }
 }
 
 /// Its picture; before the first time its channels
@@ -585,7 +667,7 @@ fn open_receiver(h: &Home, source: Source) -> Wish {
         // ours again after DJI legacy
         Source::Dji => dji_page::open(h),
         _ if runs => Wish::Go(Place::Live, 0),
-        _ if h.fleet.used[source as usize] => Wish::Start(Craft { source, channel: h.fleet.receivers[source as usize].clone(), ..Craft::default() }),
+        _ if h.fleet.used[source as usize] => start_on::press(h, source),
         _ => Wish::Channels(source),
     }
 }
@@ -626,6 +708,10 @@ pub enum Tile {
     Craft(Craft),
     Receiver(Source),
     Legacy,
+    /// Its name
+    Clip(PathBuf),
+    /// "All recordings"
+    Clips,
 }
 
 pub fn tile(h: &Home, f: Focus) -> Option<Tile> {
@@ -633,23 +719,27 @@ pub fn tile(h: &Home, f: Focus) -> Option<Tile> {
         Line::Craft => drone(h, f.at).cloned().map(Tile::Craft),
         Line::Receiver if is_legacy(h, f.at) => Some(Tile::Legacy),
         Line::Receiver => h.receivers().get(f.at).copied().map(Tile::Receiver),
-        _ => None,
+        Line::Clip if f.at > clips_shown(h) => Some(Tile::Clips),
+        Line::Clip => clip_at(h, f).map(|i| Tile::Clip(h.card.clips[i].name.clone())),
+        Line::Top => None,
     }
 }
 
 /// What holding the joystick opens
-pub fn held(h: &Home, f: Focus) -> Option<Wish> {
-    if f.line == Line::Receiver && is_legacy(h, f.at) {
-        return Some(Wish::DjiLegacy);
+pub fn held(h: &Home, f: Focus) -> Vec<Wish> {
+    match f.line {
+        Line::Receiver if is_legacy(h, f.at) => vec![Wish::DjiLegacy],
+        Line::Clip if f.at > clips_shown(h) => vec![Wish::Settings, Wish::Section(Place::Group, Group::Recordings as usize)],
+        Line::Clip => clip_at(h, f).and_then(|i| gallery::open(clips_shown(h), i, true)).into_iter().collect(),
+        _ => tile_at(h, f).map(|at| Wish::Enter(Place::Tile, at)).into_iter().collect(),
     }
-    tile_at(h, f).map(|at| Wish::Enter(Place::Tile, at))
 }
 
 /// The tile with this number is moved from now on
 pub fn lift(h: &Home, f: &mut Focus, number: usize) {
     let place = match tile::source(number) {
         Some(source) => h.receivers().iter().position(|s| *s == source).map(|at| (Line::Receiver, at)),
-        None => (number < h.fleet.crafts.len()).then_some((Line::Craft, number)),
+        None => h.drones().iter().position(|i| *i == number).map(|at| (Line::Craft, at)),
     };
     if let Some((line, at)) = place {
         *f = Focus { line, at, first: f.first, lifted: Some(Lift { from: at, of: movable(h, line) }) };
@@ -657,10 +747,28 @@ pub fn lift(h: &Home, f: &mut Focus, number: usize) {
     }
 }
 
+/// Where a tile is in its line, and how many places there are
+pub(crate) fn place_of(h: &Home, number: usize) -> Option<(usize, usize)> {
+    let mut f = Focus::default();
+    lift(h, &mut f, number);
+    f.lifted.map(|l| (f.at, l.of))
+}
+
+/// Lifted, moved by one and put down: for who has no joystick on it (web.rs). A drone has another number then
+pub(crate) fn moved(h: &Home, number: usize, key: Key) -> Vec<Wish> {
+    let mut f = Focus::default();
+    lift(h, &mut f, number);
+    let Some(lifted) = f.lifted.filter(|_| matches!(key, Key::Left | Key::Right)) else { return vec![] };
+    move_key(h, &mut f, lifted, key);
+    let Some(keep) = move_key(h, &mut f, lifted, Key::Ok) else { return vec![] };
+    let to = h.drones().get(f.at).copied().filter(|_| f.line == Line::Craft);
+    vec![keep, Wish::About(to.unwrap_or(number))]
+}
+
 /// How many places a tile of this line has
 fn movable(h: &Home, line: Line) -> usize {
     if line == Line::Craft {
-        h.fleet.crafts.len()
+        h.drones().len()
     } else {
         h.receivers().len()
     }
@@ -677,7 +785,7 @@ fn move_key(h: &Home, f: &mut Focus, Lift { from, of }: Lift, key: Key) -> Optio
         Key::Ok => {
             let all = h.receivers();
             let shown: Vec<Source> = (0..n).filter_map(|i| all.get(f.under(Line::Receiver, i)).copied()).collect();
-            let fleet = if f.line == Line::Craft { h.fleet.moved(from, f.at) } else { h.fleet.ordered(&shown) };
+            let fleet = if f.line == Line::Craft { h.fleet.moved(&h.drones(), from, f.at) } else { h.fleet.ordered(&shown) };
             f.lifted = None;
             return (f.at != from).then(|| Wish::Keep(Box::new(fleet)));
         }
@@ -788,7 +896,65 @@ mod tests {
         fn line_height(&mut self, _: Font) -> i32 {
             0
         }
-        fn paint(&mut self, _: i32, _: i32, _: i32, _: i32, _: &dyn Fn(i32, i32, u32) -> u32) {}
+        fn wipe(&mut self, _: [i32; 4]) {}
+        fn paint(&mut self, _: u64, _: [i32; 4], _: home_ui::Pixels) {}
+    }
+
+    /// All that is drawn, one after the other
+    #[derive(Default)]
+    struct Calls(Vec<String>);
+
+    impl Canvas for Calls {
+        fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, radius: i32, color: u32) {
+            self.0.push(format!("rect {x} {y} {w} {h} {radius} {color:x}"));
+        }
+        fn outline(&mut self, x: i32, y: i32, w: i32, h: i32, edge: Edge, color: u32) {
+            self.0.push(format!("outline {x} {y} {w} {h} {edge:?} {color:x}"));
+        }
+        fn text(&mut self, font: Font, x: i32, y: i32, text: &str, color: u32) {
+            self.0.push(format!("text {font:?} {x} {y} {text} {color:x}"));
+        }
+        fn text_width(&mut self, _: Font, text: &str) -> i32 {
+            14 * text.chars().count() as i32
+        }
+        fn line_height(&mut self, _: Font) -> i32 {
+            30
+        }
+        fn wipe(&mut self, _: [i32; 4]) {}
+        fn paint(&mut self, what: u64, area: [i32; 4], _: home_ui::Pixels) {
+            self.0.push(format!("paint {what} {area:?}"));
+        }
+    }
+
+    /// Pressed, everything is where it was, letters too: only a light and a closer frame come, as large as the tile and its frame
+    #[test]
+    fn a_press_moves_nothing() {
+        let clips = [crate::clips::Clip { name: "A.MOV".into(), ..Default::default() }];
+        let h = Home { card: recordings::Card { clips: &clips, total: 1, ..Default::default() }, ..with(3) };
+        for line in Line::ALL {
+            let n = Cells::new(&h, Focus { line, ..Focus::default() }).count(line);
+            for at in 0..n {
+                let f = Focus { line, at, ..Focus::default() };
+                let [chosen, pressed, held] = [None, Some(0), Some(500)].map(|held| {
+                    let mut c = Calls::default();
+                    draw(&mut c, &h, f, "", held);
+                    c.0
+                });
+                let more: Vec<_> = pressed.iter().filter(|call| !chosen.contains(call)).collect();
+                assert!(more.len() == 2 && pressed.len() == chosen.len() + 2, "{line:?} {at}: {more:?}");
+                assert_eq!(held.len(), pressed.len() + 2, "and how far it has come");
+                let b = Cells::new(&h, f).place(line, at);
+                assert!(more[0].starts_with(&format!("rect {} {} {} {} ", b.x, b.y, b.w, b.h)), "{line:?} {at}: {more:?} on {b:?}");
+                // no larger than the frame of the one in focus
+                let outer = more[1].split(" Edge").next().unwrap();
+                assert!(chosen.iter().any(|call| call.starts_with(outer)), "{line:?} {at}: {outer}");
+            }
+        }
+    }
+
+    /// The last line, with Analog in focus
+    fn foot(h: &Home) -> String {
+        foot_line(h, Focus { line: Line::Receiver, at: 1, ..Focus::default() }, "").0
     }
 
     fn with(crafts: usize) -> Home<'static> {
@@ -827,8 +993,8 @@ mod tests {
             let (h, last) = (with(n), Focus { at: 99, ..Focus::default() });
             let f = last.fits(&h);
             assert_eq!((tells(&h, f), f.at, f.first), ((ADD.to_owned(), n + 1), n, n.saturating_sub(CRAFT_SHOWN)));
-            assert_eq!((open(&h, f), tile(&h, f), held(&h, f)), (Wish::Go(Place::New, 0), None, None));
-            draw(&mut Nothing, &h, f, "", 0);
+            assert_eq!((open(&h, f), tile(&h, f), held(&h, f)), (Wish::Go(Place::New, 0), None, vec![]));
+            draw(&mut Nothing, &h, f, "", None);
             for first in 0..=n.saturating_sub(CRAFT_SHOWN) {
                 let cells = Cells::new(&h, Focus { first, ..Focus::default() });
                 let all: Vec<_> = cells.seen(Line::Craft, 0).map(|i| cells.place(Line::Craft, i)).collect();
@@ -859,9 +1025,9 @@ mod tests {
         assert_eq!((tells(&h, on(2)), tells(&h, on(4))), (("Analog".into(), 5), (ADD.into(), 5)));
         assert_eq!((open(&h, on(3)), open(&h, on(4))), (Wish::Start(r1.clone()), Wish::Go(Place::New, 0)));
         // they are not in the list: nothing to edit, and not to be moved, nor another one among them
-        assert_eq!((held(&h, on(2)), held(&h, on(1))), (None, Some(Wish::Enter(Place::Tile, 1))));
+        assert_eq!((held(&h, on(2)), held(&h, on(1))), (vec![], vec![Wish::Enter(Place::Tile, 1)]));
         assert_eq!((movable(&h, Line::Craft), on(9).fits(&h).at), (2, 4));
-        draw(&mut Nothing, &h, on(2), "", 0);
+        draw(&mut Nothing, &h, on(2), "", None);
         // what is in focus stays the same one when they come and go
         let stay = |at, was: &[Craft], now: &[Craft]| stays(on(at), 2, was, now).at;
         let both = [r5.clone(), r1.clone()];
@@ -914,7 +1080,7 @@ mod tests {
     fn a_drone_that_is_on() {
         let mut h = with(6);
         h.fleet.crafts.iter_mut().for_each(|c| c.radio = crate::call::name_of(&c.name));
-        let a4 = b"a4\0\0\0\0\0\0\0\0";
+        let a4 = Mark::Radio(*b"a4\0\0\0\0\0\0\0\0");
         assert_eq!((who_is_on(&h), to_the_one_on(&h, Focus::default(), a4)), (String::new(), None));
         h.calls.nameless = true;
         assert_eq!((who_is_on(&h), to_the_one_on(&h, Focus::default(), a4)), ("Drone linked, name unknown".into(), None));
@@ -923,14 +1089,17 @@ mod tests {
         let f = to_the_one_on(&h, Focus { line: Line::Clip, at: 2, ..Focus::default() }, a4).unwrap();
         assert_eq!((f.line, f.at, f.first), (Line::Craft, 4, 1));
         assert_eq!(open(&h, f), Wish::Start(h.fleet.crafts[4].clone()));
-        assert_eq!([to_the_one_on(&h, f, a4), to_the_one_on(&h, Focus { at: 5, ..f }, a4), to_the_one_on(&h, Focus::default(), b"nobody\0\0\0\0")], [None; 3]);
+        assert_eq!(
+            [to_the_one_on(&h, f, a4), to_the_one_on(&h, Focus { at: 5, ..f }, a4), to_the_one_on(&h, Focus::default(), Mark::Radio(*b"nobody\0\0\0\0"))],
+            [None; 3]
+        );
         let mut moved = Focus::default();
         lift(&h, &mut moved, 1);
         assert_eq!(to_the_one_on(&h, moved, a4), None);
-        draw(&mut Nothing, &h, f, "", 0);
+        draw(&mut Nothing, &h, f, "", None);
         // the list got shorter a moment ago
         h.calls.on = vec![9];
-        draw(&mut Nothing, &h, Focus { at: 6, ..f }, "", 0);
+        draw(&mut Nothing, &h, Focus { at: 6, ..f }, "", None);
         assert_eq!(who_is_on(&h), "");
     }
 
@@ -961,7 +1130,7 @@ mod tests {
         assert_eq!(fleet.order, [Dji, Hdzero, Fpvos, Analog]);
         h.receiver.running = Some(Craft { source: Fpvos, ..Craft::default() });
         assert_eq!(h.receivers().len(), 4);
-        assert_eq!((held(&h, f), held(&h, Focus { line: Line::Top, ..f })), (Some(Wish::Enter(Place::Tile, tile::number(Fpvos))), None));
+        assert_eq!((held(&h, f), held(&h, Focus { line: Line::Top, ..f })), (vec![Wish::Enter(Place::Tile, tile::number(Fpvos))], vec![]));
         let gone = Focus { line: Line::Receiver, at: 3, ..Focus::default() };
         h.receiver.running = None;
         assert_eq!(gone.fits(&h).at, 2);
@@ -978,8 +1147,8 @@ mod tests {
             let ended = Home { fleet: h.fleet.clone(), ..Home::default() };
             let g = f.fits(&ended);
             assert!(g.lifted.is_none() && g.at < 3);
-            draw(&mut Nothing, &ended, g, "", 0);
-            draw(&mut Nothing, &ended, f, "", 0); // and without that look, too
+            draw(&mut Nothing, &ended, g, "", None);
+            draw(&mut Nothing, &ended, f, "", None); // and without that look, too
             assert_eq!((key(&ended, &mut f, Key::Ok), f.lifted), (None, None));
         }
     }
@@ -995,25 +1164,57 @@ mod tests {
         f = keys(&h, f, &[Key::Right; 9]);
         let b = Cells::new(&h, f).place(Line::Receiver, f.at);
         assert!(f.at == n && b.x + b.w <= LEFT + WIDE + 1, "five end where the recordings below them do: {b:?}");
-        assert_eq!((key(&h, &mut f, Key::Ok), open(&h, f), held(&h, f)), (Some(Wish::PressTile), Wish::DjiLegacy, Some(Wish::DjiLegacy)));
+        assert_eq!((key(&h, &mut f, Key::Ok), open(&h, f), held(&h, f)), (Some(Wish::PressTile), Wish::DjiLegacy, vec![Wish::DjiLegacy]));
         // also with an aircraft, and nothing is moved behind it
         h.link = crate::home::Dji { linked: Some(true), signal: Some(3), lost: false };
         assert_eq!(open(&h, f), Wish::DjiLegacy);
         lift(&h, &mut f, tile::number(h.receivers()[n - 1]));
         assert_eq!((keys(&h, f, &[Key::Right; 3]).at, movable(&h, Line::Receiver)), (n - 1, n));
-        draw(&mut Nothing, &h, f, "", 0);
+        draw(&mut Nothing, &h, f, "", None);
     }
 
     #[test]
-    fn who_receives_analog() {
+    fn who_receives() {
         let part = |id: &str| Part { id: id.into(), ..Part::default() };
-        let mut h = Home { parts: Parts { known: true, list: vec![part("twotoz_analog")], ..Parts::default() }, ..Home::default() };
-        assert_eq!((h.engine(Source::Analog), h.engine(Source::Hdzero), h.engine(Source::Dji)), (Some("raven"), None, Some("none")));
-        h.fleet.raven = true;
-        h.parts.list = vec![part("analog")];
-        assert_eq!(h.engine(Source::Analog), Some("analog"));
+        let mut h = Home { parts: Parts { known: true, list: vec![part("analog")], ..Parts::default() }, ..Home::default() };
+        assert_eq!((h.engine(Source::Analog), h.engine(Source::Hdzero), h.engine(Source::Dji)), (Some("analog"), None, Some("none")));
+        // left on /data by a version before: it is no receiver of Home's
+        h.parts.list = vec![part("twotoz_analog")];
+        assert_eq!((h.engine(Source::Analog), h.receivers().contains(&Source::Analog)), (None, false));
         h.parts = Parts::default();
-        assert_eq!((h.engine(Source::Analog), h.engine(Source::Hdzero)), (Some("raven"), Some("open_ofdm")));
+        assert_eq!((h.engine(Source::Analog), h.engine(Source::Hdzero)), (Some("analog"), Some("open_ofdm")));
+    }
+
+    #[test]
+    fn what_is_done_with_a_recording() {
+        let clips: Vec<_> = (0..5).map(|i| crate::clips::Clip { name: format!("{i}.MOV").into(), ..Default::default() }).collect();
+        let mut h = with(1);
+        h.card.clips = &clips;
+        let on = |at| Focus { line: Line::Clip, at, ..Focus::default() };
+        for i in 0..CLIPS_SHOWN {
+            assert_eq!(open(&h, on(i + 1)), Wish::Card(recordings::Wish::Play(i)));
+            assert_eq!(held(&h, on(i + 1)), [Wish::Card(recordings::Wish::Open(i))]);
+            assert_eq!(key(&h, &mut on(i + 1), Key::Ok), Some(Wish::PressTile), "it waits until it is let go");
+            assert_eq!(foot_line(&h, on(i + 1), "").0, gallery::HOLD);
+        }
+        assert_eq!((held(&h, on(0)), tile(&h, on(0))), (vec![], None), "the last seconds");
+        assert_eq!(held(&h, on(4)), [Wish::Settings, Wish::Section(Place::Group, 2)]);
+        assert_eq!(foot_line(&h, on(4), "").0, "Press: open. Hold: settings. Back: return.");
+        h.card.clips = &[];
+        assert_eq!(tile(&h, on(1)), Some(Tile::Clips), "none: the first one is the tile behind them");
+    }
+
+    #[test]
+    fn what_the_last_tile_says_of_the_card() {
+        let mut h = with(0);
+        h.card.total = 5;
+        h.slot.is = Is::Ready;
+        assert_eq!((on_the_card(&h), storage::below(&h.slot, &h.room)), ("5 on the card".into(), None));
+        h.slot.is = Is::AtTheComputer;
+        assert_eq!((on_the_card(&h), storage::below(&h.slot, &h.room)), ("In use by computer".into(), Some("Eject on computer".into())));
+        h.slot.is = Is::Missing;
+        h.card.total = 0;
+        assert_eq!((on_the_card(&h), storage::below(&h.slot, &h.room)), ("No card".into(), None));
     }
 
     #[test]
@@ -1022,6 +1223,12 @@ mod tests {
         assert_eq!(receiver(&h, Source::Analog), ("Choose a channel".into(), DIM, None));
         h.fleet.used[1] = true;
         assert_eq!(receiver(&h, Source::Analog), ("Last: R5".into(), DIM, None));
+        assert_eq!((receiver(&h, Source::Analog).0, foot(&h)), ("Last: R5".into(), "Press: start on R5. Hold: channels, edit or move. Back: return.".into()));
+        h.fleet.scans[1] = true;
+        assert_eq!((receiver(&h, Source::Analog).0, foot(&h)), ("Scan, last: R5".into(), "Press: scan. Hold: channels, edit or move. Back: return.".into()));
+        h.fleet.used[1] = false; // its first start: as ever
+        assert_eq!(receiver(&h, Source::Analog).0, "Choose a channel");
+        (h.fleet.used[1], h.fleet.scans[1]) = (true, false);
         assert_eq!(receiver(&h, Source::Dji), ("DJI menus".into(), DIM, None));
         h.link = crate::home::Dji { linked: Some(true), signal: Some(3), lost: false };
         assert_eq!(receiver(&h, Source::Dji), ("Linked".into(), GOOD, Some(3)));
@@ -1042,7 +1249,7 @@ mod tests {
         // the program of all of them has stopped: a fault, which is said
         let gone = Home { services: Services { list: vec![], seen: true, there: false, ..Services::default() }, ..Home::default() };
         let s = state(&gone, tops(&gone)[1]);
-        assert_eq!((tops(&gone).len(), s.on, &*s.word, s.color), (3, false, "Not available", ON));
+        assert_eq!((tops(&gone).len(), s.on, &*s.word, s.color), (3, true, "Not available", BAD));
         let own = Part { id: HOME.into(), fields: vec![Field { key: ROOM.into(), value: "off".into(), ..Field::default() }], ..Part::default() };
         let mut h = Home { parts: Parts { list: vec![own], ..Parts::default() }, ..Home::default() };
         assert_eq!(tops(&h).iter().map(|t| t.icon).collect::<Vec<_>>(), [Icon::Resume, Icon::Room, Icon::Settings]);
@@ -1052,8 +1259,44 @@ mod tests {
         assert_eq!((state(&h, tops(&h)[1]).on, press(&h)), (true, Wish::Set(0, vec![(ROOM.into(), "off".into())])));
         h.room_waits = true;
         assert_eq!((state(&h, tops(&h)[1]).on, press(&h)), (false, Wish::Set(0, vec![(ROOM.into(), "off".into())])));
+        h.room_starts = true;
+        let s = state(&h, tops(&h)[1]);
+        assert_eq!((s.on, s.starts, &*s.word), (false, true, "Starting"));
+        h.parts.list[0].fields[0].value = "off".into();
+        assert!(!state(&h, tops(&h)[1]).starts);
+        h.parts.list[0].fields[0].value = "on".into();
+        h.room_starts = false;
         h.room_why = "HDZero is running".into();
         assert_eq!(state(&h, tops(&h)[1]).word, "HDZero is running");
+        let tv = |phase, text: &str| Service { id: TV.into(), phase, text: text.into(), ..Service::default() };
+        for (phase, text, word) in [(Phase::Starting, "", "Starting"), (Phase::On, "Connecting", "Connecting")] {
+            let h = Home { services: Services { list: vec![tv(phase, text)], seen: true, there: true, ..Services::default() }, ..Home::default() };
+            let s = state(&h, tops(&h)[1]);
+            assert_eq!((s.on, s.starts, &*s.word, starting(&h.services, false)), (false, true, word, vec!["Screen mirroring to Mac or TV"]));
+        }
+        let one = |id: &str, phase, text: &str, why: &str| Service { id: id.into(), phase, text: text.into(), why: why.into(), ..Service::default() };
+        let of = |list| {
+            let h = Home { services: Services { list, seen: true, there: true, ..Services::default() }, ..Home::default() };
+            let s = state(&h, tops(&h)[1]);
+            (s.on, s.word, s.color)
+        };
+        // what the user has on is never shown as off
+        for t in TOP.iter().filter(|t| !t.service.is_empty()) {
+            let of = |phase, text, why| of(vec![one(t.service, phase, text, why)]);
+            assert_eq!(of(Phase::Failed, "", "Not started: crash"), (true, "Not started: crash".into(), BAD), "{}", t.name);
+            assert_eq!(of(Phase::Failed, "", ""), (true, "Failed".into(), BAD));
+            assert_eq!(of(Phase::Waiting, "Queued", ""), (true, "Queued".into(), WARN));
+            assert_eq!(of(Phase::Waiting, "", ""), (true, "No network".into(), WARN));
+            assert_eq!(of(Phase::Off, "Wi-Fi off", ""), (true, "Wi-Fi off".into(), WARN));
+            assert_eq!(of(Phase::Off, "", ""), (false, "Off".into(), ON));
+        }
+        let wifi = |filter| of(vec![one("network", Phase::On, "", ""), one("firewall", filter, "", "Crashed")]);
+        assert_eq!(wifi(Phase::Failed), (true, "On, no network filter".into(), BAD));
+        assert_eq!((wifi(Phase::On), wifi(Phase::Off)), ((true, "On".into(), ON), (true, "On".into(), ON)));
+        // it has no icon here
+        let other = Service { id: "backpack".into(), phase: Phase::Starting, ..Service::default() };
+        let other = Services { list: vec![other], ..Services::default() };
+        assert!(starting(&other, false).is_empty() && starting(&other, true) == ["Front camera"]);
         let tv = Service { id: TV.into(), phase: Phase::On, tone: Tone::Warning, text: "Enter code".into(), ..Service::default() };
         let h = Home { services: Services { list: vec![tv], seen: true, there: true, ..Services::default() }, ..Home::default() };
         let s = state(&h, tops(&h)[1]);

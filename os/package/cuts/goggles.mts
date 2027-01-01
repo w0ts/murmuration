@@ -42,15 +42,28 @@ async function version(name: string, bundle: Bundle, tgd: string): Promise<Versi
   return { name, tgd, plan };
 }
 
+/** The base for modules, from its own package (tg dev build --base). */
+export const baseBundle = async (zip: string, tgd: string, link?: string): Promise<Bundle> => ownPrograms(await readBundle(new Uint8Array(fs.readFileSync(zip)), "local"), tgd, link);
+export const baseVersion = async (zip: string, tgd: string): Promise<Version> => version("the base", await baseBundle(zip, tgd), tgd);
+/** The two earlier versions alone. */
+export async function earlier(zip: string, tgd: string): Promise<{ older: Version; old: Version }> {
+  const old = await ownPrograms(await readBundle(new Uint8Array(fs.readFileSync(zip)), "local"), tgd);
+  // they are from before the lock of fpvOS, which a plan now asks for (host/core/src/txlock.ts): on made-up goggles they are what is there already
+  const was = process.env.BENCH_TX;
+  process.env.BENCH_TX = "1";
+  try {
+    return { older: await version("0.4.0", without(old, "0.4.0", ["pcdisplay", "sounds"]), tgd), old: await version("0.5.0", without(old, "0.5.0", []), tgd) };
+  } finally { if (was === undefined) delete process.env.BENCH_TX; else process.env.BENCH_TX = was; }
+}
+
 export interface Files { older: Version; old: Version; whole: Version; next: Version; wholes: Whole[] }
 /** Two earlier versions of ten and more packages, the whole file, and the whole after it, without its wide camera view. */
 export async function versions(o: { old: string; whole: string; tgdOld: string; tgdNew: string; link?: string }): Promise<Files> {
-  const old = await ownPrograms(await readBundle(new Uint8Array(fs.readFileSync(o.old)), "local"), o.tgdOld);
+  const { older, old } = await earlier(o.old, o.tgdOld);
   const w = await readWhole(new Uint8Array(fs.readFileSync(o.whole))), bundle = await ownPrograms(w.bundle, o.tgdNew, o.link);
   const next = without(bundle, "0.6.1-dev", ["realview_wide"]);
   const files = new Map([...next.files].filter(([p]) => !p.startsWith("mods/realview_wide/")));
-  return { older: await version("0.4.0", without(old, "0.4.0", ["pcdisplay", "sounds"]), o.tgdOld), old: await version("0.5.0", without(old, "0.5.0", []), o.tgdOld),
-    whole: await version("the whole", bundle, o.tgdNew), next: await version("the next whole", next, o.tgdNew),
+  return { older, old, whole: await version("the whole", bundle, o.tgdNew), next: await version("the next whole", next, o.tgdNew),
     wholes: [{ ...w, bundle }, { ...w, bundle: { ...next, files }, meta: { ...w.meta, version: "0.6.1-dev" } }] };
 }
 
@@ -116,6 +129,9 @@ function trigger(d: string): boolean {
 export async function powerOn(d: string, known: Version[], back = false, more: NodeJS.ProcessEnv = {}): Promise<string> {
   const clean = join(d, "clean-props");
   if (!fs.existsSync(clean)) copyAll(join(d, "props"), clean);
+  // a version in memory goes; what it covered shows again
+  const under = join(d, "mounts/vendor/tinkerglass.under");
+  if (fs.existsSync(under)) { fs.rmSync(join(d, VENDOR), { recursive: true, force: true }); fs.renameSync(under, join(d, VENDOR)); }
   for (const p of ["mounts", "ui.log", "menu.log", "data/tinkerglass/run"]) fs.rmSync(join(d, p), { recursive: true, force: true });
   copyAll(clean, join(d, "props"));
   fs.writeFileSync(join(d, "props/init.svc.dji_glasses"), "running");

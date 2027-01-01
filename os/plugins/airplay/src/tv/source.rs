@@ -1,5 +1,6 @@
 //! The goggles' own picture: the H.264 stream that DJI makes for its phone app, as in Screen mirroring to PC.
-//! When the TV or the network is behind, everything that waits is thrown away, and it goes on at the next key picture.
+//! When the TV or the network is behind, it goes on at the next key picture, and what is older is thrown away: what waits is late already,
+//! and all that follows would be as late.
 
 use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -7,14 +8,20 @@ use std::time::{Duration, Instant};
 
 use tg_sys::mdc::{Buffer, Channel, Kind, Receive, What};
 
+use super::clock::LEAD;
+
 pub const CHANNEL: Channel = Channel {
     name: c"zv900_app_liveview_chn",
     id: 1,
     kind: Kind::Encoded,
 };
 
-/// Half a second.
 const UNITS_MAX: usize = 30;
+/// A key picture comes every second. What waited for so long is left out when one is there: the TV was to have it by now ([`LEAD`]).
+const LATE: Duration = LEAD;
+/// Without a key picture so far: the network brings less than half, or stood still. Only DJI's, with a key picture every second: the
+/// Mac's program makes one every 5 s, and waits for us anyway.
+const TOO_LATE: Duration = Duration::from_millis(500);
 /// Made for this TV: more would only be older.
 const UNITS_WAITING: usize = 2;
 /// Then the TV has a problem, and it goes on as with the goggles' pictures.
@@ -32,6 +39,16 @@ pub struct Unit {
     pub key: bool,
 }
 
+/// What came, since it was asked last.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Came {
+    pub pictures: u32,
+    /// Of these the TV did not get so many: it was behind, or there was no key picture yet.
+    pub left_out: u32,
+    /// The longest time from one to the next.
+    pub gap: Duration,
+}
+
 pub enum Next {
     Unit(Unit),
     Nothing,
@@ -45,9 +62,13 @@ pub struct Source {
 }
 
 struct State {
+    /// See [`TOO_LATE`].
+    longest: Option<Duration>,
     queue: VecDeque<Unit>,
     needs_key: bool,
     died: bool,
+    came: Came,
+    last: Option<Instant>,
 }
 
 impl Source {
@@ -57,9 +78,12 @@ impl Source {
         Source {
             waits,
             state: Mutex::new(State {
+                longest: (!waits).then_some(TOO_LATE),
                 queue: VecDeque::new(),
                 needs_key: true,
                 died: false,
+                came: Came::default(),
+                last: None,
             }),
             changed: Condvar::new(),
         }
@@ -79,6 +103,15 @@ impl Source {
         }
     }
 
+    pub fn left_out_so_far(&self) -> u32 {
+        self.state().came.left_out
+    }
+
+    /// It begins to count anew.
+    pub fn came_so_far(&self) -> Came {
+        std::mem::take(&mut self.state().came)
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -86,17 +119,35 @@ impl Source {
 
 impl State {
     fn start_over(&mut self) {
+        self.came.left_out += self.queue.len() as u32;
         self.queue.clear();
         self.needs_key = true;
     }
 
+    fn count(&mut self, at: Instant) {
+        self.came.pictures += 1;
+        let gap = self
+            .last
+            .map_or(Duration::ZERO, |last| at.saturating_duration_since(last));
+        self.came.gap = self.came.gap.max(gap);
+        self.last = Some(at);
+    }
+
     fn add(&mut self, unit: Unit) {
-        if self.queue.len() == UNITS_MAX {
+        self.count(unit.at);
+        let oldest = self.queue.front();
+        let waits = oldest.map_or(Duration::ZERO, |old| {
+            unit.at.saturating_duration_since(old.at)
+        });
+        let most = if unit.key { Some(LATE) } else { self.longest };
+        if self.queue.len() == UNITS_MAX || most.is_some_and(|most| waits > most) {
             self.start_over();
         }
         if unit.key || !self.needs_key {
             self.needs_key = false;
             self.queue.push_back(unit);
+        } else {
+            self.came.left_out += 1;
         }
     }
 }
@@ -185,6 +236,52 @@ mod tests {
         assert!(next(&source).is_none());
         source.came(&Frame::new(b"key 2", b"\0\0\0\x01\x67"));
         assert!(next(&source).unwrap().ends_with(b"key 2"));
+    }
+
+    fn unit(at: Instant, key: bool) -> Unit {
+        Unit {
+            data: vec![],
+            at,
+            key,
+        }
+    }
+
+    #[test]
+    fn what_is_late_is_left_out_as_soon_as_there_is_a_key_picture() {
+        let (source, begun) = (Source::new(false), Instant::now());
+        let after = |ms| begun + Duration::from_millis(ms);
+        let waiting = |source: &Source| source.state().queue.len();
+        source.state().add(unit(begun, true));
+        source.state().add(unit(after(33), false));
+        // nothing is late yet
+        source.state().add(unit(after(66), true));
+        assert_eq!(waiting(&source), 3);
+        source.state().add(unit(after(150), false));
+        assert_eq!(waiting(&source), 4, "without a key picture it goes on");
+        source.state().add(unit(after(183), true));
+        assert_eq!(waiting(&source), 1);
+        assert_eq!(source.left_out_so_far(), 4);
+        let came = source.came_so_far();
+        assert_eq!((came.pictures, came.left_out), (5, 4));
+        assert_eq!(came.gap, Duration::from_millis(84));
+        assert_eq!(source.came_so_far(), Came::default());
+    }
+
+    #[test]
+    fn far_behind_it_does_not_wait_until_nothing_more_fits() {
+        let (source, begun) = (Source::new(false), Instant::now());
+        source.state().add(unit(begun, true));
+        source.state().add(unit(begun + TOO_LATE, false));
+        assert_eq!(source.state().queue.len(), 2);
+        let later = begun + TOO_LATE + Duration::from_millis(33);
+        source.state().add(unit(later, false));
+        assert!(source.state().queue.is_empty() && source.state().needs_key);
+        assert_eq!(source.came_so_far().left_out, 3);
+        // the Mac's program: its next key picture may be seconds away
+        let mac = Source::new(true);
+        mac.state().add(unit(begun, true));
+        mac.state().add(unit(later, false));
+        assert_eq!(mac.state().queue.len(), 2);
     }
 
     #[test]

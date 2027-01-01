@@ -56,11 +56,11 @@ static void values(void) {
         const char *key = k_fpvos_unit[i].key;
         assert(!strcmp(u.value[i], !strcmp(key, "rotate") ? "180 degrees" : !strcmp(key, "ev") ? "+0.3" : k_fpvos_unit[i].usual));
     }
-    assert(!strcmp(u.file[0], "501") && !strcmp(u.file[1], "1280x720@90") && !v.file[0][0] && !v.file[1][0]);
+    assert(!strcmp(u.file[0], "1280x720@90") && !v.file[0][0]); /* the power is not among them: the session's */
     for (size_t i = 0; i < FPVOS_UNIT_KEYS; i++) assert(!strcmp(u.value[i], v.value[i]));
 }
 
-/* The list of the bench settings has them (docs/bench-settings.md), with these defaults */
+/* mod.json has them, with these defaults */
 static void manifest(const char *path) {
     static char all[65536];
     FILE *f = fopen(path, "r");
@@ -82,7 +82,7 @@ static void manifest(const char *path) {
 int main(int argc, char **argv) {
     mark();
     values();
-    manifest(argc > 1 ? argv[1] : "docs/bench-settings.json");
+    manifest(argc > 1 ? argv[1] : "mod.json");
     printf("fpvos_unit_test: OK\n");
     return 0;
 }

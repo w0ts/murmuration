@@ -6,7 +6,13 @@
  * VPU vectors). Derived from apoorv1in/fpvDROID native/ar8030/ldpc.cpp
  * (GPL-2.0-or-later).
  *
- * SPDX-License-Identifier: AGPL-3.0-or-later
+ * Parts of this file are derived from fpvDROID (https://github.com/apoorv1in/fpvDROID): native/ar8030/ldpc.cpp.
+ * Copyright (C) 2026 apoorv1in and the fpvDROID contributors.
+ * Those parts are free software under the GNU General Public License, version 2 or (at your option) any later
+ * version, and come WITHOUT ANY WARRANTY. This mod uses them under version 3; see LICENSES/GPL-3.0-only.txt.
+ * Changed for this mod since 2026-12-17.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-2.0-or-later
  */
 #include "ar8030_phy.h"
 #include "ar8030_rx_wide.h"
@@ -361,10 +367,10 @@ int ar8030_ldpc_decode_word_at(ar8030_ldpc_rate rate, const int16_t llr_in[AR803
                 for (int i = 0; i < AR8030_LDPC_Z; i++) {
                     /* 16 bits hold it all: |llr| <= 8000 after the first pass, |said| <= 3500 */
                     int16_t t = (int16_t)(in[j][i] - said[r][j][i]);
-                    t = t < -4001 ? (int16_t)-4001 : t;
+                    t = t < -4000 ? (int16_t)-4000 : t;
                     t = t > 4000 ? (int16_t)4000 : t;
                     in[j][i] = t;
-                    int16_t a = (int16_t)(t ^ (t >> 15)); /* a negative one's is 1 less: saves the DSP an operation */
+                    int16_t a = t < 0 ? (int16_t)-t : t; /* true 2's-complement abs: matches DSP VA.vabs16 */
                     int16_t up = a > least[i] ? a : least[i];
                     next[i] = up < next[i] ? up : next[i];
                     least[i] = a < least[i] ? a : least[i];
@@ -376,7 +382,7 @@ int ar8030_ldpc_decode_word_at(ar8030_ldpc_rate rate, const int16_t llr_in[AR803
                 int16_t *restrict out = llr + col_idx[r][j];
                 for (int i = 0; i < AR8030_LDPC_Z; i++) {
                     int16_t t = in[j][i];
-                    int16_t a = (int16_t)(t ^ (t >> 15));
+                    int16_t a = t < 0 ? (int16_t)-t : t;
                     int16_t m = (a == least[i]) ? next[i] : least[i];
                     m = (int16_t)(m - (m >> less));
                     int16_t neg = (int16_t)(odd[i] ^ (t >> 15));

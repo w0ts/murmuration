@@ -8,7 +8,7 @@ use crate::home::{Home, Wish};
 use crate::parts::{said, Part, HOME};
 use crate::rows::Row;
 use crate::settings::{is_here, is_left_out, is_listed, later, name_of, title_of, turn, DISPLAY_PART, DJI_LIST_PART};
-use crate::{controls, dji_page, group, receiver_pages};
+use crate::{dji_page, group, receiver_pages};
 
 /// Of a part: its row, then those of its settings
 const FIRST: i32 = 1000;
@@ -25,8 +25,7 @@ fn has_row(p: &Part) -> bool {
 }
 
 fn is_known(p: &Part, f: &Field) -> bool {
-    let own = || dji_page::has(&f.key) || controls::has(&f.key);
-    is_left_out(p, f) || group::has(p, f) || dji_page::is_panels(&p.id, &f.key) || (p.id == HOME && own())
+    is_left_out(p, f) || group::has(p, f) || dji_page::is_panels(&p.id, &f.key) || (p.id == HOME && dji_page::has(&f.key))
 }
 
 pub fn rows<'a>(h: &'a Home) -> Vec<Row<'a>> {

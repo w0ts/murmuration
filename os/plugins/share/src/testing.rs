@@ -54,11 +54,11 @@ impl Goggles {
             fs::remove_dir_all(self.0.join(folder)).unwrap();
         }
     }
-    /// As from the cable: a receiver and a picture.
+    /// As from the cable: a receiver and a picture, for a minute.
     pub fn unlock(&self, pair: &str) {
         self.write(
             "data/tinkerglass/run/share/bench",
-            &format!("this-start {pair}\n"),
+            &format!("this-start {pair} 160\n"),
         );
     }
     pub fn dji(&self, says: &str) {

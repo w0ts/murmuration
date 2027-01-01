@@ -44,6 +44,29 @@ int main(int argc, char **argv)
     CHECK(g_tunes == as_ever + 1);
     const int asked = g_words;
     CHECK(scan(argv[1], 1, &stop) == 0 && g_words == asked);     /* and it is not asked again in this run */
+    /* a transmitter's register was not at rest: no level counts, and the radio is to be loaded again */
+    g_direct.sends = 1;
+    CHECK(scan(argv[1], 1, &stop) == -2 && scan_doubts());
+    g_direct.sends = 0;
+    CHECK(!scan_doubts());
+    /* the chips tuned directly: the same order, each place of a shared one at once; two at a time stay half the band apart */
+    analog_spec_t st;
+    double lin[SPEC_MAX];
+    live_direct_t l = { .st = &st, .lin = lin, .home = 1, .gone = 1, .longer = 1 };
+    spec_build_table(&st, 1);
+    live_channels(&l, 1);
+    CHECK(l.n == 33 && l.mhz[0] == 5865 && l.mhz[1] == 5845 && l.mhz[8] == 5733 && l.mhz[32] == 5917);
+    live_heard(&l, 1, &(direct_heard){ 100, 50, 400, 80 });
+    int known = 0;
+    for (int i = 0; i < st.count; i++) known += st.valid[i] && abs(st.freq[i] - 5845) <= 2;
+    CHECK(known == 3 && st.freq[st.cursor] == 5845);
+    for (int i = 0; i < st.count; i++) {        /* 6 dB down, 12 up, at all its places */
+        visits_now is = { 0 };
+        CHECK(visits_say(&g_visits[i], st.ts_ms, &is) == !!st.valid[i]);
+        CHECK(!st.valid[i] || (is.typical == st.dbm[i] && is.least == is.typical - 6 && is.most == is.typical + 12 && !is.age));
+    }
+    live_channels(&l, 0);
+    CHECK(l.n == 34 && l.mhz[0] == 5645 && l.mhz[33] == 5945);
     printf(fails ? "scan_switch: FAILED\n" : "scan_switch: ok\n");
     return fails != 0;
 }

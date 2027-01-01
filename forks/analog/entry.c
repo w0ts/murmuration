@@ -48,6 +48,7 @@
 #include "radio_between.h"
 #include "radio_rec.h"
 #include "radio_say.h"
+#include "recorder_end.h"
 #include "view/radio_unhang.h"
 #include "see_through.h"
 #include "stock_ui.h"
@@ -56,7 +57,8 @@
 #define POLL_MS 250
 #define START_AFTER_S 5
 /* Analog that was on last waits this long past START_AFTER_S for the UI to have its aircraft type
- * (stock_ui_type_known): taken before it asked, the radio leaves the UI without one, and OK opens no menu. */
+ * (stock_ui_type_known): taken before it asked, the radio leaves the UI without one, and OK opens no menu.
+ * stock_ui.c then gives it the last one; goggles that never had an aircraft have none, and get their first by this wait. */
 #define TYPE_WAIT_S 15
 
 /* 1: take the radio now, after `waited` rounds past START_AFTER_S */
@@ -114,9 +116,9 @@ static void tune_cmd(char *out, size_t n, const econf_t *c)
              BANDS[c->band], c->channel + 1, c->freq);
 }
 
-/* An armed O4 aircraft first. "Already analog" is the conf's mode: the radio's status has
+/* An armed O4 aircraft first. "Already analog" is conf_text()'s mode: the radio's status has
  * no mode key, so
- * the conf is the UI's own record of what it switched. A remembered
+ * that is the UI's own record of what it switched. A remembered
  * channel on a digital conf is tuned at once. */
 static entry_act_t decide(const char *conf, int flying, long enter_age_ms)
 {
@@ -243,14 +245,21 @@ static long read_file(const char *path, char *buf, size_t n)
     return r;
 }
 
-/* mode=<value> in a key=value file, every other line passed through. All or nothing. */
-static int conf_set_mode(const char *path, const char *value)
+static const tg_host *H;
+
+static void conf_spare_said(const char *path)
 {
-    const int lock = files_lock(path);
-    if (lock < 0) return -1;
-    int rc = files_mode_locked(path, value[0] == '1', 1);
-    close(lock);
-    return rc;
+    char copy[512];
+    if (conf_spare(path, copy, sizeof copy) && H) TG_LOG(H, TG_WARN, "%s was damaged, a copy is in %s", path, copy);
+}
+
+/* radio_conf_set(), but it outlasts a power cut. Under the lock, after conf_mend() */
+static int conf_set_all(const char *path, const char *const (*kv)[2], int n)
+{
+    char old[8192] = "", out[8704];
+    if (radio_read(path, old, sizeof old) < 0 && !files_missing(path)) return -1;
+    const long len = radio_conf_merge(out, sizeof out, old, kv, n);
+    return len < 0 ? -1 : conf_replace(path, out, (size_t)len);
 }
 
 /* The menu's launch request (core.menu, tg_request.h): "<mod> [args…]", picked up by the
@@ -269,11 +278,25 @@ static int64_t wall_ms(void)
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-static const tg_host *H;
 static char g_dir[96], g_cmd[192], g_conf[192], g_status[192];
 static char g_enter[192], g_menu[192], g_launch[192], g_leave[192];
 static char g_flying[192], g_rec[192], g_rec_taken[200];
+static int g_save_due;          /* conf_save_step() */
 static char g_lock[192], g_radio[192], g_view[300], g_hook[300], g_out[300], g_home[300];
+
+/* analog.conf, and before it whether Analog is on (mode_now.h): the first line of a key counts */
+static void conf_text(char *out, size_t size)
+{
+    const int n = snprintf(out, size, "mode=%d\n", files_is_on(g_conf));
+    if (read_file(g_conf, out + n, size - (size_t)n) < 0) out[n] = 0;
+}
+
+/* On or off. This is the newer word: no channel is saved after it */
+static int set_mode(int analog)
+{
+    g_save_due = 0;
+    return files_mode(g_conf, analog);
+}
 
 /* One consumed press. Returns 0 on a clean decision, -1 when nothing should
  * happen (the files are consumed either way: a press is a press). */
@@ -293,8 +316,7 @@ static int entry_step(void)
     unlink(g_menu);
     unlink(g_enter);
 
-    n = read_file(g_conf, conf, sizeof conf);
-    if (n < 0) conf[0] = 0;
+    conf_text(conf, sizeof conf);
     const int flying = stock_ui_flying();
     econf_t c;
     conf_load(&c, conf);
@@ -309,7 +331,7 @@ static int entry_step(void)
         return -1;
     case E_TUNE:
         tune_cmd(line, sizeof line, &c);
-        if (cmd_append(g_cmd, line) == 0 && conf_set_mode(g_conf, "1") == 0) {
+        if (cmd_append(g_cmd, line) == 0 && set_mode(1) == 0) {
             TG_LOG(H, TG_INFO, "entry: tuned %s%d %d MHz at once",
                    BANDS[c.band], c.channel + 1, c.freq);
             return 0;
@@ -331,11 +353,27 @@ static int entry_step(void)
  * digital (the marker is written by the press hook). Unconditional on
  * purpose — a digital radio treats the command as a no-op, and the conf
  * refresh keeps the UI's own record straight. */
+static int service_runs(void);
+static int status_changed(const char *path, const struct stat *before);
+
+/* Somebody takes the picture away. It leaves the screen at once; DJI's firmware then needs some 3 s more, and only after them does the service
+ * let go of its lock. The recording ends before the picture, else those seconds are in it */
+enum { STAYS, LEAVES, COMES_BACK };     /* COMES_BACK: chosen again meanwhile. Until the service says something new it still ends */
+static int g_leaving;
+static struct stat g_leaving_st;
+static void leave_begin(void)
+{
+    if (g_leaving != LEAVES && service_runs()) record_end(RECORDER_END_MS);
+    g_leaving = LEAVES;
+}
+
 static void leave_step(void)
 {
+    if (!service_runs() || (g_leaving == COMES_BACK && status_changed(g_status, &g_leaving_st))) g_leaving = STAYS;
     if (access(g_leave, F_OK) != 0) return;
     unlink(g_leave);
-    if (cmd_append(g_cmd, "set-mode digital") == 0 && conf_set_mode(g_conf, "0") == 0)
+    leave_begin();
+    if (cmd_append(g_cmd, "set-mode digital") == 0 && set_mode(0) == 0)
         TG_LOG(H, TG_INFO, "an aircraft was chosen: the radio goes digital");
     else
         TG_LOG(H, TG_WARN, "the leave command could not be written");
@@ -380,7 +418,7 @@ static int64_t up_ms(void)      /* unlike wall_ms() it does not jump when the go
 static void conf_now(econf_t *c)
 {
     static char conf[8192];
-    if (read_file(g_conf, conf, sizeof conf) < 0) conf[0] = 0;
+    conf_text(conf, sizeof conf);
     conf_load(c, conf);
 }
 
@@ -396,28 +434,68 @@ static int g_starts;
 
 enum { WANT_SENT = 0, WANT_LATER = -1 /* a file is busy or cannot be written */, WANT_NEVER = -2 };
 static int g_unsaved;           /* a picture was asked for, and the conf could not say so */
+static econf_t g_to_save, g_saved_was;    /* and what the conf said when it was sent */
+static int g_unnoted;           /* only the conf can tell whether somebody chose after the home screen */
+/* The channel that was sent, once the service has taken the command: the storage may take a while and has the lock for so long, and the
+ * picture does not wait for it. Nor does the service's look at an armed aircraft (flying_step) */
+static void conf_save_step(void)
+{
+    char channel[8], freq[16], note[256];
+    const econf_t c = g_to_save;
+    if (!g_save_due || !files_missing(g_cmd)) return;
+    snprintf(channel, sizeof channel, "%d", c.channel);
+    snprintf(freq, sizeof freq, "%d", c.freq);
+    const char *const kv[][2] = { { "band", BANDS[c.band] }, { "channel", channel },
+                                  { "freq_mhz", freq }, { "locked", "1" } };
+    conf_spare_said(g_conf);
+    const int lock = files_lock(g_conf);
+    if (lock < 0) return;                       /* in the next round */
+    g_save_due = 0;
+    /* A newer choice of the list, the quick bar or the Backpack stays: it has emptied the note, or there is another channel in the conf */
+    files_now(g_conf, HOME_NOW_FILE, note, sizeof note);
+    econf_t is;
+    conf_now(&is);
+    const int newer = (!g_unnoted && !home_was_last(note)) || is.band != g_saved_was.band || is.channel != g_saved_was.channel || is.freq != g_saved_was.freq;
+    const int clear = conf_mode_clear(g_conf, 0) >= 0;
+    g_unsaved = conf_mend(g_conf) != 0 || (!newer && conf_set_all(g_conf, kv, 4) != 0) || !clear || !files_is_on(g_conf);     /* a full storage: the command has all that the service needs */
+    if (!g_unsaved) home_not_last(note);
+    close(lock);
+    if (g_unsaved) TG_LOG(H, TG_WARN, "the channel could not be saved");
+}
+
 static int want_start(const radio_want *w, const econf_t *is)
 {
     econf_t c;
-    char line[64], channel[8], freq[16];
+    char line[64];
     if (stock_ui_flying()) return WANT_NEVER;
     if (!strcmp(w->channel, RADIO_SCAN)) {      /* view/scan.c writes the levels */
-        if (is->mode && conf_set_mode(g_conf, "0") != 0) TG_LOG(H, TG_WARN, "the mode could not be saved");
-        g_unsaved = 0;
+        if (is->mode && set_mode(0) != 0) TG_LOG(H, TG_WARN, "the mode could not be saved");
+        g_unsaved = g_save_due = 0;
         return cmd_append(g_cmd, "search live common") == 0 ? WANT_SENT : WANT_LATER;
     }
     if (!want_channel(w, &c)) return WANT_NEVER;
-    snprintf(channel, sizeof channel, "%d", c.channel);
-    snprintf(freq, sizeof freq, "%d", c.freq);
-    const char *const kv[][2] = { { "mode", "1" }, { "band", BANDS[c.band] }, { "channel", channel },
-                                  { "freq_mhz", freq }, { "locked", "1" } };
+    /* in memory, so before the command: whatever dies from here on, the next UI knows that it is on */
     const int lock = files_lock(g_conf);
     if (lock < 0) return WANT_LATER;
-    g_unsaved = radio_conf_set(g_conf, kv, 5) != 0;     /* a full storage: the command has all that the service needs */
+    if (files_on_locked(g_conf, 1) != 0) TG_LOG(H, TG_WARN, "the mode could not be saved");
     close(lock);
-    if (g_unsaved) TG_LOG(H, TG_WARN, "the channel could not be saved");
     tune_cmd(line, sizeof line, &c);
-    return cmd_append(g_cmd, line) == 0 ? WANT_SENT : WANT_LATER;
+    const int sent = cmd_append_by(g_cmd, line, 1);
+    if (sent < 0) return WANT_LATER;
+    g_unnoted = sent;
+    g_to_save = c;
+    g_saved_was = *is;
+    if (!sent) conf_now(&g_saved_was);          /* what the Backpack saved while we waited for the lock is older than this choice */
+    g_save_due = g_unsaved = 1;
+    return WANT_SENT;
+}
+
+/* The channel of the picture that is on, in MHz; 0: none is */
+static int picture_mhz(void)
+{
+    static char text[4096];
+    if (read_file(g_status, text, sizeof text) <= 0 || !kv_find(text, "channel")) return 0;
+    return kv_int(text, "freq_mhz", 0);
 }
 
 /* The home screen shows it at once instead of waiting for a receiver that does not come */
@@ -441,11 +519,32 @@ static int asked_for_analog(void)
     return last[0] && strncmp(last, "set-mode digital", 16);
 }
 
-static void obey_start(radio_obey *o, const radio_want *w, const econf_t *c)
+/* A change that cannot be made: the picture goes on with its channel, and nobody tries again behind the pilot's back. Home goes back to it.
+ * 1: so it is */
+enum { CHANGE_MS = 2000 };      /* so long a file may be busy, or the storage full */
+static int g_refused;
+static int refuse_change(const radio_want *w, int r)
+{
+    static unsigned seq;
+    static int64_t since;
+    if (seq != w->seq) { seq = w->seq; since = up_ms(); }
+    if (r == WANT_LATER && up_ms() - since < CHANGE_MS) return 0;
+    g_refused = 1;
+    const char *const why = r == WANT_LATER ? "Storage error" : stock_ui_flying() ? "Drone armed" : "Analog does not have this channel";
+    TG_LOG(H, TG_WARN, "%s %d MHz refused, the picture stays: %s", w->channel, w->mhz, why);
+    if (radio_refuse_say(RADIO_ME, why) != 0) TG_LOG(H, TG_WARN, "the home screen cannot be told: %s", why);
+    return 1;
+}
+
+static void obey_start(radio_obey *o, const radio_want *w, const econf_t *c, int changes)
 {
     static unsigned told;
+    const int on = changes ? picture_mhz() : 0, back = g_refused && on && on == w->mhz;
+    said(radio_say_forget(&g_say, SAY_PATH, RADIO_ME, up_ms()));        /* Home has taken it away: said anew, also for a channel that stays */
+    g_refused = 0;
+    if (back) return;           /* nothing was changed */
     const int r = want_start(w, c);
-    said(radio_say_forget(&g_say, SAY_PATH, RADIO_ME, up_ms()));
+    if (on && r != WANT_SENT && refuse_change(w, r)) return;
     g_starts = 0;                               /* somebody asks: earlier failures don't count */
     if (r == WANT_LATER) o->served = w->seq - 1;        /* again in the next round, while it is wanted */
     if (r == WANT_LATER && told == w->seq) return;
@@ -464,23 +563,28 @@ static void obey_step(void)
     const int mine = !strcmp(w.source, RADIO_ME), runs = service_runs();
     econf_t c;
     conf_now(&c);
-    /* A conf that still says analog would start it again: also a reason to stop */
+    /* Still "on" would start it again: also a reason to stop */
     switch (radio_obey_step(&o, &w, RADIO_ME, runs || (!mine && c.mode), up_ms())) {
     case RADIO_DO_START:
     case RADIO_DO_CHANGE:                       /* the service takes the last command, with the radio it has */
-        obey_start(&o, &w, &c);
+        obey_start(&o, &w, &c, runs);
+        if (g_leaving == LEAVES) {
+            g_leaving = COMES_BACK;
+            if (stat(g_status, &g_leaving_st) != 0) memset(&g_leaving_st, 0, sizeof g_leaving_st);
+        }
         break;
     case RADIO_DO_STOP:
         if (!runs && !was_mine && asked_for_analog()) past_home();
         else TG_LOG(H, TG_INFO, "the home screen wants the radio back");
         said(radio_say_forget(&g_say, SAY_PATH, RADIO_ME, up_ms()));
+        leave_begin();
         if (cmd_append(g_cmd, "set-mode digital") != 0) {
             /* The service takes the file away once it has read it, so each command needs a new page: a full storage may have none.
              * SIGTERM needs none, and it ends the same way: the picture, then DJI's firmware */
             const int asked = runs && radio_end_holder(g_lock, "analog_view") == 0;
             TG_LOG(H, TG_WARN, "the stop command could not be written%s", asked ? ": its service was asked to end" : "");
         }
-        if (conf_set_mode(g_conf, "0") != 0) TG_LOG(H, TG_WARN, "the mode could not be saved");
+        if (set_mode(0) != 0) TG_LOG(H, TG_WARN, "the mode could not be saved");
         break;
     default:
         break;
@@ -520,11 +624,13 @@ static void refuse_start(const char *last, int ours)
 {
     static char text[65536];
     char now[96];
+    g_save_due = 0;
+    conf_spare_said(g_conf);
     const int lock = files_lock(g_cmd);
     if (lock < 0) return;
     last_line(read_file(g_cmd, text, sizeof text) > 0 ? text : "", now, sizeof now);
     if (!strcmp(now, last)) unlink(g_cmd);              /* else there is a newer one */
-    if (files_missing(g_cmd)) files_mode_locked(g_conf, 0, 0);
+    if (files_missing(g_cmd)) files_mode_locked(g_conf, 0);
     close(lock);
     if (ours && cmd_append(g_cmd, "set-mode digital") != 0) TG_LOG(H, TG_WARN, "the radio could not be sent back to digital");
     home_why("Close the camera view first (double tap)");
@@ -579,7 +685,7 @@ static void unhang_step(void)
 {
     static radio_unhang u;
     const long pid = service_runs() ? radio_unhang_holder(g_lock, strrchr(g_view, '/') + 1) : 0;
-    const int may = !radio_is_wanted(RADIO_ME) && !stock_ui_flying();
+    const int may = radio_is_unwanted(RADIO_ME) && !stock_ui_flying();
     const int did = radio_unhang_step(&u, pid, may, loads_nothing() ? RADIO_HANGS_SOON_MS : RADIO_HANGS_MS, POLL_MS, NULL);
     if (!did) return;
     TG_LOG(H, TG_ERROR, "the radio's service hangs: %s", did == RADIO_UNHANG_ASKED ? "asked to end" : did == RADIO_UNHANG_KILLED ? "killed"
@@ -623,7 +729,7 @@ static void service_step(void)
     }
     if (!cmd && !back) return;                          /* the radio is kept for the home screen, which asks again */
     last_line(cmd ? text : "", last, sizeof last);
-    if (read_file(g_conf, conf, sizeof conf) < 0) conf[0] = 0;
+    conf_text(conf, sizeof conf);
     service_act_t act = decide_service(last, ours, stock_ui_flying(), conf);
     if (act == S_DROP) {
         const int lock = files_lock(g_cmd);
@@ -637,7 +743,7 @@ static void service_step(void)
     if (act == S_NOTHING) return;
     if (act == S_RESUME && g_managed) {         /* only the home screen starts it again, and that is a command */
         const int told = cmd_append(g_cmd, "set-mode digital") == 0;
-        if (conf_set_mode(g_conf, "0") != 0) TG_LOG(H, TG_WARN, "the mode could not be saved");
+        if (set_mode(0) != 0) TG_LOG(H, TG_WARN, "the mode could not be saved");
         if (told) return;
         act = S_START;          /* no page for the command: started without one, the service puts DJI's firmware back too */
     }
@@ -716,12 +822,14 @@ static void stock_ui_step(void)
         have = 1;
     }
     if (g_coming > 0) g_coming--;
-    if (on) (void)record_home(1, have ? status : NULL);     /* settled before a key can come, and let go after the last one */
+    const int stays = on && g_leaving == STAYS;
+    const char *const seen = stays && have ? status : NULL;
+    if (stays) (void)record_home(1, seen);                  /* settled before a key can come, and let go after the last one */
     stock_ui_set(on || g_coming > 0, connecting, battery, msg);
-    if (!on) (void)record_home(0, NULL);
+    if (!stays) (void)record_home(0, NULL);
     record_request(rec_request());
-    record_auto(on && auto_rec() && !record_is_homes(), have ? status : NULL);     /* the home screen begins its own */
-    record_step(on, have ? status : NULL);
+    record_auto(stays && auto_rec() && !record_is_homes(), seen);      /* the home screen begins its own */
+    record_step(stays, seen);
     power_watch_step(on, have ? status : "");
 }
 
@@ -731,7 +839,7 @@ static void home_record_step(void)
     static radio_rec r;
     if (record_is_homes()) return;          /* it asks itself */
     const int runs = record_runs();         /* asked for is always the other one */
-    if (radio_rec_step(&r, RADIO_ME, service_runs(), runs)) record_request(runs ? REC_ASK_STOP : REC_ASK_START);
+    if (radio_rec_step(&r, RADIO_ME, service_runs() && g_leaving == STAYS, runs)) record_request(runs ? REC_ASK_STOP : REC_ASK_START);
 }
 
 static void home_step(void)
@@ -742,7 +850,7 @@ static void home_step(void)
     if (!*g_home) return;
     if (!*self) tg_status_self(self, sizeof self);
     const int running = service_runs();
-    if (read_file(g_conf, conf, sizeof conf) < 0) conf[0] = 0;
+    conf_text(conf, sizeof conf);
     if (read_file(g_status, status, sizeof status) < 0) status[0] = 0;
     if (running) { seen = 1; failed = 0; }
     else if (seen) { seen = 0; failed = !strncmp(status, "state=failed\n", 13); }
@@ -751,7 +859,7 @@ static void home_step(void)
     if (tg_status_store(g_home, text) == 0) snprintf(last, sizeof last, "%s", text);
 }
 
-/* The same for our home screen. Only while analog is meant to be on (the conf's mode): on the way out the viewer's last
+/* The same for our home screen. Only while analog is meant to be on (mode_now.h): on the way out the viewer's last
  * word stays until DJI's firmware is back, which takes a while */
 static void say_step(void)
 {
@@ -769,13 +877,13 @@ static void say_step(void)
 static int was_analog(econf_t *c)
 {
     static char conf[8192];
-    if (read_file(g_conf, conf, sizeof conf) < 0) conf[0] = 0;
+    conf_text(conf, sizeof conf);
     conf_load(c, conf);
     return c->mode && c->locked && c->freq;
 }
 
 /* Commands from before this UI are stale unless a service still works on them;
- * the goggles come up analog again when that is how they were left. */
+ * a UI that starts again in the same power-on comes up analog again when that is how it was left. */
 static void service_resume(void)
 {
     char line[64];
@@ -802,13 +910,33 @@ static void flying_step(void)
     was = now;
 }
 
+/* An older Analog kept "on" in analog.conf, and starts by itself where it is installed: put to 0 once, not while a receiver runs from
+ * it. What it left running in this power-on, or was killed, is on here too */
+static void old_mode_step(void)
+{
+    static int done, known, warned, rounds;
+    if (done || rounds++ % (10000 / POLL_MS)) return;
+    const int says = conf_mode_clear(g_conf, 1), runs = service_runs();
+    if (says == 0) { done = 1; return; }
+    const int lock = files_lock(g_conf);
+    if (lock < 0) { rounds = 0; return; }
+    if (says == 1 && !known) known = (!runs && radio_note_kind(g_radio) == RADIO_NOTE_NONE) || files_on_locked(g_conf, 1) == 0;
+    if (says == 1 && !runs) done = conf_mode_clear(g_conf, 0) == 1;
+    const int err = errno;
+    close(lock);
+    if (done) TG_LOG(H, TG_INFO, "%s said that Analog is on: not any more", g_conf);
+    else if (!runs && !warned) { warned = 1; TG_LOG(H, TG_WARN, "%s may say that Analog is on: %s", g_conf, strerror(err)); }
+}
+
 static void worker_round(void)
 {
+    old_mode_step();
     flying_step();
     leave_step();           /* with the home screen too: it sees the service end */
     if (g_managed) { obey_step(); unhang_step(); }
     else entry_step();
     service_step();
+    conf_save_step();
     stock_ui_step();
     home_step();
     if (g_managed) { say_step(); home_record_step(); }
@@ -839,6 +967,7 @@ static void *worker(void *arg)
 {
     econf_t c;
     (void)arg;
+    old_mode_step();
     const int resume = !g_managed && was_analog(&c);           /* with the home screen analog never starts by itself */
     if (resume) g_coming = (START_AFTER_S + TYPE_WAIT_S + 5) * 1000 / POLL_MS;
     if (g_managed) said(radio_say_clear(SAY_PATH, RADIO_ME));   /* from before this UI, or before the last power-off */
@@ -888,7 +1017,7 @@ static void entry_run_paths(const tg_host *host, const char *fallback)
  * With a full storage a link needs no block. 0, or how many are not there. */
 static int links_make(const char *from, const char *to)
 {
-    static const char *const names[] = { "analog.cmd", "analog.status", "radio", FILES_FLYING, "files.lock" };
+    static const char *const names[] = { "analog.cmd", "analog.status", "radio", FILES_FLYING, "files.lock", MODE_NOW_FILE, HOME_NOW_FILE };
     char link[256], want[256], is[256];
     int missing = 0;
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
@@ -958,7 +1087,8 @@ service_act_t test_service(const char *cmds, int ours, int flying, const char *c
 int test_wants_screen(const char *cmds, int ours, const char *conf) { char l[96]; last_line(cmds, l, sizeof l); return wants_screen(decide_service(l, ours, 0, conf), l); }
 int test_works(const char *status) { return works(status); }
 int test_clean_exit_ack(const char *status, int changed) { return clean_exit_ack(status, changed); }
-int test_set_mode(const char *path, const char *value) { return conf_set_mode(path, value); }
+int test_set_mode(const char *path, int analog) { return files_mode(path, analog); }
+void test_conf_text(const char *path, char *out, size_t n) { snprintf(g_conf, sizeof g_conf, "%s", path); conf_text(out, n); }
 void test_tune_cmd(char *out, size_t n, const char *conf) { econf_t c; conf_load(&c, conf); tune_cmd(out, n, &c); }
 int test_resume_due(int waited, int type_known) { return resume_due(waited, type_known); }
 int test_home(char *out, size_t n, const char *conf, const char *status, int running, int coming, int flying, int failed) { return home_text(out, n, "pid=7\nstart=9\n", conf, status, running, coming, flying, failed); }

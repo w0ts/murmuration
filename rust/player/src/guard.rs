@@ -143,7 +143,7 @@ impl Guard {
         }
         let lost = said.lost?;
         let before = *self.lost.get_or_insert(lost);
-        (lost != 0 && lost != before).then_some("A DJI drone was lost and may be in the air")
+        (lost != 0 && lost != before).then_some("A DJI drone was lost while armed")
     }
 }
 
@@ -152,6 +152,7 @@ impl Guard {
 struct Said {
     /// Linked, or armed
     on: bool,
+    /// The open loss of one that was surely armed, 0: none. Any other locks nothing
     lost: Option<i64>,
 }
 
@@ -165,7 +166,7 @@ impl Said {
             return None;
         }
         let yes = |key| last(key, |n| n == 0 || n == 1) == Some(1);
-        Some(Self { on: yes(b"linked=") || yes(b"armed="), lost: last(b"lost=", |n| n >= 0) })
+        Some(Self { on: yes(b"linked=") || yes(b"armed="), lost: last(b"aloft=", |n| n >= 0) })
     }
 }
 
@@ -190,17 +191,18 @@ mod tests {
             folder.put("run/radio/dji", text.as_bytes());
             g.aircraft().map(|why| &why[12..])
         };
-        let (on, lost) = (Some("is on, and comes first"), Some("was lost and may be in the air"));
+        let (on, lost) = (Some("is on, and comes first"), Some("was lost while armed"));
         assert_eq!(says("boot=other\nlinked=1\n"), None);
         assert_eq!(says("linked=1\n"), None);
         assert_eq!(says("boot=abc\nlinked=1\nlost=0\n"), on);
         assert_eq!(says("boot=abc\nlinked=0\narmed=1\n"), on);
         assert_eq!(says("boot=abc\nlinked=1\nlinked=x\nlinked=7\n"), on, "only what can be counts");
-        assert_eq!(says("boot=abc\nlinked=0\narmed=-1\nlost=-1\n"), None);
-        assert_eq!(says("boot=abc\nlinked=0\nlost=2\n"), None, "Home has asked about it");
-        assert_eq!(says("boot=abc\nlinked=0\nlost=0\n"), None);
-        assert_eq!(says("boot=abc\nlinked=0\nlost=2\n"), None);
-        assert_eq!(says("boot=abc\nlinked=0\nlost=3\nlosses=9\n"), lost);
+        assert_eq!(says("boot=abc\nlinked=0\narmed=-1\nlost=-1\naloft=-1\n"), None);
+        assert_eq!(says("boot=abc\nlinked=0\nlost=2\naloft=2\n"), None, "Home has asked about it");
+        assert_eq!(says("boot=abc\nlinked=0\nlost=0\naloft=0\n"), None);
+        assert_eq!(says("boot=abc\nlinked=0\nlost=2\naloft=2\n"), None);
+        assert_eq!(says("boot=abc\nlinked=0\narmed=-1\nlost=3\naloft=0\nlosses=3\n"), None, "nobody knows whether it was armed");
+        assert_eq!(says("boot=abc\nlinked=0\nlost=3\naloft=3\nlosses=9\n"), lost);
     }
 
     #[test]

@@ -49,11 +49,15 @@ static inline int fpvos_goggles_heat_stopped(const fpvos_goggles_heat *h) { retu
 #define FPVOS_GH_CUT_OFF 4u
 static inline int fpvos_goggles_cut_off(uint32_t flags) { return (flags & FPVOS_GH_CUT_OFF) != 0u; }
 
-/* For the strip, as long as it lasts. 0: nothing to say */
-static inline int fpvos_goggles_heat_text(const fpvos_goggles_heat *h, char *out, size_t cap)
+/* For the strip, as long as it lasts: FPVOS_AIR_SAY_*, and its words. 0: nothing to say */
+static inline int fpvos_goggles_heat_say(const fpvos_goggles_heat *h)
 {
     static const int say[] = { FPVOS_AIR_SAY_NONE, FPVOS_AIR_SAY_OWN_WARM, FPVOS_AIR_SAY_OWN_LOW, FPVOS_AIR_SAY_OWN_STOP, FPVOS_AIR_SAY_OWN_BLIND };
-    return h->is != FPVOS_GH_OK && fpvos_air_text(say[h->is], h->value, out, cap);
+    return say[h->is];
+}
+static inline int fpvos_goggles_heat_text(const fpvos_goggles_heat *h, char *out, size_t cap)
+{
+    return h->is != FPVOS_GH_OK && fpvos_air_text(fpvos_goggles_heat_say(h), h->value, out, cap);
 }
 
 /* ---- the second stop ---- */

@@ -1,5 +1,6 @@
 //! DJI's own menus want the radio while a receiver has it (radio/radio_ask.h). The receiver is stopped, and DJI's user interface
-//! told to go on. With an armed aircraft the user is asked first, over the picture. No answer keeps it.
+//! told to go on. As long as there is a picture or a signal the user is asked first, over the picture, unless its drone is surely disarmed: an
+//! analog receiver without a Backpack never knows. No answer keeps it.
 //!
 //!   run/radio/dji_ask     DJI's user interface: boot= pid= seq= what=<aircraft|pair|button>
 //!   run/radio/dji_answer  Home: the same, and go=<1|0>
@@ -20,6 +21,8 @@ use crate::notes::{field, of_boot, read, store};
 
 const LOOK_MS: i64 = 200;
 const ANSWER_MS: i64 = 20_000;
+/// A picture that has only just gone may come back: a drone can be out of range for a moment
+const GONE_MS: i64 = 30_000;
 /// A press in the first moment was meant for DJI's menu
 const KEYS_MS: i64 = 800;
 
@@ -121,7 +124,7 @@ impl Receive {
         self.dji_answer(t, false);
     }
 
-    fn holds(&self, t: &Turn) -> Option<Rx> {
+    pub(super) fn holds(&self, t: &Turn) -> Option<Rx> {
         let look = t.radio.look(self.link(t), t.a.now);
         look.holder().or_else(|| t.radio.switch().target().map(|target| target.rx))
     }
@@ -143,6 +146,19 @@ impl Receive {
     fn go_on_dji(&mut self, t: &mut Turn) {
         self.resume = None;
         self.dji_answer(t, true);
+    }
+
+    /// It goes by the picture, and guesses nothing about "armed" (armed.rs). Of a receiver that hangs, or says nothing of a picture, it is not
+    /// known whether there is one
+    fn may_cost_a_picture(&mut self, t: &mut Turn) -> bool {
+        self.said_look(t);
+        let now = t.a.now;
+        let just_had = self.picture_at.is_some_and(|at| now - at < GONE_MS);
+        let has_none = self.said.is_fresh(now) && self.said.has_nothing() && !just_had;
+        match self.says_of_drone(now).known() {
+            Some(is_armed) => is_armed,
+            None => self.receives() && !has_none,
+        }
     }
 
     pub fn dji_ask_tick(&mut self, t: &mut Turn) {
@@ -168,7 +184,7 @@ impl Receive {
             self.dji_question(t, question);
         } else if self.radio_is_free(t) {
             self.go_on_dji(t);
-        } else if press.what == What::Button || t.radio.look(self.link(t), t.a.now).not_armed().is_none() || (self.receives() && !self.is_safe_to_stop(t)) {
+        } else if press.what == What::Button || t.radio.look(self.link(t), t.a.now).not_armed().is_none() || self.may_cost_a_picture(t) {
             self.dji_ask_opens(t);
         } else {
             self.give_to_dji(t, false);
@@ -206,7 +222,7 @@ impl Receive {
     }
 
     pub fn dji_ask_draw(&self, c: &mut impl Canvas, sel: i32) {
-        let name = self.stoppable().source.about().name;
+        let name = self.stoppable().receiver();
         let (title, color) = match self.dji_asks.question {
             Some(Question { armed: true, .. }) => (format!("Drone armed. Stop {name}?"), WARN),
             _ => (format!("Stop {name}?"), TEXT),
@@ -215,7 +231,7 @@ impl Receive {
             Some(Press { what: What::Button, .. }) => "DJI pairing requested. Pair again after stop",
             _ => "DJI menu needs the radio. Video stops",
         };
-        ask_bar::draw(c, &title, color, sub, ["Cancel", "Stop"], sel);
+        ask_bar::draw(c, &title, color, sub, ["Keep", "Stop"], sel);
     }
 }
 

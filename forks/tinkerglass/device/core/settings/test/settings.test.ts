@@ -2,7 +2,7 @@
 // from $TG_UI_KEYS; device paths live under a temporary $TG_ROOT.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
@@ -12,6 +12,7 @@ import { validateManifest, type Manifest } from "../../../../host/core/src/mod/m
 import { device } from "../../../../host/core/src/contract.ts";
 import type { BundleMod } from "../../../../host/core/src/bundle.ts";
 import { tmpDir } from "../../../../host/leftovers.ts";
+import { hex, rgb, theme } from "../../../sdk/test/theme.ts";
 
 const { after, before, test } = linuxC;
 
@@ -133,14 +134,23 @@ test("Left/Right stage choices, Back applies in one press, other lines kept, rel
 function notePixels(ppm: string) {
   const b = readFileSync(ppm);
   const off = b.length - 1920 * 1080 * 3;
+  const [red, green, blue] = rgb("ACCENT");
   let n = 0;
   for (let y = 136; y < 206; y++)
     for (let x = 1300; x < 1554; x++) {
       const i = off + (y * 1920 + x) * 3;
-      if (b[i] === 0x8f && b[i + 1] === 0x9c && b[i + 2] === 0xf0) n++;
+      if (b[i] === red && b[i + 1] === green && b[i + 2] === blue) n++;
     }
   return n;
 }
+
+// the accent, or a pixel at the edge of its letters: no grey is as near to it, and its paler shades are nearer to themselves
+const PALER = ["HEADING", "TOOL_DIM_ACCENT", "TOOL_DIRTY_TEXT"].map(rgb);
+const isAccent = (pixel: number[]) => {
+  const far = (color: number[]) => Math.hypot(...color.map((part, i) => part - pixel[i]));
+  const accent = rgb("ACCENT");
+  return accent.every((part, i) => Math.abs(part - pixel[i]) <= 30) && PALER.every((paler) => far(accent) < far(paler));
+};
 
 test("Apply shows Applied on the title line until the next key", () => {
   const r = root();
@@ -162,10 +172,9 @@ function pixels(ppm: string) {
 const PALETTE_MAGIC = 0x5447504c;
 const PALETTE_VERSION = 1;
 const PALETTE_ORIGINAL = [
-  0xff070910, 0x30ffffff, 0xffeeeef4, 0xffaeb1c0,
-  0xff8f9cf0, 0xff0e1654, 0xff5ab4f0, 0xff44475b,
-  0xff0f111d, 0xff2f3664, 0xff0d0f1b, 0xff171a2e,
-  0xff1a1d37, 0xff252949, 0xff252840, 0xff232d72,
+  theme("TOOL_BOTTOM"), 0x30ffffff, theme("TEXT"), theme("TOOL_MUTED"),
+  ...["ACCENT", "TOOL_INK", "TOOL_MARK_END", "TOOL_OFF", "TOOL_CARD", "TOOL_CARD_EDGE", "TOOL_RAIL", "TOOL_RAIL_ROW"].map(theme),
+  ...["TOOL_TILE", "TOOL_SELECTION", "TOOL_CHIP", "TOOL_DEEP"].map(theme),
 ];
 const PALETTE_EMBER = [
   0xff0a0605, 0x30ffe5d0, 0xfff8eee8, 0xffc6a89c,
@@ -194,7 +203,7 @@ test("dynamic run/ui/palette recolors the console; removing or breaking it keeps
   const stockDir = mkdtempSync(join(TMP, "pal-stock-"));
   run(root(), "DOWN", join(stockDir, "f-%02d.ppm"));
   const stockFrame = readFileSync(lastFrame(stockDir, "f-"));
-  assert.deepEqual(pixels(lastFrame(stockDir, "f-"))(1500, 800), [0x0f, 0x11, 0x1d]);
+  assert.deepEqual(pixels(lastFrame(stockDir, "f-"))(1500, 800), rgb("TOOL_CARD"));
 
   const origDir = mkdtempSync(join(TMP, "pal-orig-"));
   const rOrig = root();
@@ -215,7 +224,7 @@ test("dynamic run/ui/palette recolors the console; removing or breaking it keeps
   mkdirSync(join(rBad, "data/tinkerglass/run/ui"), { recursive: true });
   writeFileSync(join(rBad, "data/tinkerglass/run/ui/palette"), "not-a-palette");
   run(rBad, "DOWN", join(badDir, "f-%02d.ppm"));
-  assert.deepEqual(pixels(lastFrame(badDir, "f-"))(1500, 800), [0x0f, 0x11, 0x1d], "malformed palette file falls back to stock");
+  assert.deepEqual(pixels(lastFrame(badDir, "f-"))(1500, 800), rgb("TOOL_CARD"), "malformed palette file falls back to stock");
 });
 
 test("an open console follows dynamic run/ui/palette updates and restores original when removed", async () => {
@@ -290,7 +299,7 @@ test("a long title ends before the note and inside the pane", () => {
   const bright = ([red, green, blue]: number[]) => red >= 0xc0 && green >= 0xc0 && blue >= 0xc0;
   const noted = pixels(join(dir, "f-07.ppm"));
   let pill = 1554;
-  for (let x = 900; x < 1554; x++) if (noted(x, 168).join() === "143,156,240") { pill = x; break; }
+  for (let x = 900; x < 1554; x++) if (noted(x, 168).join() === rgb("ACCENT").join()) { pill = x; break; }
   assert.ok(pill < 1500, "the note is there");
   for (let y = 128; y < 206; y++)
     for (let x = pill - 20; x < pill; x++) assert.ok(!bright(noted(x, y)), `title at ${x},${y}, the note starts at ${pill}`);
@@ -430,6 +439,15 @@ test("a number is a slider: unit in the schema, left/right change it in place, s
   assert.ok(!reload(r2));
 });
 
+test("a slider whose limits are no whole numbers is not shown", () => {
+  const r = root(undefined, bundle(level));
+  writeFileSync(join(r, "vendor/tinkerglass/v1/settings"), settingsText(bundle(level)) +
+    "int\tlevel\tbad\t40\tBad\t10x|200|5\n" +
+    "int\tlevel\toverflow\t40\tOverflow\t10|200|999999999999999999999\n" +
+    "int\tlevel\tout_of_range\t40\tOut of range\t-2147483649|200|5\n");
+  assert.deepEqual(last(r, `${RAIL},OK`).items.filter((i) => ["Volume", "Bad", "Overflow", "Out of range"].includes(i.label)).map((i) => i.label), ["Volume"]);
+});
+
 test("Back applies an unsaved change in one press", () => {
   const r = root();
   run(r, `${RAIL},OK,RIGHT,BACK,BACK`);
@@ -509,8 +527,8 @@ test("Power off asks first, then requests power-off from the running session", a
 test("confirmation dialogs do not show navigation hints", () => {
   const dir = mkdtempSync(join(TMP, "dialog-"));
   run(root(), `${SYSTEM},OK,BACK,BACK,BACK`, join(dir, "f-%02d.ppm"));
-  assert.equal(count(join(dir, "f-06.ppm"), 640, 584, 1280, 614, [0x25, 0x28, 0x40]), 0);
-  assert.equal(count(join(dir, "f-06.ppm"), 640, 584, 1280, 614, [0xae, 0xb1, 0xc0]), 0);
+  assert.equal(count(join(dir, "f-06.ppm"), 640, 584, 1280, 614, rgb("TOOL_CHIP")), 0);
+  assert.equal(count(join(dir, "f-06.ppm"), 640, 584, 1280, 614, rgb("TOOL_MUTED")), 0);
 });
 
 test("Stop asks first: Back keeps the mods running, OK stops them", () => {
@@ -600,7 +618,7 @@ function screens(r: string, keys: string, remember = false): Screen[] {
 }
 const last = (r: string, keys: string) => screens(r, keys).at(-1)!;
 const of = (s: Screen, kind: number) => s.items.filter((i) => i.kind === kind);
-const DOT = { GREY: "ff75778a", GREEN: "ff3ec46d", AMBER: "ffffb020", RED: "ffe5484d", BLUE: "ff3b8cf6" };
+const DOT = { GREY: hex("GREY"), GREEN: hex("GOOD"), AMBER: hex("WARN"), RED: "ffe5484d", BLUE: "ff3b8cf6" };
 const MODS_LIST = "DOWN,OK";   // the Mods list, by name: Background, PC Display, Stream (radar has no page)
 const STREAM = `${MODS_LIST},DOWN,DOWN`;   // its row
 const ERRORS = "RIGHT,DOWN,DOWN";   // Home's first error, past the Stream card and the PC Display row
@@ -844,7 +862,7 @@ test("the strings set in the web app sit at the pane's foot, however few rows ar
     const px = pixels(join(dir, "f-03.ppm"));
     for (let y = 300; y < 1080; y++) {
       let n = 0;
-      for (let x = 710; x < 1000; x++) { const [r, g, b] = px(x, y); n += +(r > 110 && r < 180 && b > 170 && b - r > 75); }
+      for (let x = 710; x < 1000; x++) { n += +isAccent(px(x, y)); }
       if (n && n < 200) return y;
     }
     return -1;
@@ -867,7 +885,7 @@ test("rows hidden below are counted right under the last row shown, not in the k
     const lines: number[] = [];
     for (let y = 300; y < 1000; y++) {
       let n = 0;
-      for (let x = 1000; x < 1250; x++) { const [r, g, b] = px(x, y); n += +(r > 110 && r < 180 && b > 170 && b - r > 75); }
+      for (let x = 1000; x < 1250; x++) { n += +isAccent(px(x, y)); }
       if (n && n < 200) lines.push(y);
     }
     return lines;
@@ -955,6 +973,18 @@ test("a running toggle switched off with a reload pending is switched off at onc
   assert.ok(existsSync(join(runRoot, "reload.req")));
   assert.deepEqual(readdirSync(runRoot).filter((f) => f.includes("launch.after-")), [], "nothing for the next UI to switch on again");
   assert.equal(launched(r), "stream.0\n", "its program, now, to stop it");
+});
+
+test("settings that cannot be read are not written over, and the menu says so", () => {
+  const r = root("enabled=1\npicture=Stars\n"), file = join(r, "data/tinkerglass/config/background.conf");
+  chmodSync(file, 0);
+  const s = screens(r, `${RAIL},OK,RIGHT,DOWN,RIGHT,BACK,BACK`);     // Background, on Back; then Screensaver, at once
+  chmodSync(file, 0o644);
+  assert.deepEqual([...new Set(s.map((x) => x.note).filter(Boolean))].sort(), ["Not applied", "Not saved"]);
+  assert.equal(conf(r), "enabled=1\npicture=Stars\n");
+  assert.ok(!reload(r));
+  run(r, `${RAIL},OK,DOWN,RIGHT,BACK,BACK`);
+  assert.equal(conf(r), "enabled=1\npicture=Stars\nscreensaver=Background\n", "once it can be read");
 });
 
 test("a reload that cannot be prepared keeps the console open and hands nothing on", () => {
@@ -1114,11 +1144,11 @@ test("navigation hints render keycaps on the rail, settings page and dropdown", 
     ...background, config: { picture: { type: "enum", label: "Picture", default: "a", options: ["a", "b", "c", "d", "e", "f", "g"] } },
   });
   run(root(undefined, bundle(picker)), `${RAIL},OK,OK,BACK,BACK,BACK,BACK`, join(dir, "f-%02d.ppm"));
-  const chip = [0x25, 0x28, 0x40];
+  const chip = rgb("TOOL_CHIP");
   assert.ok(count(join(dir, "f-00.ppm"), 690, 947, 800, 984, chip) > 500, "rail arrow keycaps");
   assert.ok(count(join(dir, "f-03.ppm"), 690, 947, 800, 984, chip) > 500, "settings arrow keycaps");
   assert.ok(count(join(dir, "f-04.ppm"), 1056, 851, 1119, 881, chip) > 500, "dropdown arrow keycaps");
-  const muted = [0xae, 0xb1, 0xc0];
+  const muted = rgb("TOOL_MUTED");
   assert.ok(count(join(dir, "f-00.ppm"), 760, 955, 778, 959, muted) > 0, "Categories begins with a capital");
   assert.ok(count(join(dir, "f-03.ppm"), 760, 955, 778, 959, muted) > 0, "Change begins with a capital");
 });
@@ -1140,7 +1170,7 @@ test("the rail previews a category while it has the keys, and Right opens it", (
   const dir = mkdtempSync(join(TMP, "frames-"));
   run(r, "DOWN,DOWN,BACK", join(dir, "f-%02d.ppm"));
   // f-0 is the rail on Home, f-1 the rail on Mods: the title follows the rail
-  const TITLE = [0xee, 0xee, 0xf4];
+  const TITLE = rgb("TEXT");
   const home = count(join(dir, "f-00.ppm"), 690, 130, 1300, 205, TITLE);
   const apps = count(join(dir, "f-01.ppm"), 690, 130, 1300, 205, TITLE);
   assert.notEqual(home, apps, "the title follows the rail");
@@ -1164,7 +1194,7 @@ test("a palette with light accent ink keeps warning and error tags in their orig
   writeFileSync(join(r, "data/tinkerglass/log/tinkerglass.log"), APP_LOG);
   const dir = mkdtempSync(join(TMP, "theme-logs-"));
   run(r, LOGS, join(dir, "f-%02d.ppm"));
-  assert.ok(count(lastFrame(dir, "f-"), 700, 300, 1560, 900, [0x0e, 0x16, 0x54]) > 50,
+  assert.ok(count(lastFrame(dir, "f-"), 700, 300, 1560, 900, rgb("TOOL_INK")) > 50,
     "semantic badges keep dark, readable text instead of the palette's white accent ink");
 });
 
@@ -1178,7 +1208,7 @@ test("a styled palette file changes the console's shapes; an empty style and a c
   const stock = readFileSync(frame());
   assert.ok(readFileSync(frame(PALETTE_ORIGINAL, new Array(STYLE_FIELDS).fill(0))).equals(stock),
     "a style of zeros is the console's own look");
-  assert.deepEqual(pixels(frame(PALETTE_EMBER, new Array(STYLE_FIELDS - 1).fill(0)))(1500, 800), [0x0f, 0x11, 0x1d],
+  assert.deepEqual(pixels(frame(PALETTE_EMBER, new Array(STYLE_FIELDS - 1).fill(0)))(1500, 800), rgb("TOOL_CARD"),
     "a style of the wrong size is an invalid file: the original colors stay");
 
   const MAGENTA = 0xffff00ff, LIME = 0xff00ff00;
@@ -1205,14 +1235,14 @@ test("Custom cannot hide error alerts or detail text behind matching palette col
   const homeDir = mkdtempSync(join(TMP, "custom-error-home-"));
   run(r, "", join(homeDir, "f-%02d.ppm"));
   const home = lastFrame(homeDir, "f-");
-  assert.ok(count(home, 300, 350, 1600, 1000, [0x10, 0x12, 0x1e]) > 1000, "error row uses a protected dark surface");
+  assert.ok(count(home, 300, 350, 1600, 1000, rgb("TOOL_TOP")) > 1000, "error row uses a protected dark surface");
   assert.ok(count(home, 300, 350, 1600, 1000, [0xff, 0x6b, 0x6b]) > 0, "error badge ink stays visible");
 
   const logsDir = mkdtempSync(join(TMP, "custom-error-detail-"));
   run(r, `${LOGS},DOWN,OK`, join(logsDir, "f-%02d.ppm"));
   const detail = lastFrame(logsDir, "f-");
-  assert.ok(count(detail, 350, 180, 1570, 920, [0x10, 0x12, 0x1e]) > 10000, "diagnostic modal uses a protected dark surface");
-  assert.ok(count(detail, 350, 180, 1570, 920, [0xee, 0xee, 0xf4]) > 20, "diagnostic body uses protected readable text");
+  assert.ok(count(detail, 350, 180, 1570, 920, rgb("TOOL_TOP")) > 10000, "diagnostic modal uses a protected dark surface");
+  assert.ok(count(detail, 350, 180, 1570, 920, rgb("TEXT")) > 20, "diagnostic body uses protected readable text");
 });
 
 test("Logs: warnings and errors by default, each level in its own colour", () => {
@@ -1224,7 +1254,7 @@ test("Logs: warnings and errors by default, each level in its own colour", () =>
   const dir = mkdtempSync(join(TMP, "frames-"));
   run(r, `${LOGS},BACK,BACK`, join(dir, "logs-%02d.ppm"));
   const frame = lastFrame(dir, "logs-");
-  const RED = [0xff, 0x6b, 0x6b], AMBER = [0xff, 0xb0, 0x20];
+  const RED = [0xff, 0x6b, 0x6b], AMBER = rgb("WARN");
   assert.ok(count(frame, 700, 300, 1560, 900, RED) > 50, "the error's badge is red");
   assert.ok(count(frame, 700, 300, 1560, 900, AMBER) > 50, "the warning's badge is amber");
 });

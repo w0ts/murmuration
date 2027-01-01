@@ -63,6 +63,7 @@ static inline int tg_dji_clears(const char *line) {
     if (!strncmp(line, "linked=", 7)) return strtol(line + 7, NULL, 10) != 1;
     if (!strncmp(line, "armed=", 6)) return strtol(line + 6, NULL, 10) != 1;
     if (!strncmp(line, "lost=", 5)) return strtol(line + 5, NULL, 10) <= 0;
+    if (!strncmp(line, "aloft=", 6)) return strtol(line + 6, NULL, 10) <= 0;
     if (!strncmp(line, "owes=", 5)) return strtol(line + 5, NULL, 10) <= 0;
     return !strncmp(line, "heard=", 6);
 }

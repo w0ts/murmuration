@@ -1,27 +1,29 @@
-//! `run/home/secret` is there while the picture has the user name or a password in it. The web server (os/plugins/airdrop/src/serve.rs)
-//! shows such a picture only to who has logged in.
+//! `run/home/secret` is there while the picture has the user name, a password, a link or the wearer's room in it. Sharing
+//! (os/plugins/share) and the web server show such a picture only to who has logged in, or is on the cable.
 
 use std::path::Path;
 use std::{fs, io};
 
+use home_pages::behind::ROOM;
 use home_pages::home::{Place, Typed};
-use home_pages::services::{Service, FOLDER, NETWORK, SHARE};
-use home_pages::web::LINKS;
+use home_pages::services::FOLDER;
 use home_ui::tg;
 
 use crate::App;
 
 /// The picture before, and DJI's video of it, are still on their way
 const LINGERS_MS: i64 = 1500;
-/// The hotspot's own password, as Wi-Fi's page has it
-const PASSWORD_ROW: &str = "password";
 
 #[derive(Default)]
 pub(crate) struct Secret {
     /// The file is there. `None`: not known, an earlier run may have left it
     said: Option<bool>,
     last: i64,
+    /// Since when what an earlier Home has left on the screen is gone
+    covered: Option<i64>,
     is_told: bool,
+    /// Which service's page, and the row of it that the user wants to see
+    uncovered: Option<(usize, String)>,
 }
 
 /// It may not be there at all
@@ -32,29 +34,55 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-fn is_secret(s: &Service) -> bool {
-    let has = |row: &str| s.rows.iter().any(|r| r.id == row);
-    match &*s.id {
-        FOLDER => true,
-        NETWORK => has(PASSWORD_ROW),
-        SHARE => LINKS.iter().any(|(link, _)| has(link)),
-        _ => false,
-    }
-}
-
 impl App {
     fn shows_secret(&self) -> bool {
+        // the front camera for a photo. Without the setting it is open for that only, and closes a moment after the page
+        if self.room.is_shown() && self.own_setting(ROOM) != "on" {
+            return true;
+        }
         match self.place {
-            Place::System => true,
-            Place::Name => self.typing.secret || matches!(self.typed, Some((Typed::User | Typed::Password, _))),
-            Place::Service => self.core.now.list.get(self.at).is_some_and(is_secret),
+            Place::System | Place::Shoot | Place::Crop => true,
+            // only names are for everybody: a new kind of text is hidden until it is written here
+            Place::Name => self.typing.secret || !matches!(self.typed, Some((Typed::Name | Typed::RadioName | Typed::Goggles, _))),
+            // a folder has the user name; the others have stars in place of a password or link
+            Place::Service => self.uncovered().is_some() || self.core.now.list.get(self.at).is_some_and(|s| s.id == FOLDER),
             _ => false,
         }
     }
 
+    /// The row of this page whose password or link is not covered
+    pub(crate) fn uncovered(&self) -> Option<&str> {
+        let here = self.secret.uncovered.as_ref().filter(|(at, _)| self.place == Place::Service && *at == self.at);
+        here.map(|(_, row)| &**row)
+    }
+
+    /// Pressed again it is covered again
+    pub(crate) fn uncover(&mut self, row: String) {
+        let is_open = self.uncovered() == Some(&row);
+        self.secret.uncovered = (!is_open).then_some((self.at, row));
+        self.dirty = true;
+    }
+
+    /// An earlier Home may have ended with a password on the screen. Its file stays until our first picture is out, and the one before has
+    /// gone everywhere. Without the screen we draw nothing, maybe for hours: then another program's picture is there
+    fn may_be_left(&mut self) -> bool {
+        if self.screen.is_some() && !self.drew {
+            self.secret.covered = None;
+            return true;
+        }
+        self.now - *self.secret.covered.get_or_insert(self.now) < LINGERS_MS
+    }
+
     /// Before each picture, and every round
     pub(crate) fn secret_step(&mut self) {
+        // who comes back finds stars
+        if self.uncovered().is_none() {
+            self.secret.uncovered = None;
+        }
         let shows = self.shows_secret();
+        if !shows && self.secret.said.is_none() && self.may_be_left() {
+            return;
+        }
         if shows {
             self.secret.last = self.now;
         }
@@ -69,28 +97,6 @@ impl App {
             // it is tried again each round
             Err(why) if !std::mem::replace(&mut self.secret.is_told, true) => tg::log('W', &format!("run/home/secret: {why}")),
             Err(_) => {}
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use home_pages::services::ServiceRow;
-
-    #[test]
-    fn a_page_with_a_password_or_the_link() {
-        let of = |id: &str, row: &str| Service { id: id.into(), rows: vec![ServiceRow { id: row.into(), ..ServiceRow::default() }], ..Service::default() };
-        for (id, row, is) in [
-            (NETWORK, PASSWORD_ROW, true),
-            (NETWORK, "signal", false),
-            (SHARE, "link", true),
-            (SHARE, "link-feed", true),
-            (SHARE, "address", false),
-            (FOLDER, "", true),
-            ("airplay", "link", false),
-        ] {
-            assert_eq!(is_secret(&of(id, row)), is, "{id} {row}");
         }
     }
 }

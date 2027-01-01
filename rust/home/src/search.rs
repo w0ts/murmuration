@@ -306,8 +306,7 @@ impl Search {
             _ => {
                 t.remember(fleet);
                 if craft.source == Source::Dji {
-                    // its link stays: ending it while the aircraft is armed would be a failsafe, and "disarmed" is not proven yet
-                    t.say("Connected in background");
+                    r.ignore_dji(t);
                 }
             }
         }
@@ -318,7 +317,7 @@ impl Search {
         if what == YES {
             r.start(t, Craft { source: Source::Dji, ..Craft::default() });
         } else {
-            t.say("Connected in background");
+            r.ignore_dji(t);
         }
     }
 

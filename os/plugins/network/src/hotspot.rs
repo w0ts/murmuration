@@ -22,6 +22,8 @@ const LOOK: Duration = Duration::from_millis(250);
 pub struct Hotspot {
     interface: String,
     channel: i32,
+    /// How it came to its channel, for the row. "": as it was set.
+    pub said: &'static str,
     control: Control,
     // the order they end in
     dnsmasq: Daemon,
@@ -68,11 +70,16 @@ impl Hotspot {
                 .arg(file),
         )?;
         s.stop.nap(DNSMASQ_SETTLES)?;
-        dnsmasq.check()?;
         hostapd.check()?;
+        // it does not end with the chip: at the first start trying again is no use
+        dnsmasq.check().map_err(|fault| match fault {
+            Fault::Ended(user, log) => Fault::Failed(user, log),
+            other => other,
+        })?;
         Ok(Hotspot {
             interface: interface.into(),
             channel,
+            said: "",
             control,
             dnsmasq,
             hostapd,
@@ -101,6 +108,7 @@ impl Hotspot {
         let mut rows = vec![Row {
             id: "channel".into(),
             label: "Channel".into(),
+            state: self.said.into(),
             value: channel.to_string(),
             ..Row::default()
         }];

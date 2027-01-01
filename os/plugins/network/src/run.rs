@@ -12,6 +12,8 @@ use std::{fmt, thread};
 use rustix::process::{kill_process, kill_process_group, test_kill_process_group, Pid, Signal};
 
 const LOOK: Duration = Duration::from_millis(5);
+/// See [`Stop::or_when`].
+const ASK: Duration = Duration::from_millis(100);
 /// Of what a program says, for the log.
 const OUTPUT_MAX: usize = 4096;
 /// What a pipe holds: a program that writes without pause does not keep this from its deadline.
@@ -26,6 +28,8 @@ pub enum Fault {
     Stopped,
     /// For the user, and more for the log.
     Failed(String, String),
+    /// The same: a program that keeps the link up ended by itself. See [`crate::again`].
+    Ended(String, String),
     /// The same, about the network and not the goggles: another one, or a later try, may do.
     Network(String, String),
 }
@@ -41,18 +45,47 @@ impl Fault {
     }
 }
 
+/// The second one: of [`Stop::or_when`].
 #[derive(Clone, Default)]
-pub struct Stop(Arc<AtomicBool>);
+pub struct Stop(Arc<AtomicBool>, Option<Arc<AtomicBool>>);
 
 impl Stop {
     pub fn set(&self) {
         self.0.store(true, Ordering::Relaxed);
     }
     pub fn check(&self) -> Done<()> {
-        if self.0.load(Ordering::Relaxed) {
+        let is_set = |stop: &AtomicBool| stop.load(Ordering::Relaxed);
+        if is_set(&self.0) || self.1.as_deref().is_some_and(is_set) {
             Err(Fault::Stopped)
         } else {
             Ok(())
+        }
+    }
+    /// Runs this, and ends it as at a stop once `ends` is true; that is asked several times a second. `None`: that ended it.
+    pub fn or_when<T>(
+        &self,
+        ends: impl Fn() -> bool + Sync,
+        work: impl FnOnce(&Stop) -> Done<T>,
+    ) -> Done<Option<T>> {
+        let ended = Arc::new(AtomicBool::new(false));
+        let stop = Stop(self.0.clone(), Some(ended.clone()));
+        let is_done = AtomicBool::new(false);
+        let done = thread::scope(|scope| {
+            scope.spawn(|| {
+                while !is_done.load(Ordering::Relaxed) {
+                    if ends() {
+                        return ended.store(true, Ordering::Relaxed);
+                    }
+                    thread::sleep(ASK);
+                }
+            });
+            let done = work(&stop);
+            is_done.store(true, Ordering::Relaxed);
+            done
+        });
+        match done {
+            Err(Fault::Stopped) if self.check().is_ok() => Ok(None),
+            done => done.map(Some),
         }
     }
     pub fn nap(&self, time: Duration) -> Done<()> {
@@ -67,6 +100,16 @@ impl Stop {
 
 /// Runs a program to its end, `longest` at most; then it is ended with all it started. What it said, or why it failed.
 pub fn run(command: &mut Command, longest: Duration, stop: &Stop) -> Done<Result<String, String>> {
+    run_long(command, longest, stop, OUTPUT_MAX)
+}
+
+/// The same for one that says a lot. `most`: what is kept of it, in bytes.
+pub fn run_long(
+    command: &mut Command,
+    longest: Duration,
+    stop: &Stop,
+    most: usize,
+) -> Done<Result<String, String>> {
     stop.check()?;
     let end = Instant::now() + longest;
     let started = start(command);
@@ -76,10 +119,10 @@ pub fn run(command: &mut Command, longest: Duration, stop: &Stop) -> Done<Result
     };
     let mut said = vec![];
     loop {
-        drain(&mut from, &mut said);
+        drain(&mut from, &mut said, most);
         let why = match child.try_wait() {
             Ok(Some(status)) => {
-                drain(&mut from, &mut said);
+                drain(&mut from, &mut said, most);
                 let said = String::from_utf8_lossy(&said).trim_end().to_string();
                 if status.signal().is_some() {
                     end_group(&mut child);
@@ -122,11 +165,11 @@ fn start(command: &mut Command) -> io::Result<(Child, io::PipeReader)> {
     Ok((child, from))
 }
 
-fn drain(from: &mut io::PipeReader, said: &mut Vec<u8>) {
+fn drain(from: &mut io::PipeReader, said: &mut Vec<u8>, most: usize) {
     let mut piece = [0; 4096];
     let mut got = 0;
     while let Ok(n @ 1..) = from.read(&mut piece) {
-        said.extend_from_slice(&piece[..n.min(OUTPUT_MAX - said.len())]);
+        said.extend_from_slice(&piece[..n.min(most - said.len())]);
         got += n;
         if got >= DRAIN_MAX {
             return;
@@ -168,8 +211,8 @@ impl Daemon {
     pub fn check(&mut self) -> Done<()> {
         match self.child.try_wait() {
             Ok(None) => Ok(()),
-            Ok(Some(status)) => Err(Fault::new(
-                "Wi-Fi stopped",
+            Ok(Some(status)) => Err(Fault::Ended(
+                "Wi-Fi stopped".into(),
                 format!("{} ended: {status}", self.name),
             )),
             Err(e) => Err(Fault::new("Wi-Fi stopped", format!("{}: {e}", self.name))),
@@ -196,6 +239,19 @@ mod tests {
     use super::*;
 
     const SOON: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn work_ends_with_the_stop_or_when_something_comes() {
+        let stop = Stop::default();
+        let long = |stop: &Stop| stop.nap(SOON);
+        let begin = Instant::now();
+        assert!(matches!(stop.or_when(|| true, long), Ok(None)));
+        assert!(matches!(stop.or_when(|| false, |_| Ok(7)), Ok(Some(7))));
+        assert!(stop.check().is_ok(), "only that work");
+        stop.set();
+        assert!(matches!(stop.or_when(|| false, long), Err(Fault::Stopped)));
+        assert!(begin.elapsed() < SOON / 2);
+    }
 
     fn sh(text: &str) -> Command {
         let mut command = Command::new("sh");

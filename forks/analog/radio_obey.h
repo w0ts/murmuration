@@ -2,8 +2,8 @@
  * radio_obey.h — a receiver mod's side of radio_want.h. The same file is in each of our forks; the original is the home
  * mod's (mods/home/radio), test/run.sh compares them.
  *
- * With the home screen installed the mod starts and stops only as the file says. Without it (radio_managed() is 0) the
- * mod works as its authors made it.
+ * In a product that Home runs the mod starts and stops only as the file says, also while Home itself is missing or left
+ * out: then it does nothing. In any other (radio_managed() is 0) the mod works as its authors made it.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -24,6 +24,9 @@
 #define RADIO_ROOT      "/data/tinkerglass"
 #define RADIO_HOME_DIR  "/vendor/tinkerglass/current/mods/home"
 #endif
+#ifndef RADIO_HOME_MARK             /* a file of the base: Home runs this product. Home may be a module on /data, and that one can be missing */
+#define RADIO_HOME_MARK "/vendor/tinkerglass/current/by_home"
+#endif
 #define RADIO_AGAIN_MS  5000        /* a receiver that was told to stop and still runs is told again */
 
 enum { RADIO_DO_NOTHING = 0, RADIO_DO_START, RADIO_DO_STOP,
@@ -34,23 +37,39 @@ typedef struct {
     int64_t stopped;                /* when it was last told to stop; 0: not since it ran */
 } radio_obey;
 
-/* Is the home screen installed in the version that runs? */
-static inline int radio_managed(void) { return access(RADIO_HOME_DIR, F_OK) == 0; }
+/* Does Home run this product? By the base's mark, or as part of the version that runs */
+static inline int radio_managed(void) { return access(RADIO_HOME_MARK, F_OK) == 0 || access(RADIO_HOME_DIR, F_OK) == 0; }
 
-/* The request that stands now */
-static inline radio_want radio_wanted_now(void) {
-    char boot[64];
+/* The request that stands now: the last whole one of this power-on that this thread has read. One read may fail (no file handle, say),
+ * and a receiver in flight is not to end for that. "": there was none yet */
+static inline const char *radio_wanted_text(void) {
+    static __thread char last[512];
+    char text[sizeof last], boot[64];
     radio_boot_id(RADIO_BOOT_ID, boot, sizeof boot);
-    return radio_want_load(RADIO_ROOT "/" RADIO_WANT_FILE, boot);
+    if (radio_read(RADIO_ROOT "/" RADIO_WANT_FILE, text, sizeof text) > 0 && radio_want_parse(text, boot).seq) memcpy(last, text, strlen(text) + 1);
+    return last;
+}
+/* seq 0: nobody can tell. Then its source is "none", but nothing is stopped for that */
+static inline radio_want radio_wanted_now(void) {
+    char boot[64] = "";
+    const char *text = radio_wanted_text();
+    (void)radio_field(text, "boot", boot, sizeof boot);
+    return radio_want_parse(text, boot);
 }
 
 static inline int radio_is_wanted(const char *me) {
     const radio_want w = radio_wanted_now();
     return !strcmp(w.source, me);
 }
+/* Somebody else is wanted, or none, and that is certain */
+static inline int radio_is_unwanted(const char *me) {
+    const radio_want w = radio_wanted_now();
+    return w.seq && strcmp(w.source, me) != 0;
+}
 
 /* What to do now. Each request is started once: a receiver that ends by itself stays ended. now: any clock in ms, > 0. */
 static inline int radio_obey_step(radio_obey *o, const radio_want *w, const char *me, int running, int64_t now) {
+    if (!w->seq) return RADIO_DO_NOTHING;
     if (strcmp(w->source, me) != 0) {
         if (!running) { o->stopped = 0; return RADIO_DO_NOTHING; }
         if (o->stopped && now - o->stopped < RADIO_AGAIN_MS) return RADIO_DO_NOTHING;
@@ -121,18 +140,18 @@ static inline int radio_end_holder(const char *path, const char *name) {
 #define RADIO_KEEP_MS   45000
 typedef struct { unsigned seq; int64_t since; } radio_gap;
 
-/* This request has a reason why it ended or did not start */
+/* This request has a reason why it ended or did not start. Not one that only says why the channel stays (radio_refuse_say) */
 static inline int radio_why_said(const radio_want *w) {
-    char text[200], seq[16];
+    char text[200], seq[16], stays[4];
     return radio_read(RADIO_ROOT "/" RADIO_WHY_FILE, text, sizeof text) > 0 && radio_field(text, "seq", seq, sizeof seq) &&
-           strtoul(seq, NULL, 10) == w->seq;
+           strtoul(seq, NULL, 10) == w->seq && !radio_field(text, "stays", stays, sizeof stays);
 }
 /* note: ours, of this boot, is there. 1: put DJI's firmware back now. now: any clock in ms, > 0 */
 static inline int radio_give_back(radio_gap *g, const radio_want *w, const char *me, int running, int note, int flying, int64_t now) {
     const radio_gap none = { 0 };
     if (running || !note) { *g = none; return 0; }
     if (flying) return 0;
-    if (!radio_managed() || strcmp(w->source, me) != 0 || !strcmp(w->channel, RADIO_PROBE) || radio_why_said(w)) return 1;
+    if (!radio_managed() || (w->seq && strcmp(w->source, me) != 0) || !strcmp(w->channel, RADIO_PROBE) || radio_why_said(w)) return 1;
     if (!g->since || g->seq != w->seq) *g = (radio_gap){ .seq = w->seq, .since = now };
     return now - g->since >= RADIO_KEEP_MS;
 }
@@ -144,16 +163,19 @@ static inline int radio_left_say(const char *me) {
 }
 /* I cannot start, or not go on: one line in plain words, for the home screen, as soon as it is known. The first reason
  * stands. Nothing is written when the home screen has asked for something else meanwhile. */
-static inline int radio_why_say(const char *me, const char *why) {
+static inline int radio_why_store(const char *me, const char *why, const char *stays) {
     char text[160], old[160], seq[16];
     if (!radio_managed()) return 0;
     const radio_want w = radio_wanted_now();
     if (strcmp(w.source, me) != 0) return 0;
     if (radio_read(RADIO_ROOT "/" RADIO_WHY_FILE, old, sizeof old) > 0 && radio_field(old, "seq", seq, sizeof seq) &&
         strtoul(seq, NULL, 10) == w.seq) return 0;
-    snprintf(text, sizeof text, "seq=%u\nsource=%s\nwhy=%.*s\n", w.seq, me, RADIO_WHY_MAX - 1, why);
+    snprintf(text, sizeof text, "seq=%u\nsource=%s\n%swhy=%.*s\n", w.seq, me, stays, RADIO_WHY_MAX - 1, why);
     return radio_text_store(RADIO_ROOT "/" RADIO_WHY_FILE, text);
 }
+static inline int radio_why_say(const char *me, const char *why) { return radio_why_store(me, why, ""); }
+/* Another channel was asked for, and I cannot change to it: my picture goes on as it was. Home then asks for the old one again, "up" */
+static inline int radio_refuse_say(const char *me, const char *why) { return radio_why_store(me, why, "stays=1\n"); }
 /* ---- the scan's results (home/ui/levels.h): "<MHz> <dBm> <video>" a line, whole each time ---- */
 #define RADIO_LEVELS RADIO_ROOT "/run/radio/levels"
 static inline int radio_scan_wanted(const char *me) {

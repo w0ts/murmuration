@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::Camera;
+
 #[derive(Clone)]
 pub struct Places {
     pub root: PathBuf,
@@ -14,6 +16,8 @@ pub struct Places {
     pub player: PathBuf,
     /// The simulator draws the picture of a receiver itself
     pub hides: bool,
+    /// For a drone's photo
+    pub camera: Option<Camera>,
 }
 
 #[cfg(target_os = "android")]
@@ -27,6 +31,7 @@ impl Places {
             core: root.join("run/core/core.sock"),
             player: own.with_file_name("home_player"),
             hides: true,
+            camera: Some(Camera::Panel("/".into())),
         })
     }
 }
@@ -42,6 +47,7 @@ impl Places {
             core: place("HOME_CORE").unwrap_or_default(),
             player: place("HOME_PLAYER").unwrap_or_else(|| own.with_file_name("home_player")),
             hides: place("HOME_HIDES").is_some(),
+            camera: place("HOME_PHOTO").map(Camera::File),
         })
     }
 }
@@ -49,6 +55,14 @@ impl Places {
 impl Places {
     pub fn show(&self) -> PathBuf {
         self.root.join("run/home/show")
+    }
+    /// While it is there, every page is drawn whole, for the case that something old stays on the screen: `touch` it
+    pub fn redraw_whole(&self) -> PathBuf {
+        self.root.join("run/home/redraw_whole")
+    }
+    /// While it is there, the log says how long each press takes until it is seen (times.rs): `touch` it
+    pub fn times(&self) -> PathBuf {
+        self.root.join("run/home/times")
     }
     /// Which of DJI's two tiles it was (djis_own.rs)
     pub fn djis_own(&self) -> PathBuf {
@@ -90,5 +104,12 @@ impl Places {
 
     pub fn previews(&self) -> PathBuf {
         self.root.join("data/home/previews")
+    }
+    pub fn photos(&self) -> PathBuf {
+        self.root.join("data/home/pictures")
+    }
+    /// The receivers' logos that are not in the version
+    pub fn logos(&self) -> PathBuf {
+        self.root.join("data/home/logos")
     }
 }

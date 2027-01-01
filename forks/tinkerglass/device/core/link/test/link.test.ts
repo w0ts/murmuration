@@ -29,7 +29,19 @@ const TGD = join(BIN, "tgd");
 // the apps: our own programs, compiled here. Not copies of sleep/true: where coreutils is one
 // multi-call binary (uutils, Ubuntu 26.04) a copy named "app" is neither.
 const APPS = { demo: join(BIN, "sleeper"), quick: join(BIN, "exiter") };
-const MOD_STREAM = join(BIN, "mod_stream");
+const MOD_STREAM = join(BIN, "mod_stream"), LATE_POLL = join(BIN, "late_poll.so"), SLEPT = join(BIN, "slept.so");
+// preloaded: the goggles have slept for an hour since power-on, CLOCK_BOOTTIME (7) has gone on meanwhile
+const SLEPT_MS = 3_600_000;
+const SLEPT_SRC = `#define _GNU_SOURCE
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+int clock_gettime(clockid_t id, struct timespec *t) {
+    const int r = (int)syscall(SYS_clock_gettime, id, t);
+    if (!r && id == 7) t->tv_sec += ${SLEPT_MS / 1000};
+    return r;
+}
+`;
 const APP_SRC = {
   // a second argument "worker": also a child running this same program, as a network Screen Cast session is
   demo: "#include <stdlib.h>\n#include <unistd.h>\nint main(int c, char **v) { if (c > 2 && fork() == 0) { sleep(30); _exit(0); } sleep(c > 1 ? (unsigned)atoi(v[1]) : 30); return 0; }\n",
@@ -52,6 +64,10 @@ before(() => {
   }
   execFileSync("cc", ["-O1", "-Wall", "-Werror", "-I", join(REPO, "device/sdk"), "-o", MOD_STREAM,
     join(REPO, "device/core/link/test/mod_stream.c"), "-lpthread"], { stdio: "inherit" });
+  execFileSync("cc", ["-O1", "-Wall", "-Werror", "-I", join(REPO, "device/sdk"), "-DLATE_POLL", "-shared", "-fPIC", "-o", LATE_POLL,
+    join(REPO, "device/core/link/test/mod_stream.c")], { stdio: "inherit" });
+  writeFileSync(`${SLEPT}.c`, SLEPT_SRC);
+  execFileSync("cc", ["-O1", "-Wall", "-Werror", "-shared", "-fPIC", "-o", SLEPT, `${SLEPT}.c`], { stdio: "inherit" });
 });
 after(async () => {
   await killAll(procs);
@@ -128,8 +144,8 @@ async function holdSession(r: Root) {
   await until(held, 2000, "the session lock");
 }
 
-function startLink(r: Root): ChildProcess {
-  const p = spawn(LINK, [r.version], { env: r.env, stdio: "ignore" });
+function startLink(r: Root, env: NodeJS.ProcessEnv = {}): ChildProcess {
+  const p = spawn(LINK, [r.version], { env: { ...r.env, ...env }, stdio: "ignore" });
   procs.push(p);
   return p;
 }
@@ -431,6 +447,9 @@ describe("core.link", { timeout: 60_000 }, () => {
     set = await l.setConfig("demo", { fast: "1" }, true);
     assert.equal(set.reloadNeeded, false, "the same value again changes nothing");
     await assert.rejects(l.setConfig("demo", { nope: "1" }, false), (e: LinkError) => e.code === Code.NOT_FOUND && /no setting "nope"/.test(e.message));
+    const before = readFileSync(conf, "utf8");
+    await assert.rejects(l.setConfig("demo", { name: "a\nb" }, false), (e: LinkError) => e.code === Code.INVALID && /not plain text/.test(e.message));
+    assert.equal(readFileSync(conf, "utf8"), before, "a text that would damage the file leaves it alone");
     await assert.rejects(l.getConfig("ghost"), (e: LinkError) => e.code === Code.NOT_FOUND);
     await l.reload();
     assert.ok(existsSync(join(r.run, "reload.req")));
@@ -675,6 +694,139 @@ describe("core.link", { timeout: 60_000 }, () => {
     await l.close();
   });
 
+  test("a drone that is surely armed: no install and no reload, and nothing is done; not known refuses nothing", async () => {
+    const r = makeRoot();
+    await holdSession(r);
+    mkdirSync(join(r.version, "bin"), { recursive: true });
+    writeFileSync(join(r.version, "bin/tgd"), "#!/bin/sh\necho rolled back to v0\n", { mode: 0o755 });
+    mkdirSync(join(r.dir, "proc/sys/kernel/random"), { recursive: true });
+    writeFileSync(join(r.dir, "proc/sys/kernel/random/boot_id"), "this-start\n");
+    mkdirSync(join(r.run, "radio"), { recursive: true });
+    startLink(r);
+    const l = await connect(r);
+    await l.hello(Role.CLI, "test", 4000);
+    const conf = join(r.dir, "data/tinkerglass/config/demo.conf"), tmp = join(r.dir, "data/tinkerglass/tmp"), reload = join(r.run, "reload.req");
+    const stages = () => (existsSync(tmp) ? readdirSync(tmp) : []).filter((f) => f.startsWith("stage-"));
+    const put = (file: string, lines: string) => writeFileSync(join(r.run, "radio", file), lines);
+    // monotonic, as the writers' clock
+    const at = (age: number) => Number(process.hrtime.bigint() / 1_000_000n) - age;
+    const radio = (armed: number, age = 0, boot = "this-start", pid = process.pid) => () => put("backpack.arm", `boot=${boot}\npid=${pid}\narmed=${armed}\nat=${at(age)}\nend=1\n`);
+    const own = (armed: string, age = 0, source = "fpvos") => () => put("status", `source=${source}\nchannel=CH 15\nvideo=1\n${armed}at=${at(age)}\n`);
+    const dji = (armed: number, age = 0) => () => put("dji", `boot=this-start\npid=${process.pid}\nlinked=1\narmed=${armed}\nlost=0\nat=${at(age)}\n`);
+    const cases: [string, boolean, (() => void)[]][] = [
+      ["nobody says anything", false, []],
+      ["Backpack: armed", true, [radio(1)]], ["Backpack: armed, 9 s ago", true, [radio(1, 9000)]],
+      ["Backpack: disarmed", false, [radio(0)]], ["Backpack: not known", false, [radio(-1)]],
+      ["Backpack: armed, 11 s ago", false, [radio(1, 11_000)]], ["of an earlier start", false, [radio(1, 0, "before")]],
+      ["of a program that ended", false, [radio(1, 0, "this-start", 2 ** 22 + 1)]],
+      ["fpvOS: armed", true, [own("armed=1\n")]], ["fpvOS: disarmed", false, [own("armed=0\n")]], ["fpvOS says nothing", false, [own("")]],
+      ["fpvOS: armed, 6 s ago", false, [own("armed=1\n", 6000)]], ["Analog cannot know", false, [own("armed=1\n", 0, "analog")]],
+      ["fpvOS disarmed, the radio has another drone", false, [own("armed=0\n"), radio(1)]], ["fpvOS says nothing, Backpack: armed", true, [own(""), radio(1)]],
+      ["DJI: armed", true, [dji(1)]], ["DJI: not armed", false, [dji(0)]], ["DJI: armed, 11 s ago", false, [dji(1, 11_000)]],
+      ["a time ahead: Backpack", false, [radio(1, -5000)]], ["a time ahead: fpvOS", false, [own("armed=1\n", -5000)]],
+      ["a time ahead: DJI", false, [dji(1, -5000)]], ["Backpack: armed, half a second ahead", true, [radio(1, -500)]],
+    ];
+    const no = (e: LinkError) => e.code === Code.BUSY && e.message === "Drone armed";
+    for (const [how, armed, says] of cases) {
+      const fresh = () => { rmSync(join(r.run, "radio"), { recursive: true }); mkdirSync(join(r.run, "radio")); };
+      const say = () => { fresh(); for (const f of says) f(); };
+      fresh();
+      const made = await l.newStage();
+      mkdirSync(join(r.dir, made, "files/bin"), { recursive: true });
+      writeFileSync(join(r.dir, made, "files/bin/tgd"), `#!/bin/sh\ntouch "${r.dir}/committed"\nexit 1\n`);
+      writeFileSync(conf, "fast=0\n");
+      say();
+      if (armed) {
+        await assert.rejects(l.newStage(), no, how);
+        assert.equal((await l.commit(made, false)).message, "Drone armed", how);
+        assert.deepEqual([stages(), existsSync(join(r.dir, "committed"))], [[], false], `${how}: nothing is left, nothing ran`);
+        await assert.rejects(l.reload(), no, how);
+        await assert.rejects(l.setConfig("demo", { fast: "1" }, true), no, how);
+        assert.deepEqual([readFileSync(conf, "utf8"), existsSync(reload)], ["fast=0\n", false], `${how}: nothing was written`);
+        // what reloads nothing now
+        assert.equal((await l.setConfig("demo", { colour: "ink" }, true)).reloading, false, how);
+        assert.equal((await l.setConfig("demo", { fast: "1" }, false)).reloadNeeded, true, how);
+        // the way back never asks
+        const goes = l.switchVersion();
+        await until(() => existsSync(join(r.run, "switch.req")), 2000, `${how}: the switch`);
+        rmSync(join(r.run, "switch.req"));          // the session takes it
+        await goes;
+        assert.doesNotMatch((await l.rollback()).message, /armed/, how);
+        await assert.rejects(l.start(), (e: LinkError) => e.code === Code.ALREADY_RUNNING, `${how}: start`);
+      } else {
+        await l.discard(await l.newStage());
+        await l.commit(made, false);
+        assert.ok(existsSync(join(r.dir, "committed")), how);
+        rmSync(join(r.dir, "committed"));
+        assert.equal((await l.setConfig("demo", { fast: "1" }, true)).reloading, true, how);
+        rmSync(reload);
+        await l.reload();
+        assert.ok(existsSync(reload), how);
+        rmSync(reload);
+      }
+    }
+    await l.close();
+  });
+
+  for (const over of ["USB", "ADB"]) test(`a drone that is surely armed, over ${over}: stop never asks, and then neither does anything of a way back`, async () => {
+    const r = makeRoot(), lock = join(r.run, "session.lock"), did = join(r.dir, "did");
+    const session = spawn("flock", ["-x", "-o", lock, "sleep", "30"], { stdio: "ignore", detached: true });
+    procs.push(session);
+    await until(() => { try { execFileSync("flock", ["-xn", lock, "true"]); return false; } catch { return true; } }, 2000, "the session lock");
+    mkdirSync(join(r.version, "bin"), { recursive: true });
+    writeFileSync(join(r.version, "bin/tgd"), `#!/bin/sh\necho "$1" >> "${did}"\n`, { mode: 0o755 });
+    mkdirSync(join(r.dir, "proc/sys/kernel/random"), { recursive: true });
+    writeFileSync(join(r.dir, "proc/sys/kernel/random/boot_id"), "this-start\n");
+    mkdirSync(join(r.run, "radio"), { recursive: true });
+    const word = () => writeFileSync(join(r.run, "radio/backpack.arm"),
+      `boot=this-start\npid=${process.pid}\narmed=1\nat=${process.hrtime.bigint() / 1_000_000n}\nend=1\n`);
+    let l: ControlLink;
+    if (over === "USB") { startLink(r); l = await connect(r); } else l = (await serverLink(r)).link;
+    await l.hello(Role.CLI, "test", 4000);
+    word();
+    await assert.rejects(l.newStage(), /Drone armed/);
+    await l.stop();
+    await until(() => existsSync(did) && readFileSync(did, "utf8") === "stop\n", 5000, "the stop");
+    process.kill(-session.pid!, "SIGKILL");
+    await until(() => { try { execFileSync("flock", ["-xn", lock, "true"]); return true; } catch { return false; } }, 2000, "the session's end");
+    // the word from just before counts still; there is no receiver any more
+    word();
+    const stage = await l.newStage();
+    mkdirSync(join(r.dir, stage, "files/bin"), { recursive: true });
+    writeFileSync(join(r.dir, stage, "files/bin/tgd"), `#!/bin/sh\necho "$1" >> "${did}"\n`);
+    await l.commit(stage, false);
+    await l.start();
+    await until(() => readFileSync(did, "utf8") === "stop\ncommit\nstart\n", 5000, "commit and start");
+    await l.close();
+  });
+
+  test("each word by its writer's clock: the goggles have slept, DJI's goes on, the others stand still", async () => {
+    const r = makeRoot();
+    await holdSession(r);
+    mkdirSync(join(r.dir, "proc/sys/kernel/random"), { recursive: true });
+    writeFileSync(join(r.dir, "proc/sys/kernel/random/boot_id"), "this-start\n");
+    mkdirSync(join(r.run, "radio"), { recursive: true });
+    startLink(r, { LD_PRELOAD: SLEPT });
+    const l = await connect(r);
+    await l.hello(Role.CLI, "test", 4000);
+    const awake = () => Number(process.hrtime.bigint() / 1_000_000n);
+    const since = () => Math.round(Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]) * 1000) + SLEPT_MS;
+    const words: [string, string, () => number, boolean][] = [
+      ["dji", "boot=this-start", since, true], ["dji", "boot=this-start", awake, false],
+      ["backpack.arm", "boot=this-start", awake, true], ["backpack.arm", "boot=this-start", since, false],
+      ["status", "source=fpvos", awake, true], ["status", "source=fpvos", since, false],
+    ];
+    for (const [file, of, at, armed] of words) {
+      rmSync(join(r.run, "radio"), { recursive: true });
+      mkdirSync(join(r.run, "radio"));
+      writeFileSync(join(r.run, "radio", file), `${of}\npid=${process.pid}\narmed=1\nat=${at()}\n`);
+      const how = `${file}, ${at === since ? "since power-on" : "without the sleep"}`;
+      if (armed) await assert.rejects(l.newStage(), /Drone armed/, how);
+      else await l.discard(await l.newStage());
+    }
+    await l.close();
+  });
+
   test("commit: tgd's own line names the install when another commit replaced the shared receipt", async () => {
     const r = makeRoot();
     startLink(r);
@@ -775,6 +927,11 @@ describe("core.link", { timeout: 60_000 }, () => {
     await until(() => seen.some((e) => e.$case === "status"), 3000, "the status event");
     // answers still find their requests between events
     assert.equal(settings((await l.getConfig("quick")).mods[0].values).on, "0");
+    const heard = () => seen.filter((e) => e.$case === "config" && e.value.mod === "quick").length, before = heard();
+    unlinkSync(join(r.dir, "data/tinkerglass/config/quick.conf"));
+    await until(() => heard() > before, 3000, "the config event of a deleted file");
+    await sleep(1200);
+    assert.equal(heard(), before + 1, "said once");
     await l.close();
   });
 
@@ -825,6 +982,57 @@ describe("core.link", { timeout: 60_000 }, () => {
     const t0 = Date.now();
     await assert.rejects(l.status(5000), /control link is gone/);
     assert.ok(Date.now() - t0 < 500);
+    await l.close();
+  });
+
+  test("a file says that a client is served, until the server stops", async () => {
+    const r = makeRoot();
+    const p = startLink(r);
+    const used = () => readdirSync(join(r.run, "link")).filter((n) => n.startsWith("used."));
+    const l = await connect(r);
+    assert.deepEqual(used(), []);
+    await l.hello(Role.WEB_APP, "test", 4000);
+    assert.deepEqual(used().map((n) => n.split(".")[1]), [String(p.pid)]);
+    // the storage keeps it over a power-off: it says which one it is about
+    assert.equal(readFileSync(join(r.run, "link", used()[0]), "utf8"), readFileSync("/proc/sys/kernel/random/boot_id", "utf8"));
+    p.kill("SIGTERM");
+    await new Promise((ok) => p.on("exit", ok));
+    assert.deepEqual(used(), []);
+    await l.close();
+  });
+
+  test("the files of earlier links go when the link starts, that of a running one stays", async () => {
+    const r = makeRoot();
+    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8");
+    const dir = join(r.run, "link");
+    writeFileSync(join(dir, `used.${process.pid}.0`), boot);
+    writeFileSync(join(dir, `used.${process.pid}.1`), "an-earlier-start\n");
+    writeFileSync(join(dir, "used.999999999.0"), boot);
+    writeFileSync(join(dir, "other"), "");
+    startLink(r);
+    await until(() => !existsSync(join(dir, "used.999999999.0")), 3000, "the file of the dead one to go");
+    await sleep(100);
+    assert.deepEqual(readdirSync(dir).filter((n) => n !== "link.lock").sort(), ["other", `used.${process.pid}.0`]);
+  });
+
+  test("a client that reads no more counts as gone, until it reads again", async () => {
+    const r = makeRoot();
+    Object.assign(r.env, { TG_TEST_LINK_STILL_MS: "50", TG_TEST_LINK_GONE_MS: "500" });
+    startLink(r);
+    const used = () => readdirSync(join(r.run, "link")).some((n) => n.startsWith("used."));
+    const l = await connect(r);
+    await l.hello(Role.WEB_APP, "test", 4000);
+    let told = 0;
+    l.onEvent((e) => { if (e.$case === "status") told++; });
+    await l.subscribe([Topic.STATUS]);
+    await until(() => told > 2, 5000, "a status now and then without a change");
+    assert.ok(used());
+    // what a closed tab looks like. The fifo takes 64 KiB before a write waits: filled by the command
+    l.shellExec("exec yes", 2000).catch(() => {});
+    l.fifo.pause();
+    await until(() => !used(), 5000, "the file to go");
+    l.fifo.resume();
+    await until(used, 5000, "the file to come back");
     await l.close();
   });
 
@@ -1092,6 +1300,22 @@ describe("core.link --socket (the host's server over ADB)", { timeout: 60_000 },
     assert.ok(ev?.$case === "event" && ev.value.body?.$case === "closing" && /update tg 0\.3\.0$/.test(ev.value.body.value.reason), JSON.stringify(ev));
     await exited(s.p);
     assert.equal(s.p.exitCode, 0);
+  });
+
+  /** A load from the Mac: run/ may go into memory, or its folder come, while the host is connected. */
+  test("the file that says that a client is served comes back when run/ is another one", async () => {
+    const r = makeRoot(), dir = join(r.run, "link");
+    renameSync(dir, `${dir}-later`);
+    const s = await startServer(r), file = join(dir, `used.${s.p.pid}.0`);
+    await s.pipe.send(hello(PROTOCOL, "tg test"));
+    await sleep(700);
+    renameSync(`${dir}-later`, dir);
+    await until(() => existsSync(file), 3000, "the file, once there is a folder");
+    rmSync(file);
+    await until(() => existsSync(file), 3000, "the file again");
+    await s.pipe.close();
+    await exited(s.p);
+    assert.equal(existsSync(file), false);
   });
 
   test("a socket has no transfers: several messages in one write are each answered", async () => {
@@ -1432,7 +1656,7 @@ async function recvN(s: { recv(): Promise<Uint8Array> }, n: number): Promise<Buf
 }
 
 /** The test mod of mod_stream.c in its own process (tg_stream.h), listening once this resolves. */
-async function modStream(r: Root, mode: "timeout" | "signal" | "echo" | "flood" | "full", mod = "demo") {
+async function modStream(r: Root, mode: "timeout" | "signal" | "echo" | "flood" | "pause" | "rest" | "crawl" | "slow" | "full", mod = "demo") {
   const p = spawn(MOD_STREAM, [mod, mode], { env: { ...r.env, TG_RUN_ROOT: r.run }, stdio: ["ignore", "pipe", "inherit"] });
   procs.push(p);
   let out = "";
@@ -1597,7 +1821,8 @@ describe("core.link streams", { timeout: 120_000 }, () => {
     const l = await connect(r, 0);
     await l.hello(Role.WEB_APP, "test", 4000);
     const s = await l.openStream("demo");
-    let running = true, down = 0, up = 0;
+    let running = true, down = 0, up = 0, why = "still open";
+    void s.ended.then((x) => { why = x; });
     const block = randomBytes(device.limits.link_stream_chunk);
     const reader = (async () => { while (running) down += (await s.recv()).length; })();
     reader.catch(() => {});
@@ -1612,10 +1837,218 @@ describe("core.link streams", { timeout: 120_000 }, () => {
       times.push(performance.now() - t0);
     }
     const flowing = down;
-    await until(() => down > flowing + 16 * block.length, 10_000, "the stream to go on");
+    await until(() => down > flowing + 16 * block.length, 10_000, "the stream to go on")
+      .catch((e) => { running = false; throw new Error(`${e.message}: ${why}`); });
     running = false;
     assert.ok(Math.max(...times) < 2000, `status took ${times.map((t) => t.toFixed(0)).join(", ")} ms`);
     await s.close();
+    await l.close();
+  });
+
+  test("a mod that does not read for a moment keeps its stream", async () => {
+    const r = makeRoot();
+    startLink(r);
+    const mod = await modStream(r, "pause");
+    const l = await connect(r, 0);
+    await l.hello(Role.WEB_APP, "test", 4000);
+    const s = await l.openStream("demo");
+    let running = true, up = 0, why = "";
+    void s.ended.then((x) => { why = x; });
+    const block = randomBytes(device.limits.link_stream_chunk);
+    const reader = (async () => { while (running) await s.recv(); })();
+    reader.catch(() => {});
+    const sender = (async () => { while (running) { await s.send(block); up += block.length; } })();
+    sender.catch(() => {});
+    for (let i = 1; i <= 2; i++) {
+      const before = up;
+      await until(() => why !== "" || up > before + 16 * block.length, 10_000, "the stream to run");
+      mod.p.kill("SIGUSR2");
+      await until(() => mod.out().split("paused").length > i, 5000, "the pause");
+      await sleep(2100);                             // the next one has the whole time again
+      assert.equal(why, "", `pause ${i}`);
+    }
+    running = false;
+    await s.close();
+    await l.close();
+  });
+
+  test("a mod that reads too slowly loses its stream, and requests do not wait for it", async () => {
+    const r = makeRoot();
+    startLink(r);
+    await modStream(r, "crawl");
+    const l = await connect(r, 0);
+    await l.hello(Role.WEB_APP, "test", 4000);
+    const s = await l.openStream("demo");
+    let why = "";
+    void s.ended.then((x) => { why = x; });
+    const block = randomBytes(device.limits.link_stream_chunk);
+    const sending = (async () => { for (;;) await s.send(block); })();
+    sending.catch(() => {});
+    const times: number[] = [];
+    for (const end = Date.now() + 10_000; !why && Date.now() < end;) {
+      const t0 = performance.now();
+      assert.equal((await l.status()).version, "test");
+      times.push(performance.now() - t0);
+    }
+    assert.equal(why, "the mod stopped reading");
+    assert.ok(Math.max(...times) < 1000, `status took ${times.map((t) => t.toFixed(0)).join(", ")} ms`);
+    await l.close();
+  });
+
+  test("a mod that reads too slowly holds up another mod's stream only for a moment", async (t) => {
+    const r = makeRoot();
+    startLink(r);
+    mkdirSync(join(r.run, "other"), { recursive: true });
+    await modStream(r, "crawl");
+    await modStream(r, "flood", "other");
+    const l = await connect(r, 0);
+    await l.hello(Role.WEB_APP, "test", 4000);
+    const slow = await l.openStream("demo"), video = await l.openStream("other");
+    let running = true, whySlow = "", whyVideo = "";
+    void slow.ended.then((x) => { whySlow = x; });
+    void video.ended.then((x) => { whyVideo = x; });
+    const block = randomBytes(device.limits.link_stream_chunk);
+    const gap = { down: 0, up: 0 }, last = { down: 0, up: 0 };
+    const came = (way: "down" | "up") => {
+      const now = performance.now();
+      if (last[way]) gap[way] = Math.max(gap[way], now - last[way]);
+      last[way] = now;
+    };
+    const down = (async () => { while (running) { await video.recv(); came("down"); } })();
+    down.catch(() => {});
+    const up = (async () => { while (running) { await video.send(block.subarray(0, 8192)); came("up"); await sleep(5); } })();
+    up.catch(() => {});
+    await until(() => last.down > 0 && last.up > 0, 5000, "the video to run");
+    const sending = (async () => { for (;;) await slow.send(block); })();
+    sending.catch(() => {});
+    await until(() => whySlow !== "", 10_000, "the slow stream to end");
+    await sleep(100);
+    running = false;
+    t.diagnostic(`longest gap: down ${gap.down.toFixed(0)} ms, up ${gap.up.toFixed(0)} ms`);
+    assert.equal(whySlow, "the mod stopped reading");
+    assert.equal(whyVideo, "");
+    assert.ok(gap.down < 1000 && gap.up < 1000, `longest gap: down ${gap.down.toFixed(0)} ms, up ${gap.up.toFixed(0)} ms`);
+    await l.close();
+  });
+
+  /** More for a stream than its socket holds (twice limits.link_stream_buffer), past the client's own queue. */
+  const tooMuch = (channel: number) => {
+    const one = frame(new Uint8Array(device.limits.link_stream_chunk).fill(0xaa), channel);
+    return Buffer.concat(Array.from({ length: 3 * device.limits.link_stream_buffer / device.limits.link_stream_chunk }, () => one));
+  };
+
+  test("a Hello behind a stream whose mod does not read is served in under 500 ms", async () => {
+    const r = makeRoot();
+    startLink(r);
+    const mod = await fakeMod(r);
+    const l = await connect(r, 0);
+    await l.hello(Role.WEB_APP, "test", 4000);
+    const s = await l.openStream("demo");
+    const c = await mod.next();
+    c.pause();
+    const t0 = performance.now();
+    l.fifo.raw(Buffer.concat([tooMuch(s.channel), hello(PROTOCOL, "the next client")]));
+    assert.equal((await l.status(10_000)).version, "test");      // the new client's: behind its Hello
+    const ms = performance.now() - t0;
+    assert.ok(ms < 500, `${ms.toFixed(0)} ms`);
+    c.destroy();
+    await l.close();
+    await mod.close();
+  });
+
+  test("streams that end while core.link waits for their mod leave no file open", async () => {
+    const r = makeRoot();
+    const link = startLink(r);
+    const mod = await fakeMod(r);
+    const l = await connect(r, 0);
+    await l.hello(Role.WEB_APP, "test", 4000);
+    const open = () => readdirSync(`/proc/${link.pid}/fd`).length;
+    const before = open();
+    for (let i = 0; i < 25; i++) {
+      const s = await l.openStream("demo"), c = await mod.next();
+      c.pause();
+      l.fifo.raw(tooMuch(s.channel));
+      await sleep(20);
+      c.destroy();
+      await s.ended;
+      await l.status();                            // what was left for the stream is through
+    }
+    await until(() => open() <= before, 2000, "the files to close").catch(() => {});
+    assert.equal(open(), before);
+    await l.close();
+    await mod.close();
+  });
+
+  test("a stream closed while core.link waits for its mod: at once, and nothing of it reaches the next one", async () => {
+    // the close must fall into the wait: on a busy machine it may come too late, hence three tries
+    for (let turn = 1; ; turn++) {
+      const r = makeRoot();
+      startLink(r, { LD_PRELOAD: LATE_POLL });
+      for (const m of ["late", "other"]) mkdirSync(join(r.run, m), { recursive: true });
+      const mod = await fakeMod(r);
+      const late = await modStream(r, "full", "late");
+      await modStream(r, "echo", "other");
+      const l = await connect(r, 0);
+      await l.hello(Role.WEB_APP, "test", 4000);
+      const s = await l.openStream("demo");
+      const c = await mod.next();
+      c.pause();
+      let why = "";
+      void s.ended.then((x) => { why = x; });
+      // the worker is kept at a mod that does not take its stream yet; behind it the close and the next stream
+      const first = l.openStream("late");
+      first.catch(() => {});
+      await sleep(20);
+      l.fifo.raw(frame(ClientMessage.encode({ body: { $case: "request", value: { id: 90_001, body: { $case: "streamClose", value: { channel: s.channel } } } } }).finish()));
+      const between = Promise.all(Array.from({ length: 5 }, () => l.status()));
+      const next = l.openStream("other");
+      next.catch(() => {});
+      await sleep(20);
+      l.fifo.raw(tooMuch(s.channel));               // the reader waits for the mod from here on
+      await sleep(50);
+      late.p.kill("SIGUSR1");
+      await between;
+      const other = await next;
+      const sent = Buffer.alloc(1000, 0x55);
+      await other.send(sent);
+      assert.ok((await recvN(other, sent.length)).equals(sent), "only its own bytes");
+      await sleep(100);
+      const dropped = why;                          // none for a stream that its client closed
+      c.destroy();
+      await l.close();
+      await mod.close();
+      if (!dropped) return;
+      assert.ok(turn < 3, `the close waited for the mod: ${dropped}`);
+    }
+  });
+
+  test("a mod that pauses now and then keeps its stream beside one that reads too slowly", async () => {
+    const r = makeRoot();
+    startLink(r);
+    mkdirSync(join(r.run, "other"), { recursive: true });
+    await modStream(r, "slow");
+    const mod = await modStream(r, "rest", "other");
+    const l = await connect(r, 0);
+    await l.hello(Role.WEB_APP, "test", 4000);
+    const good = await l.openStream("other");
+    let why = "";
+    void good.ended.then((x) => { why = x; });
+    for (let i = 1; i <= 4; i++) {
+      const slow = await l.openStream("demo");
+      let whySlow = "";
+      void slow.ended.then((x) => { whySlow = x; });
+      const sending = (async () => { for (;;) await slow.send(new Uint8Array(device.limits.link_stream_chunk)); })();
+      sending.catch(() => {});
+      await until(() => whySlow !== "", 5000, "the slow stream to end");
+      assert.equal(whySlow, "the mod stopped reading");
+      await sleep(2500);
+      mod.p.kill("SIGUSR2");
+      await until(() => mod.out().split("paused").length > i, 2000, "the pause");
+      l.fifo.raw(tooMuch(good.channel));
+      await l.status();                              // behind it: the pause is over
+      await sleep(50);
+      assert.equal(why, "", `pause ${i}`);
+    }
     await l.close();
   });
 

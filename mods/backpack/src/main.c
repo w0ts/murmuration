@@ -72,6 +72,7 @@ static int up(void) {
     _exit(0);
 }
 
+/* 3: the Wi-Fi is not given back */
 static int down(void) {
     const pid_t pid = running();
     if (pid) {
@@ -85,10 +86,11 @@ static int down(void) {
         }
         if (fd >= 0) close(fd);
     }
-    radio_recover(g_run, 0);    /* what a run killed before giving the radio back left of it; nothing otherwise */
+    const int rc = radio_recover(g_run, 0);     /* what a run killed before giving the radio back left of it; nothing otherwise */
+    if (rc == -1) fprintf(stderr, "backpack: could not give the Wi-Fi back\n");
     unlink(g_status);
     unlink(g_state);
-    return 0;
+    return rc == -1 ? 3 : 0;
 }
 
 /* The last start never came to listen: one that takes the goggles down must not do so at every power-on. Home says so

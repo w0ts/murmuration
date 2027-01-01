@@ -66,6 +66,10 @@ struct Asked {
     since: i64,
     /// It began with the radio that the receiver had already
     kept: bool,
+    /// The channel that its picture was on when another one was asked for
+    before: Option<Channel>,
+    /// Why it stayed on `target`
+    refused: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -87,6 +91,8 @@ pub struct Switch {
     /// Of the last request
     seq: u32,
     calm: i64,
+    /// "None" is not in the file yet, and the old request is not any more. Written again in each round, whatever the state is
+    owed: bool,
     state: State,
 }
 
@@ -115,17 +121,39 @@ pub enum Choice {
     Refused(Switch),
 }
 
+impl Asked {
+    /// On the channel from before the change
+    fn stays(mut self, why: &str) -> Self {
+        if let Some(channel) = self.before.take() {
+            (self.target.channel, self.refused) = (channel, Some(why.to_owned()));
+        }
+        self
+    }
+}
+
 impl Pending {
+    fn from(mut self, channel: Option<Channel>) -> Self {
+        if let State::Starting(a) = &mut self.written.state {
+            a.before = channel;
+        }
+        self
+    }
+
     pub fn request(&self) -> &Request {
         &self.request
     }
 
     pub fn answered(self, written: bool) -> Switch {
         if written {
-            Switch { seq: self.request.want().seq, ..self.written }
+            Switch { seq: self.request.want().seq, owed: false, ..self.written }
         } else {
             self.not_written
         }
+    }
+
+    /// Not to its end, and the old request is gone. No receiver takes that for a stop, so "none" is still to come
+    pub fn begun(self) -> Switch {
+        Switch { seq: self.request.want().seq, owed: true, ..self.written }
     }
 }
 
@@ -137,15 +165,20 @@ impl Switch {
         let clock = u32::try_from(now / ROUND_MS).unwrap_or(0);
         let off = State::Off(Ended::default());
         let want = match disk {
-            Disk::Nothing => return Step::Stay(Self { seq: clock, calm: 0, state: off }),
-            Disk::Damaged => return Step::Stay(Self { seq: clock, calm: now + CALM_MS, state: off }),
+            Disk::Nothing => return Step::Stay(Self { seq: clock, calm: 0, owed: false, state: off }),
+            Disk::Damaged => return Step::Stay(Self { seq: clock, calm: now + CALM_MS, owed: false, state: off }),
+            // a Home before this one was told to stop: this one does it
+            Disk::Half { seq } => {
+                let state = State::Stopping { then: None, since: now };
+                return Step::Stay(Self { seq: seq.max(clock), calm: now + CALM_MS, owed: true, state });
+            }
             Disk::Whole(want) => want,
         };
         let Some(target) = want.to.clone() else {
-            return Step::Stay(Self { seq: want.seq.max(clock), calm: now + CALM_MS, state: off });
+            return Step::Stay(Self { seq: want.seq.max(clock), calm: now + CALM_MS, owed: false, state: off });
         };
-        let of = |state| Self { seq: want.seq, calm: 0, state };
-        let asked = Asked { want: want.clone(), target, since: now, kept: false };
+        let of = |state| Self { seq: want.seq, calm: 0, owed: false, state };
+        let asked = Asked { want: want.clone(), target, since: now, kept: false, before: None, refused: None };
         if !want.up {
             return Step::Stay(of(State::Starting(asked)));
         }
@@ -204,6 +237,31 @@ impl Switch {
         matches!(&self.state, State::Starting(a) | State::Up(a) if a.kept)
     }
 
+    /// "None" could not be written to its end yet
+    pub fn owes_none(&self) -> bool {
+        self.owed
+    }
+
+    /// Why the channel that was asked for last is not the one that is on
+    pub fn refused(&self) -> Option<&str> {
+        match &self.state {
+            State::Up(a) => a.refused.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// It is still on the channel from before the last change, and could not say why. A Home that started since then does not know
+    /// that channel: it is the one that the picture is on
+    pub fn stayed(self, on: &Channel) -> Self {
+        let state = match self.state {
+            State::Up(a) if a.before.as_ref().unwrap_or(on) == on && a.target.channel != *on => {
+                State::Up(Asked { before: Some(on.clone()), ..a }.stays("No answer"))
+            }
+            other => other,
+        };
+        Self { state, ..self }
+    }
+
     /// The user has changed the channel in the receiver's own menu: after a crash it is asked for this one
     pub fn moved(self, to: Channel) -> Self {
         let state = match self.state {
@@ -214,7 +272,7 @@ impl Switch {
     }
 
     fn to(&self, state: State) -> Self {
-        Self { seq: self.seq, calm: self.calm, state }
+        Self { seq: self.seq, calm: self.calm, owed: self.owed, state }
     }
 
     /// As `to`, once "none" is written: as long as the file does not say that it was seen running, it may come up all the same
@@ -224,7 +282,7 @@ impl Switch {
     }
 
     fn asks(self, request: Request, target: Target, now: i64, kept: bool) -> Pending {
-        let asked = Asked { want: request.want().clone(), target, since: now, kept };
+        let asked = Asked { want: request.want().clone(), target, since: now, kept, before: None, refused: None };
         Pending { written: self.to(State::Starting(asked)), not_written: self, request }
     }
 
@@ -260,14 +318,21 @@ impl Switch {
             State::Up(a) if a.target.rx == rx && !a.target.channel.is_probe() => look.holds(rx).map(|holds| Request::change(self.seq, &holds, channel, armed)),
             _ => None,
         };
+        let before = match &self.state {
+            State::Up(a) if !a.target.channel.is_scan() => Some(a.target.channel.clone()),
+            _ => None,
+        };
         Choice::Ask(Box::new(match request {
-            Some(request) => self.asks(request, next.target().clone(), look.now, true),
+            Some(request) => self.asks(request, next.target().clone(), look.now, true).from(before),
             None => self.stops(Some(next), stop, look.now),
         }))
     }
 
     /// Some ten times a second. `again`: a receiver that has crashed is asked for once more, with the radio it has
     pub fn step(self, look: &Look, again: bool) -> Step {
+        if self.owed {
+            return self.stops_again(look.now);
+        }
         match self.state.clone() {
             State::Off(_) | State::Failed(_) => Step::Stay(self),
             State::Stopping { then, since } => self.stopping(then, since, look),
@@ -275,6 +340,14 @@ impl Switch {
             State::Up(asked) => self.up(asked, look, again),
             State::TakingBack(asked, why) => self.taking_back(asked, why, look),
         }
+    }
+
+    fn stops_again(self, now: i64) -> Step {
+        let (next, state) = match self.state.clone() {
+            State::Stopping { then, .. } => (then.as_ref().map(|n| n.target().rx), State::Stopping { then, since: now }),
+            other => (None, other),
+        };
+        Step::Write(Box::new(Pending { request: Request::stop_again(self.seq, next), written: self.to(state), not_written: self }))
     }
 
     fn stopping(self, then: Option<Next>, since: i64, look: &Look) -> Step {
@@ -333,7 +406,7 @@ impl Switch {
 
     /// It has the radio. That is written, so that nobody starts it again for this request
     fn runs(self, asked: Asked, look: &Look) -> Step {
-        let of = |want| self.to(State::Up(Asked { want, target: asked.target.clone(), since: look.now, kept: asked.kept }));
+        let of = |want| self.to(State::Up(Asked { want, since: look.now, ..asked.clone() }));
         match look.holds(asked.target.rx).and_then(|holds| Request::is_up(&holds, &asked.want)) {
             Some(request) => Step::Write(Box::new(Pending { written: of(request.want().clone()), not_written: of(asked.want.clone()), request })),
             None => Step::Stay(self),
@@ -342,6 +415,15 @@ impl Switch {
 
     fn up(self, asked: Asked, look: &Look, again: bool) -> Step {
         let rx = asked.target.rx;
+        let asked = match look.stays(rx, asked.want.seq) {
+            Some(why) if asked.before.is_some() => asked.stays(why),
+            _ => asked,
+        };
+        if let (Some(holds), Some(_), true) = (look.holds(rx), &asked.refused, asked.want.to.as_ref() != Some(&asked.target)) {
+            let request = Request::back(self.seq, &holds, asked.target.channel.clone());
+            let written = self.to(State::Up(Asked { want: request.want().clone(), ..asked.clone() }));
+            return Step::Write(Box::new(Pending { request, written, not_written: self.to(State::Up(asked)) }));
+        }
         // With a reason it has given up, and only puts DJI's firmware back before it lets go of its lock
         let gone = look.gave_up(rx, asked.want.seq).or_else(|| look.lets(rx).map(Gone::let_go));
         let Some(gone) = gone else {
@@ -387,18 +469,18 @@ impl Switch {
     #[cfg(test)]
     pub(crate) fn key(&self, now: i64) -> String {
         let back = |seq: u32| self.seq.wrapping_sub(seq).min(2);
-        let asked = |a: &Asked| format!("{:?} {} {}", a.target, back(a.want.seq), a.want.up);
+        let asked = |a: &Asked| format!("{:?} {} {} {:?} {:?}", a.target, back(a.want.seq), a.want.up, a.before, a.refused);
         let more = match &self.state {
             State::Off(_) | State::Failed(_) => String::new(),
             State::Stopping { then, since } => format!("{then:?} {}", now - since >= STOP_MS),
             State::Starting(a) => format!("{} {}", asked(a), now - a.since >= START_MS),
             State::Up(a) | State::TakingBack(a, _) => asked(a),
         };
-        format!("{:?} {} {more} {}", self.phase(), self.owes(), now >= self.calm)
+        format!("{:?} {} {} {more} {}", self.phase(), self.owed, self.owes(), now >= self.calm)
     }
 
     #[cfg(test)]
     pub(crate) fn owes(&self) -> bool {
-        matches!(self.state, State::TakingBack(..))
+        self.owed || matches!(self.state, State::TakingBack(..))
     }
 }

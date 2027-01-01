@@ -1,0 +1,146 @@
+#!/bin/sh
+# The first program of the test machine. It is the goggles and the computer at once: Linux' made-up USB controller joins both. The
+# computer's network cards are put into a network namespace of their own.
+export PATH=/bin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev; mount -t tmpfs tmp /tmp
+mount -t configfs none /sys/kernel/config
+mkdir -p /acct; mount -t cgroup -o cpuacct none /acct
+mkdir -p /run /dev/usb-ffs/adb /data /vendor/tinkerglass/current/mods/home /data/tinkerglass/run/radio
+uname -r
+G=/sys/kernel/config/usb_gadget/g1; UDC=$(ls /sys/class/udc | head -1)
+PAIRS=1
+# as Home says that no aircraft is there
+says() {
+    while :; do
+        read -r up _ < /proc/uptime; ms=$(echo "$up" | tr -d . | sed "s/^0*//")0
+        printf 'boot=%s\npid=1\nlinked=%s\narmed=0\nlost=0\nlosses=0\nat=%s\n' "$(cat /proc/sys/kernel/random/boot_id)" "$(cat /tmp/linked 2>/dev/null || echo 0)" "$((ms))" > /data/tinkerglass/run/radio/new
+        mv /data/tinkerglass/run/radio/new /data/tinkerglass/run/radio/dji; sleep 1
+    done
+}
+says &
+
+# TALKS: how often a computer connects to it
+adb() { cp /bin/lab /tmp/adbd; /tmp/adbd adb /dev/usb-ffs/adb $PAIRS ${TALKS:-0} & ADB=$!; sleep 1; }
+gadget() {
+    mkdir $G; cd $G
+    echo 0x2ca3 > idVendor; echo 0x0020 > idProduct
+    mkdir strings/0x409; echo lab > strings/0x409/serialnumber
+    mkdir -p configs/c.1/strings/0x409
+    echo tinkerglass,rndis,mass_storage > configs/c.1/strings/0x409/configuration
+    mkdir functions/rndis.0 functions/mass_storage.0 functions/ffs.adb
+    mount -t functionfs adb /dev/usb-ffs/adb
+    adb
+    ln -s functions/rndis.0 configs/c.1/f1; ln -s functions/mass_storage.0 configs/c.1/f2; ln -s functions/ffs.adb configs/c.1/f10
+    echo $UDC > UDC
+    cd /; sleep 1
+    n=$(cat $G/functions/rndis.0/ifname); ip link set $n down; ip link set $n name rndis0
+    ip addr add 192.168.60.2/24 dev rndis0; ip link set rndis0 up
+}
+# as init does: "none", then the parts of a mode
+none() { echo "" > $G/UDC; rm -f $G/configs/c.1/f1 $G/configs/c.1/f2 $G/configs/c.1/f10; }
+mode() { # <name> <parts>
+    echo $1 > $G/configs/c.1/strings/0x409/configuration; shift
+    for part in "$@"; do ln -s $G/functions/${part#*:} $G/configs/c.1/${part%:*}; done
+    echo $UDC > $G/UDC || echo "  init could not take USB"
+}
+OURS="tinkerglass,rndis,mass_storage f1:rndis.0 f2:mass_storage.0 f10:ffs.adb"
+# which numbers the computer sees for each class of part
+numbers() { for one in /sys/bus/usb/devices/1-1:1.*; do echo "$(cat $one/bInterfaceNumber):$(cat $one/bInterfaceClass)/$(cat $one/bInterfaceSubClass)"; done | sort | xargs echo "  numbers:"; }
+state() { echo "  UDC '$(cat $G/UDC)' $(cat /sys/class/udc/$UDC/state), functions: $(ls $G/configs/c.1 | grep ^f | xargs)"; }
+# the card of the computer that this driver made
+card() { for i in /sys/class/net/*; do case "$(readlink $i/device/driver)" in */$1) echo ${i##*/} ;; esac; done; }
+lease() {
+    cat > /tmp/lease <<'S'
+#!/bin/sh
+[ "$1" = bound ] && { ip addr flush dev $interface; ip addr add $ip/$mask dev $interface; echo "  lent $ip/$mask for $lease s, router '$router', dns '$dns'"; echo $ip > /tmp/ip; echo $serverid > /tmp/server; }
+exit 0
+S
+    chmod +x /tmp/lease
+}
+computer() { # <driver>
+    c=$(card $1); [ -n "$c" ] || { echo "  FAILED: no card by $1"; return; }
+    nsenter -t $PC -n ip link show >/dev/null || return
+    ip link set $c netns $PC
+    pc="nsenter -t $PC -n"
+    # Linux makes up a hardware address of its own for RNDIS; Windows takes the one that the goggles tell
+    [ $1 = rndis_host ] && $pc ip link set $c address $(tr -d '\0' < $G/functions/rndis.0/host_addr)
+    $pc ip link set $c up
+    rm -f /tmp/ip
+    $pc timeout 10 udhcpc -i $c -n -q -t 5 -T 1 -s /tmp/lease 2>/dev/null || echo "  FAILED: no address"
+    $pc lab ask $(cat /tmp/ip) || echo "  FAILED: no name"
+    echo "  page: $($pc lab get $(cat /tmp/server) goggles.local 2>&1)"
+    echo "  wrong name: $($pc lab get $(cat /tmp/server) other.example 2>&1)"
+    echo "  routes: $($pc ip route | xargs)"
+}
+
+unshare -n sleep 100000 & PC=$!
+sleep 1; nsenter -t $PC -n ip link set lo up
+lease; gadget; state
+# the other half of the tests
+grep -q half=more /proc/cmdline && . /lab/more
+grep -q half=back /proc/cmdline && . /lab/back
+grep -q half=away /proc/cmdline && . /lab/away
+
+echo "== the module of the goggles in another kernel is refused, and nothing more"
+/bin/insmod /lab/other.ko; echo "  $?"
+
+echo "== first start"
+free | grep Mem; lab serve 25 /run/usbnet & L=$!
+sleep 9; state; free | grep Mem
+echo "= macOS, Linux: ECM"; computer cdc_ether
+echo "= Windows: RNDIS"; computer rndis_host
+echo "= the goggles do not pass anything on: $(cat /proc/sys/net/ipv4/conf/usb*/forwarding | xargs)"
+echo "= from the other interface at its address"
+pc="nsenter -t $PC -n"; ours=$(ip -4 addr show | sed -n 's/.*inet \(10[^/]*\).*/\1/p')
+c=$($pc ip -4 -o addr | sed -n 's/^[0-9]*: \([^ ]*\) *inet 10.*/\1/p'); $pc ip addr flush dev $c; $pc ip route add $ours/32 via 192.168.60.2
+echo "  $($pc lab get $ours goggles.local 2>&1)"
+wait $L; state
+echo "  the computer's cards: $(nsenter -t $PC -n ip link | grep -c NO-CARRIER) without a cable in it"
+
+echo "== adb's program starts again right after the change"
+lab serve 24 /run/usbnet & L=$!
+sleep 8; numbers; kill $ADB; sleep 1; state; adb; sleep 8; state; wait $L; state
+
+echo "== another mode while it runs, then ours again"
+lab serve 32 /run/usbnet & L=$!
+sleep 8; none; sleep 1; mode dji f1:rndis.0 f2:mass_storage.0; sleep 4; state
+none; sleep 1; mode $OURS; sleep 8; state; numbers; wait $L; state
+
+echo "== so quick that ours is there first"
+echo 0 > /data/tinkerglass/data/usbnet/adds
+lab serve 26 /run/usbnet & L=$!
+sleep 8; kill -STOP $L; none; mode $OURS; sleep 1; numbers; echo 3 > /proc/sys/vm/drop_caches; kill -CONT $L; sleep 9; state; numbers; wait $L; state
+
+echo "== killed: when it works, and while USB is let go"
+echo 0 > /data/tinkerglass/data/usbnet/adds
+lab serve 60 /run/usbnet & L=$!
+sleep 8; kill -9 $L; sleep 1; state; lab clear; state
+echo "" > $G/UDC; ln -s $G/functions/ecm.tg $G/configs/c.1/f11; state; lab clear; state
+
+echo "== init changes the mode at the moment of the change"
+for late in 5550 5600 5640 5650 5660 5680 5700 5800 6000 6500; do
+    echo 0 > /data/tinkerglass/data/usbnet/adds
+    lab serve 11 /run/usbnet > /tmp/said & L=$!
+    usleep ${late}000; none; mode dji f1:rndis.0 f2:mass_storage.0 2>/dev/null; sleep 4
+    echo " $late ms: $(grep -v goggles.local /tmp/said | grep adapter | xargs)"; state
+    wait $L; none; mode $OURS; sleep 1
+done
+state; numbers
+
+echo "== 20 times added and taken out"
+i=0; while [ $i -lt 20 ]; do echo "" > $G/UDC; ln -s $G/functions/ecm.tg $G/configs/c.1/f11; echo $UDC > $G/UDC; echo "" > $G/UDC; rm $G/configs/c.1/f11; echo $UDC > $G/UDC; i=$((i + 1)); done
+sleep 1; state
+
+echo "== no endpoints left for ours: the old ones come back"
+echo "" > $G/UDC; rm $G/configs/c.1/f10; echo 0 > /data/tinkerglass/data/usbnet/adds; kill $ADB; sleep 1
+umount /dev/usb-ffs/adb; mount -t functionfs adb /dev/usb-ffs/adb
+for PAIRS in 13 12 11 10 9 8 7 6 5 4 3; do
+    adb; ln -s $G/functions/ffs.adb $G/configs/c.1/f10
+    echo $UDC > $G/UDC 2>/dev/null && { echo "  $PAIRS pairs fit"; break; }
+    rm $G/configs/c.1/f10; kill $ADB; sleep 1; umount /dev/usb-ffs/adb; mount -t functionfs adb /dev/usb-ffs/adb
+done
+sleep 1; state; lab serve 12 /run/usbnet; state
+
+echo "== what the kernel said"
+dmesg | grep -iE 'warn|bug|oops|call trace|refcount|tg_ecm|stall' | head -20
+echo "== done"; poweroff -f

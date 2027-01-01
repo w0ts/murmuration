@@ -17,6 +17,8 @@ pub enum Do {
     /// Only a computer brings Home back from it, so it is not offered until the rescue menu, the way back without one, is
     /// proven on the goggles
     DjiAlways,
+    /// Our part alone starts anew, with the plugins that are chosen now (plugins.rs). Not on the page Power
+    Plugins = 7,
 }
 
 struct Words {
@@ -33,8 +35,9 @@ const YES: i32 = 2;
 impl Do {
     const OFFERED: [Do; 4] = [Do::Restart, Do::Off, Do::Rescue, Do::Dji];
 
+    /// Only what is offered: a page or a press with another number is nobody's
     pub fn from_number(n: i32) -> Option<Self> {
-        Self::OFFERED.into_iter().chain([Do::DjiAlways]).find(|d| *d as i32 == n)
+        Self::OFFERED.into_iter().chain([Do::Plugins]).find(|d| *d as i32 == n)
     }
 
     fn words(self) -> Words {
@@ -54,6 +57,7 @@ impl Do {
                 let note = "Permanent. Restore from computer only. Settings kept.";
                 w("DJI only, always", "Restore from computer only", "Turn Home off permanently?", note, "Turn off")
             }
+            Do::Plugins => w("Restart screen", "", "Restart screen with changed plugins?", "Black for some seconds.", "Restart"),
         }
     }
 }
@@ -87,7 +91,7 @@ pub fn sure<'a>(h: &Home, what: Do) -> Page<'a> {
     if h.ground != Ground::Free {
         return ask_ground(h, &w);
     }
-    let lost = h.health.in_memory && what != Do::Off && what != Do::Rescue;
+    let lost = h.health.in_memory && !matches!(what, Do::Off | Do::Rescue | Do::Plugins);
     let note = if lost { "Temporary install: removed by restart." } else { w.note };
     let mut page = Page::new(w.ask, if h.receives().is_some() { format!("Video stops. {note}") } else { note.into() });
     page.rows = vec![Row::new(CANCEL, "Cancel"), Row::new(YES, w.yes)];
@@ -95,7 +99,7 @@ pub fn sure<'a>(h: &Home, what: Do) -> Page<'a> {
 }
 
 pub fn press(id: i32, key: Key) -> Vec<Wish> {
-    Do::from_number(id).filter(|_| key == Key::Ok).map_or(vec![], |d| vec![Wish::Power(d)])
+    Do::OFFERED.into_iter().find(|d| *d as i32 == id && key == Key::Ok).map_or(vec![], |d| vec![Wish::Power(d)])
 }
 
 pub fn press_sure(what: Do, id: i32, key: Key) -> Vec<Wish> {

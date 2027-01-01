@@ -40,6 +40,11 @@ impl Repeat {
         (now >= self.next).then_some(key)
     }
 
+    /// The next one comes soon: a number of many steps
+    pub fn hurry(&mut self, now: i64) {
+        self.next = now + FAST_MS;
+    }
+
     /// How many steps at once. `long`: a page with more than fits, `many` steps of it when it goes fastest
     pub fn steps(&mut self, now: i64, long: bool, many: u32) -> u32 {
         let steps = if long && self.n >= FASTER_FROM { many } else { 1 };
@@ -80,6 +85,16 @@ impl LetsGo {
         }
     }
 
+    /// Any of them, on goggles that tell when it is let go
+    pub fn is_surely_down(&self) -> bool {
+        self.told && self.down.is_some()
+    }
+
+    /// As far as anybody knows it was not let go since
+    pub fn is_down(&self, key: Key) -> bool {
+        self.down == Some(key)
+    }
+
     /// The screen was opened or closed: what is down is not known any more
     pub fn lost(&mut self) {
         self.down = None;
@@ -111,6 +126,20 @@ mod tests {
         assert_eq!(held(399, true), []);
         let long = held(3000, true);
         assert_eq!((long[7].0 - long[6].0, long[8].0 - long[7].0, long[29].1, long[30].1), (120, 60, 1, 4));
+    }
+
+    #[test]
+    fn a_number_of_many_steps() {
+        let mut r = Repeat::begin(Key::Right, 0);
+        let mut at = vec![];
+        for now in 0..2000 {
+            if r.due(Some(Key::Right), now).is_some() {
+                r.steps(now, false, 1);
+                r.hurry(now);
+                at.push(now);
+            }
+        }
+        assert_eq!((at[0], at[1], at[24]), (400, 460, 1840), "from one end to the other in less than two seconds");
     }
 
     #[test]

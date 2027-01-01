@@ -1,104 +1,117 @@
-//! "Stop Analog?" after Back was held over its picture, when nobody can say for sure that its aircraft is on the ground. The
-//! receiver is not touched: Back or Cancel leads to the same picture at once. Around the question it stays free.
+//! "Stop Analog?" after Back was held over its picture, or when something else is chosen on Home, only when its aircraft is armed: it protects
+//! who flies. What is not known is not asked about, the receiver stops at once. The receiver is not touched: Back or Cancel
+//! leads to the same picture at once. Around the question it stays free.
 
 use home_ui::{Canvas, Key};
 
-use super::{Receive, Turn};
+use super::{Doing, Receive, Turn};
+use crate::armed::Is;
 use crate::ask_bar;
-use crate::home::Place;
+use crate::auto_record::Backpack;
+use crate::channels::Source;
+use crate::fleet::Craft;
+use crate::home::{Ground, Place, Wish};
 use crate::kit::TEXT;
 
-/// It says it every 2 s
-const FRESH_MS: i64 = 5_000;
-/// The clock is the same for all; more than this is a dead program's
-const AHEAD_MS: i64 = 1_000;
-/// A picture that has only just gone may come back
-const GONE_MS: i64 = 30_000;
-/// And one for which nobody asks: a drone may be out of range, or on its way home
-const LANDED_MS: i64 = 600_000;
-
-fn within(at: Option<i64>, now: i64, ms: i64) -> bool {
-    at.is_some_and(|at| now - at < ms)
-}
+/// The question of a browser does not stay longer over the picture of who flies
+const ASKS_MS: i64 = 10_000;
 
 impl Receive {
-    /// The receiver itself has just said that there is nothing in the air, or nothing at all
-    pub fn is_safe_to_stop(&mut self, t: &mut Turn) -> bool {
+    /// Its drone is surely armed, as far as it is known now: Back held asks first
+    pub fn is_armed(&mut self, t: &mut Turn) -> bool {
         self.said_look(t);
-        self.is_fresh(t.a.now) && self.said.armed.map_or_else(|| self.has_nothing() && !within(self.picture_at, t.a.now, GONE_MS), |armed| !armed)
+        self.said_armed(t.a.now)
     }
 
-    /// No picture that a scan could take away, nor one that may come back. Nobody is asked
-    pub fn may_scan_by_itself(&mut self, t: &mut Turn) -> bool {
-        self.said_look(t);
-        self.is_fresh(t.a.now) && self.said.armed != Some(true) && self.has_nothing() && !self.may_come_back(t.a.now) && !self.in_flight(t)
+    /// As it was looked at last
+    pub fn said_armed(&self, now: i64) -> bool {
+        self.says_of_drone(now).armed()
     }
 
-    /// Not without a word, with an old one, or a dead program's
-    fn is_fresh(&self, now: i64) -> bool {
-        self.said.at.is_some_and(|at| (now - FRESH_MS..=now + AHEAD_MS).contains(&at))
-    }
-
-    fn has_nothing(&self) -> bool {
-        self.said.picture == Some(false) && self.said.signal.unwrap_or(0) == 0
-    }
-
-    /// There was a picture on this channel not long ago, also before the receiver was started again
-    pub fn was_lost(&self, now: i64) -> bool {
-        let gone = if self.said.armed == Some(false) { GONE_MS } else { LANDED_MS };
-        let there = self.picture_of.as_ref().filter(|(source, channel, _)| (source, channel) == (&self.running.source, &self.running.channel));
-        within(self.picture_at.max(there.map(|(_, _, at)| *at)), now, gone)
-    }
-
-    /// Or nobody knows whether there was one
-    pub fn may_come_back(&self, now: i64) -> bool {
-        self.was_lost(now) || within(self.unknown_at, now, LANDED_MS)
-    }
-
-    /// For the web page's buttons. A drone that has lost its video looks as if there were none: the last picture counts, on whatever
-    /// channel and receiver, also when that one was stopped or started again
-    pub(super) fn may_fly(&mut self, t: &mut Turn) -> bool {
-        self.said_look(t);
-        let now = t.a.now;
-        if self.receives() || self.still_ends() {
-            if !self.is_fresh(now) || self.said.armed == Some(true) {
-                return true;
-            }
-            if !self.has_nothing() {
-                return self.said.armed != Some(false);
-            }
+    /// Of the drone on the receiver that runs or starts
+    pub fn says_of_drone(&self, now: i64) -> Is {
+        let about = if matches!(self.doing, Doing::Starting { .. }) { &self.wanted } else { &self.running };
+        if self.receives() || matches!(self.doing, Doing::Starting { .. }) {
+            self.armed.says(about.source, &about.channel, now)
+        } else {
+            Is::NotKnown
         }
-        let gone = if self.last_armed == Some(false) { GONE_MS } else { LANDED_MS };
-        within(self.picture_at.max(self.picture_of.as_ref().map(|(_, _, at)| *at)), now, gone) || within(self.unknown_at, now, LANDED_MS)
     }
 
-    /// It has ended by itself, or a DJI aircraft is armed: then nothing is stopped any more
-    pub fn stop_ask_tick(&self, t: &mut Turn) {
+    /// Some drone is, also one that no receiver of ours has
+    pub fn any_armed(&self, now: i64) -> bool {
+        self.said_armed(now) || self.armed.backpack == Backpack::On(Some(true))
+    }
+
+    /// Another receiver, drone or DJI is chosen while one runs, or fpvOS is to pair: whether the pilot is asked first. What would be refused anyway is not asked about.
+    /// `then`: what the Yes goes on with
+    pub fn asks_to_leave(&mut self, t: &mut Turn, craft: &Craft, then: Wish) -> bool {
+        let is_there = craft.source == Source::Dji || (t.a.engine)(craft.source).is_some();
+        // pairing leaves the drone also where its channel stays
+        let is_the_same = self.runs(craft) && then != Wish::Pair;
+        if !self.receives() || is_the_same || !is_there || self.refused(t, craft).is_some() {
+            return false;
+        }
+        if !self.is_armed(t) || self.in_flight(t) {
+            return false;
+        }
+        (self.stop_then, self.stop_asked_at) = (Some(then), t.a.now);
+        t.go(Place::Stop, 0);
+        true
+    }
+
+    /// It has ended by itself, or a DJI aircraft is armed: then nothing is stopped any more. But by a browser that is logged in
+    pub fn stop_ask_tick(&mut self, t: &mut Turn) {
         if !matches!(t.a.place, Place::Stop | Place::Hold) {
+            (self.page_asks, self.stop_then) = (false, None);
             return;
         }
         if !self.receives() {
             t.go(Place::Home, 0);
-        } else if self.in_flight(t) {
+            return;
+        }
+        let flies = self.in_flight(t);
+        let is_over = self.page_asks && t.a.place == Place::Stop && t.a.now - self.stop_asked_at > ASKS_MS;
+        if flies && !self.page_asks || is_over && (flies || self.said_armed(t.a.now)) {
             t.go(Place::Live, 0);
         }
     }
 
-    pub fn stop_ask_key(&mut self, t: &mut Turn, sel: &mut i32, key: Key) {
+    /// What was chosen instead, with the Yes: that is to be started now, and ends the one that runs
+    pub fn stop_ask_key(&mut self, t: &mut Turn, sel: &mut i32, key: Key) -> Option<Wish> {
         match key {
             Key::Left => *sel = 0,
             Key::Right => *sel = 1,
+            // the wearer's Yes to a browser's question
+            Key::Ok if self.in_flight(t) && !self.page_asks => t.go(Place::Live, 0),
             Key::Ok if *sel == 1 => {
                 t.go(Place::Home, 0);
-                self.stop(t);
+                let then = self.stop_then.take();
+                if then.is_none() {
+                    self.stop(t);
+                }
+                return then;
             }
             Key::Ok | Key::Back => t.go(Place::Live, 0),
             _ => {}
         }
+        None
     }
 
-    pub fn stop_ask_draw(&self, c: &mut impl Canvas, sel: i32) {
-        let title = format!("Stop {}?", self.stoppable().source.about().name);
-        ask_bar::draw(c, &title, TEXT, "Drone may be flying", ["Cancel", "Stop"], sel);
+    /// Why it asks, as things are now: it may have been disarmed since. `djis`: DJI's link says "armed"
+    pub fn why_it_asks(&self, djis: bool, now: i64) -> &'static str {
+        let is_unknown = self.dji.armed.is_none() && matches!(self.dji.ground(0), Ground::Unknown | Ground::Linked);
+        if djis || self.dji.armed == Some(true) || self.said_armed(now) {
+            "Drone armed"
+        } else if self.page_asks && is_unknown {
+            "DJI drone status unknown"
+        } else {
+            ""
+        }
+    }
+
+    pub fn stop_ask_draw(&self, c: &mut impl Canvas, sel: i32, why: &str) {
+        let title = format!("Stop {}?", self.stoppable().receiver());
+        ask_bar::draw(c, &title, TEXT, why, ["Cancel", "Stop"], sel);
     }
 }

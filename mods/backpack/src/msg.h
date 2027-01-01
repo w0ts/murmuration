@@ -18,6 +18,7 @@
 #define MSP_OSD_WRITE 3                 /* row, column, attribute, text */
 #define MSP_OSD_DRAW 4
 #define MSG_TEXT_MAX 50                 /* a row of the OSD */
+#define MSG_CRAFT_MAX 16                /* Betaflight (MAX_NAME_LENGTH) has no longer one */
 
 typedef enum { MSG_NONE = 0, MSG_CHANNEL, MSG_RECORD, MSG_OSD, MSG_HEAD_TRACKING, MSG_OTHER, MSG_LINK } msg_kind_t;
 
@@ -31,6 +32,8 @@ typedef struct {
     int delay_s;        /* MSG_RECORD: this much later */
     int enabled;        /* MSG_HEAD_TRACKING: the radio's HT switch */
     int quality;        /* MSG_LINK: percent of the module's packets that the aircraft gets, 0 no aircraft; -1 it says something itself */
+    int arm;            /* MSG_LINK: the flight controller's own word: 1 armed, 0 disarmed; -1 not said */
+    char craft[MSG_CRAFT_MAX + 1];      /* MSG_LINK: what the aircraft calls itself, Betaflight's craft name; empty: not said now */
     int op, row, col;   /* MSG_OSD: MSP_OSD_*, and where MSP_OSD_WRITE writes */
     char text[MSG_TEXT_MAX + 1];
 } msg_t_;

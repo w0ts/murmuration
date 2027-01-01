@@ -27,6 +27,9 @@ const SECOND: u64 = 1_000_000;
 
 const SCREEN: (u32, u32) = (1920, 1080);
 const LIVEVIEW_FPS: u32 = 60;
+/// The drone view, from our own encoder.
+pub const FEED: (u32, u32) = (960, 536);
+const FEED_FPS: u32 = 30;
 const DRONE_SCALE: u32 = 2;
 const DRONE_FPS: u32 = 30;
 const FPS_MAX: u32 = 30;
@@ -133,10 +136,11 @@ impl Hello {
         } else {
             or(self.asked_scale, DRONE_SCALE)
         };
-        let fps = if live {
-            LIVEVIEW_FPS
-        } else {
-            or(self.asked_fps, DRONE_FPS)
+        // a recording plays as fast as it says here
+        let fps = match (live, size) {
+            (true, Some(FEED)) => FEED_FPS,
+            (true, _) => LIVEVIEW_FPS,
+            _ => or(self.asked_fps, DRONE_FPS),
         };
         let (width, height) = size.unwrap_or((SCREEN.0 / scale, SCREEN.1 / scale));
         numbers(&[VERSION, self.nonce, width, height, fps, self.format])

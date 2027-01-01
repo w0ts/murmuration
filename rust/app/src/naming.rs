@@ -28,8 +28,6 @@ use crate::App;
 const GOGGLES: bool = cfg!(target_os = "android");
 /// DJI's program says where it is once a second, and the log has the last 20 s of it
 const GPS_MS: i64 = 15_000;
-/// Letters that old are from before
-const OLD_MS: i64 = 3_000;
 const SECOND_MS: i64 = 1_000;
 const LOOK_MS: i64 = if GOGGLES { 5_000 } else { 100 };
 const LATER_MS: i64 = 600_000;
@@ -145,9 +143,9 @@ impl App {
             say("the position is not noted", self.naming.flight.is_at(fix));
         }
         let letters = notes::bytes(&self.places.root.join("run/radio/osd"), osd_text::FILE_MOST);
-        let said = letters.and_then(|b| osd_text::parse(&b, &self.engine)).filter(|(then, _)| (0..OLD_MS).contains(&(self.now - then)));
-        if let Some(volts) = said.and_then(|(_, grid)| grid.volts()) {
-            say("the battery is not noted", self.naming.flight.has_volts(at, volts));
+        let said = letters.and_then(|b| osd_text::parse(&b, &self.engine)).and_then(|(then, grid)| Some((osd_text::since(then, self.now)?, grid.volts()?)));
+        if let Some((ago, volts)) = said {
+            say("the battery is not noted", self.naming.flight.has_volts(at - ago, volts));
         }
     }
 
@@ -173,7 +171,11 @@ impl App {
             return;
         }
         match self.name_one() {
-            Ok(true) => self.look_at_card(),
+            Ok(true) => {
+                // it may be a lossless one: that has the same name as before
+                self.recordings.positions.some_come();
+                self.look_at_card();
+            }
             Ok(false) => {}
             Err(why) => {
                 tg::log('W', &format!("a recording has no name yet: {why}"));

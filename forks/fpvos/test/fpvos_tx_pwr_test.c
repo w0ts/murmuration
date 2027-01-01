@@ -1,6 +1,6 @@
 /*
  * fpvos_tx_pwr_test.c — Host unit tests for stock-faithful Goggles 3 TX power solver,
- * calibration blob validation, live SCP thermal throttle/cutoff, Band-3/4/5 TX resonator
+ * calibration blob validation, live SARADC thermal throttle/cutoff, Band-3/4/5 TX resonator
  * & RC-calibrated TX LPF, 100 ms duty-cycle guard, TXDFE IQMC/DC patching, and region
  * mapping (include/fpvos_tx_pwr.h, service/fpvos_tx_cal.c).
  *
@@ -129,7 +129,7 @@ static void test_blob_validation_and_temps(void) {
     memset(bad_rf, 0, sizeof bad_rf);
     CHECK(fpvos_tx_pwr_validate_blobs(pwr, bad_rf, amt, NULL) == 0x05u);
 
-    /* SCP thermal evaluation */
+    /* SARADC thermal evaluation */
     struct fpvos_tx_temps t;
     fpvos_tx_temps_eval(35, 38, 420, &t); /* 35 C, 38 C, 42.0 C */
     CHECK(t.valid == 1u && t.throttle == 0u && t.cutoff == 0u);
@@ -163,7 +163,21 @@ static void test_blob_validation_and_temps(void) {
     for (size_t i = 0u; i < sizeof k / sizeof k[0]; i++) {
         fpvos_tx_temps_eval(k[i].pa0, 60, k[i].die, &t);
         hot = fpvos_tx_temps_hold(&t, hot);
-        CHECK(hot == k[i].hot && t.cutoff == k[i].cutoff);
+        CHECK((hot & 1u) == k[i].hot && t.cutoff == k[i].cutoff);
+    }
+
+    /* The throttle stays until every sensor is FPVOS_TX_TEMP_BACK_C below it. An unreadable sensor neither ends nor begins that */
+    static const struct { int16_t pa0, pa1, die; uint8_t throttle, cutoff; } b[] = {
+        { 79, 79, 899, 0u, 0u }, { 80, 60, 600, 1u, 0u }, { 79, 60, 600, 1u, 0u }, { 75, 60, 600, 1u, 0u }, { 74, 60, 600, 0u, 0u }, { 79, 60, 600, 0u, 0u },
+        { 60, 80, 600, 1u, 0u }, { 60, 75, 600, 1u, 0u }, { 60, 74, 849, 0u, 0u }, { 60, 60, 900, 1u, 0u }, { 60, 60, 850, 1u, 0u }, { 75, 60, 849, 1u, 0u },
+        { 0, 60, 600, 0u, 1u }, { 76, 60, 600, 1u, 0u }, { 74, 74, 849, 0u, 0u }, { 0, 60, 600, 0u, 1u }, { 79, 60, 600, 0u, 0u },
+        { 85, 60, 600, 1u, 1u }, { 80, 60, 600, 1u, 1u }, { 79, 60, 600, 1u, 0u }, { 84, 60, 600, 1u, 0u }, { 74, 60, 600, 0u, 0u },
+    };
+    hot = 0u;
+    for (size_t i = 0u; i < sizeof b / sizeof b[0]; i++) {
+        fpvos_tx_temps_eval(b[i].pa0, b[i].pa1, b[i].die, &t);
+        hot = fpvos_tx_temps_hold(&t, hot);
+        CHECK(t.throttle == b[i].throttle && t.cutoff == b[i].cutoff);
     }
 }
 
@@ -210,7 +224,18 @@ static void test_solver_chain(void) {
     q.pwr_mode    = 2u;
     q.req_pwr_hdb = 20; /* +10.0 dBm */
 
-    /* Normal Band-4 solve */
+    /* Normal Band-4 solve across all 4 Goggles 3 TX antennas (independent Bank 2 SPDT bits) */
+    static const uint8_t want_lane[4] = { 2u, 3u, 2u, 3u };
+    static const uint8_t want_b1[4]   = { 0x14u, 0xa0u, 0x14u, 0xa0u };
+    static const uint8_t want_b2[4]   = { 0x00u, 0x00u, 0x01u, 0x02u };
+    for (uint8_t a = 0u; a < 4u; a++) {
+        q.ant_idx = a;
+        fpvos_tx_pwr_solve(&q, pwr, rf, amt, 0x07u, 25, &t_ok, &sol);
+        CHECK(sol.reject_mask == 0u);
+        CHECK(sol.band == 4u && sol.tx_lane == want_lane[a] &&
+              sol.spdt_b2 == want_b2[a] && sol.fem_tx_b1 == want_b1[a]);
+    }
+    q.ant_idx = 2u;
     fpvos_tx_pwr_solve(&q, pwr, rf, amt, 0x07u, 25, &t_ok, &sol);
     CHECK(sol.reject_mask == 0u);
     CHECK(sol.band == 4u && sol.tx_lane == 2u && sol.spdt_b2 == 0x01u && sol.fem_tx_b1 == 0x14u);
@@ -298,6 +323,36 @@ static void test_solver_chain(void) {
     CHECK(sol.gain_idx == FPVOS_TX_GAIN_IDX_MAX && sol.txdfe_dig_gain == 0x20u);
 }
 
+/* When hot, 6 dB below what is sent when cool, whichever of the three decides that: the region's ceiling, our cap or what is asked for.
+ * Every ceiling there may be (DJI's blocks: +12.5 dBm CE, about +29 FCC), every cap, every step, one chain and two */
+static void test_throttle(void) {
+    static uint8_t pwr[8192], rf[10240], amt[24576];
+    make_synthetic_blobs(pwr, rf, amt);
+    struct fpvos_tx_temps t_ok, t_hot;
+    fpvos_tx_temps_eval(79, 79, 899, &t_ok);
+    CHECK(!t_ok.throttle);
+    static const int k_khz[] = { 5740000, 5770000, 5805000, 5839000 }, k_hot[][3] = { { 80, 50, 500 }, { 50, 84, 500 }, { 50, 50, 900 } };
+    unsigned n = 0u, wrong = 0u;
+    for (unsigned h = 0u; h < 3u; h++) {
+        fpvos_tx_temps_eval(k_hot[h][0], k_hot[h][1], k_hot[h][2], &t_hot);
+        CHECK(t_hot.throttle && !t_hot.cutoff);
+        for (unsigned c = 0u; c < 4u; c++) for (int top = FPVOS_TX_MIN_PWR_HDB; top <= FPVOS_TX_MAX_CAP_HDB; top++) {
+            pwr[FPVOS_TX_PWR_B4_OFF + 2u * 150u + (unsigned)(k_khz[c] / 1000 - 5725)] = (uint8_t)(int8_t)top;
+            for (int cap = FPVOS_TX_MIN_PWR_HDB; cap <= FPVOS_TX_MAX_CAP_HDB; cap++) for (int req = -10; req <= 64; req++) for (unsigned two = 0u; two < 2u; two++) {
+                struct fpvos_tx_pwr_solution cool, hot;
+                const struct fpvos_tx_pwr_query q = { .freq_khz = (uint32_t)k_khz[c], .ant_idx = (uint8_t)(req & 3), .pwr_mode = 2u, .mimo_2tx = (uint8_t)two, .req_pwr_hdb = (int8_t)req };
+                fpvos_tx_pwr_solve(&q, pwr, rf, amt, 0x07u, cap, &t_ok, &cool);
+                fpvos_tx_pwr_solve(&q, pwr, rf, amt, 0x07u, cap, &t_hot, &hot);
+                const int less = cool.eff_target_hdb - 12;
+                n++;
+                wrong += cool.reject_mask || hot.reject_mask || hot.eff_target_hdb != (less < FPVOS_TX_MIN_PWR_HDB ? FPVOS_TX_MIN_PWR_HDB : less);
+            }
+        }
+    }
+    if (wrong) fprintf(stderr, "throttle: %u of %u cases do not go down by 6 dB\n", wrong, n);
+    CHECK(!wrong);
+}
+
 static void test_duty_cycle_region_and_txdfe_cal(void) {
     /* Region country-code mapping */
     CHECK(fpvos_tx_region_from_cc("US") == FPVOS_TX_REGION_FCC);
@@ -381,6 +436,7 @@ int main(void) {
     test_blob_validation_and_temps();
     test_resonator_and_lpf();
     test_solver_chain();
+    test_throttle();
     test_duty_cycle_region_and_txdfe_cal();
     if (g_fail) {
         fprintf(stderr, "fpvos_tx_pwr_test: %d failure(s)\n", g_fail);

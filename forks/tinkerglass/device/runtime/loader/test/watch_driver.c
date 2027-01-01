@@ -1,7 +1,7 @@
 /* Host driver for the loader's watcher thread on a fake clock: verifies that
  * config/data changes committed between tg_mod_init and watch_thread startup
  * are not lost because stamps are recorded before init.
- * Usage: watch_driver <mod.so> <mode: none|conf-between|data-between|conf-in-init>
+ * Usage: watch_driver <mod.so> <mode: none|conf-between|data-between|conf-in-init|files>
  * SPDX-License-Identifier: AGPL-3.0-or-later */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -27,6 +27,11 @@ int main(int argc, char **argv) {
     init_module(mod, 0);
     if (g_loaded != 1) { fprintf(stderr, "init_module failed\n"); return 1; }
     char p[TGC_PATH_MAX];
+    if (!strcmp(mode, "files")) {
+        host_path_for(g_ids[0], TG_PATH_KIND_FILES, NULL, p, sizeof p);
+        puts(p);
+        return 0;
+    }
     if (!strcmp(mode, "conf-between")) {
         host_path_for(g_ids[0], TG_PATH_KIND_CONFIG, NULL, p, sizeof p);
         tgc_write_str(p, "theme=ember\n");

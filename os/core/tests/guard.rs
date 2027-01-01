@@ -252,6 +252,78 @@ fn analog_and_a_wish_that_waits() {
     );
 }
 
+/// The way back of a receiver that is a module: moved out of the version, and named by tgd.
+fn as_module(g: &Goggles, name: &str, line: &str) -> PathBuf {
+    let to = g.home(&format!("modules/{name}/v1.0.0-0123abcd"));
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    fs::rename(
+        g.dir.join("vendor/tinkerglass/current/mods").join(name),
+        &to,
+    )
+    .unwrap();
+    fs::write(
+        g.home("run/modules"),
+        format!("set 1\nmodule other v9 runs\n{line}\n"),
+    )
+    .unwrap();
+    to
+}
+
+#[test]
+fn a_receiver_that_is_a_module() {
+    let mut g = Goggles::new("module");
+    let at = as_module(&g, "analog", "module analog v1.0.0-0123abcd runs");
+    g.start();
+    drop(g.receiver(&ANALOG));
+    g.wait(|g| g.back().ends_with("done\n"));
+    let hook = at.join("assets/radio_hook.bin");
+    assert_eq!(
+        g.back(),
+        format!("start {} {}\ndone\n", ANALOG.words, hook.display())
+    );
+}
+
+#[test]
+fn a_module_that_was_left_out_or_is_gone_is_not_looked_for() {
+    for (name, line, gone) in [
+        (
+            "left",
+            "module analog v1.0.0-0123abcd left damaged: x",
+            false,
+        ),
+        ("more", "module analog v1.0.0-0123abcd runs not", false),
+        ("way", "module analog ../analog/v1.0.0-0123abcd runs", false),
+        ("gone", "module analog v1.0.0-0123abcd runs", true),
+    ] {
+        let mut g = Goggles::new(name);
+        let version = g.dir.join("vendor/tinkerglass/current/mods/analog");
+        let at = as_module(&g, "analog", line);
+        let to = if gone {
+            version.clone()
+        } else {
+            g.dir.join("kept")
+        };
+        fs::rename(&at, &to).unwrap();
+        if !gone {
+            // both are there: the version's is the one
+            fs::create_dir_all(&version).unwrap();
+            for from in [&version, &at] {
+                fs::create_dir_all(from.join("bin")).unwrap();
+                fs::copy(to.join("bin/analog_view"), from.join("bin/analog_view")).unwrap();
+            }
+        }
+        g.start();
+        drop(g.receiver(&ANALOG));
+        g.wait(|g| g.back().ends_with("done\n"));
+        let hook = version.join("assets/radio_hook.bin");
+        assert_eq!(
+            g.back(),
+            format!("start {} {}\ndone\n", ANALOG.words, hook.display()),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn raven_with_djis_service_running_is_left_alone() {
     let mut g = Goggles::new("top");

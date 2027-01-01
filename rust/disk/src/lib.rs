@@ -8,3 +8,4 @@ mod want;
 
 pub use look::{Place, PLACES};
 pub use radio::Radio;
+pub use want::load as load_want;

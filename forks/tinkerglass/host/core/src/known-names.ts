@@ -3,6 +3,7 @@ import { device } from "./contract.ts";
 import type { ShellResult } from "./device.ts";
 import { Known } from "./private-lines.ts";
 
+const HOME_DATA = `${device.paths.data_root}/data/home`;
 /** Where names of networks, drones and the devices near by are kept, and how to read them. Only to find them elsewhere. */
 const NAME_FILES: readonly (readonly [string, (text: string) => string[]])[] = [
   ...[
@@ -11,14 +12,17 @@ const NAME_FILES: readonly (readonly [string, (text: string) => string[]])[] = [
     "/data/misc/wifi/hostapd.conf",
     "/data/misc/wifi/wpa_supplicant.conf",
   ].map((f) => [f, namesInConfig] as const),
-  [`${device.paths.data_root}/data/core/choices.json`, namesInChoices],
+  // the copies of a damaged one, and one that was not finished, may have names that are in no other (os/sys, aside.rs)
+  ...["json", "broken", "broken2", "new"].map((end) => [`${device.paths.data_root}/data/core/choices.${end}`, namesInChoices] as const),
   ...[device.paths.run, `${device.paths.data_root}/data`].flatMap((d) => [
     [`${d}/network/last`, (text: string) => text.split(/\r?\n/).flatMap((l) => [l, l.replace(/^\w+=/, "")])] as const,
     // until, hardware address, address, name, id
     [`${d}/network/dnsmasq.leases`, (text: string) => [...text.matchAll(/^\d+ [0-9a-f:]{17} \S+ (\S+)/gim)].map((m) => m[1])] as const,
   ]),
-  [`${device.paths.data_root}/data/home/aircraft`, namesOfDrones],
+  [`${HOME_DATA}/aircraft`, namesOfDrones],
 ];
+/** Copies of a damaged list, with drones that may be in no list any more: .broken, .broken2 to .broken99 (mods/home, notes.rs). */
+const COPY_RE = /^aircraft\.broken\d{0,2}$/;
 /** Of each of them. */
 const NAME_FILE_MAX = 256 * 1024;
 const SERIAL_PROP_RE = /^\[[^\]]*(?:serial|\bsn\b|imei|_sn\b)[^\]]*\]:\s*\[(.+)\]$/gim;
@@ -42,8 +46,8 @@ function namesInChoices(text: string): string[] {
   try {
     return of(JSON.parse(text), "");
   } catch {
-    // damaged: what still looks like a name
-    return [...text.matchAll(/"[^"]*(?:ssid|name)[^"]*"\s*:\s*"((?:[^"\\]|\\.)*)"/gi)].map((m) => m[1].replace(/\\(.)/g, "$1"));
+    // damaged: what still looks like a name, also one that is cut off
+    return [...text.matchAll(/"[^"]*(?:ssid|name)[^"]*"\s*:\s*"((?:[^"\\\0]|\\[^\0])*)/gi)].map((m) => m[1].replace(/\\(.)/g, "$1"));
   }
 }
 
@@ -69,6 +73,11 @@ export async function readKnown(sh: (cmd: string) => Promise<ShellResult>, read:
     return r.out;
   });
   const names: string[] = [...props.matchAll(SERIAL_PROP_RE)].map((m) => m[1]);
-  for (const [file, namesIn] of NAME_FILES) names.push(...namesIn(await need(file, () => read(file, NAME_FILE_MAX))));
+  const beside = await need(HOME_DATA, async () => {
+    const r = await sh(`if [ -d ${HOME_DATA} ]; then ls ${HOME_DATA}; fi`);
+    if (r.code !== 0) throw new Error(`code ${r.code}`);
+    return r.out.split(/\r?\n/).filter((name) => COPY_RE.test(name));
+  });
+  for (const [file, namesIn] of [...NAME_FILES, ...beside.map((name) => [`${HOME_DATA}/${name}`, namesOfDrones] as const)]) names.push(...namesIn(await need(file, () => read(file, NAME_FILE_MAX))));
   return { known: new Known(names), props };
 }

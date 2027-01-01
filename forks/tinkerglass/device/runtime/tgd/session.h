@@ -6,6 +6,7 @@
 #include <sys/wait.h>
 
 #include "tgd.h"
+#include "modules.h"
 #include "../../core/rescue/rescue.h"
 
 /* Host test builds may shorten the timers; device builds use the contract. */
@@ -49,6 +50,7 @@ void kill_child(pid_t child, const char *who);
 /* Collect a child that got SIGKILL, until `deadline` (monotonic ms). One that does not end is left
  * for reap_left; its pid stays taken until then, so it never means another process. */
 void collect_by(pid_t child, const char *who, int64_t deadline);
+void left_running(pid_t pid);
 void reap_left(void);
 int64_t kill_deadline(void);
 void stop_apps(void);
@@ -79,6 +81,8 @@ int rescue_owed(void);                 /* 1: something of DJI's stays changed un
 /* That said, in a bar over `ui`, DJI's UI with core.display only; then `ui` is watched until the goggles
  * go off, it ends (DJI's plain UI comes) or a host ends the session. Nothing in state/ changes. */
 void rescue_word(pid_t ui, int64_t since, int expected, const char *real);
+/* A bar over the screen for some seconds: this module does not run. Not while a receiver has the radio. */
+void module_word(const char *real, const char *part, const char *why, int instead);
 int rescue_clear(void);                /* the count back to 0; -1 when it cannot be written */
 int rescue_ask(void);                  /* the menu at the next power-on; -1 when that cannot be written */
 /* Was it asked for? Takes the request away: 1 once, and only when it is surely gone. */
@@ -93,6 +97,7 @@ typedef struct {
     int proven;                        /* it is the last one that worked, not only the one before an update */
     char suspect[64];                  /* of the last recorded crash, "" for none */
     int held;                          /* Back may still be down from power-on (start_held): the menu says how it counts again */
+    int modules;                 /* some are stored: the menu offers a start without them */
 } rescue_info;
 void rescue_describe(rescue_info *i, const char *why);
 /* The rescue session, from the stopped stock UI on. DJI's UI runs again when it returns, unless the

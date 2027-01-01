@@ -1,12 +1,15 @@
 //! Brings the link up and keeps it, in a thread of its own: much of that is waiting.
 
+use std::net::Ipv4Addr;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use tg_plugin::{Network, Page, Row, Status, Tone, Trusted};
 
+use crate::again::Again;
 use crate::air;
 use crate::band::{self, Band, FROM_5};
+use crate::channel::{self, Chosen};
 use crate::hotspot::{self, Hotspot};
 use crate::join::Join;
 use crate::known::Note;
@@ -18,6 +21,8 @@ use crate::video::{self, Video};
 const WEAK_DBM: i32 = -70;
 /// Between two looks whether a receiver begins.
 const GLANCE: Duration = Duration::from_millis(200);
+/// For the user: no driver is loaded beside them.
+const RECEIVES: &str = "Receiver on or drone connected";
 const DISTURBS: &str = "5 GHz may interfere with DJI and analog";
 
 #[derive(Debug, PartialEq)]
@@ -30,11 +35,14 @@ pub enum Event {
     Waits(bool),
     /// None could be joined: why, and what is known of each. It tries again after a while.
     Nothing(String, Vec<Note>),
+    /// The same, and one is only on a band that the user left out: that first. Also in the middle of a round.
+    /// True: the other band would have it.
+    Only(String, bool, String, Vec<Note>),
     /// The connection is gone. It looks for another one, from the first again.
     Lost,
     /// It is up, or up with another address. Without the goggles' name; `host` has what only these goggles have, and `trusted` whom to
-    /// ask, whether the user trusts it or not. And its name, when it was joined.
-    Up(Network, String),
+    /// ask, whether the user trusts it or not. Its name and its router, when it was joined.
+    Up(Network, String, Option<Ipv4Addr>),
     Log(String),
     /// For the user: it does not come up, or went down.
     Failed(String),
@@ -54,6 +62,8 @@ pub struct Worker {
     pub poll: Duration,
     /// See [`Join`].
     pub patience: Duration,
+    /// The first pause of [`Again`].
+    pub again: Duration,
     pub video: Video,
     pub tell: Sender<Event>,
 }
@@ -63,22 +73,72 @@ impl Worker {
     pub fn run(self) {
         let held = self.system.hold();
         let done = held.and_then(|_lock| {
-            let done = loop {
-                let done = self
-                    .start()
-                    .and_then(|(kind, interface)| self.keep(kind, &interface));
+            let mut again = Again::new(self.again);
+            let done: Done<()> = loop {
+                again.begins();
+                let done = self.start(again.why()).and_then(|(kind, interface)| {
+                    again.is_up();
+                    self.keep(kind, &interface)
+                });
                 // else the hotspot starts again, on its other channel
-                if done.is_err() {
-                    break done;
+                if let Err(fault) = done {
+                    if let Err(fault) = self.waits_for_another_try(&mut again, fault) {
+                        break Err(fault);
+                    }
                 }
             };
             self.system.clear_up();
             done
         });
-        if let Err(Fault::Failed(user, log) | Fault::Network(user, log)) = done {
+        if let Err(Fault::Failed(user, log) | Fault::Ended(user, log) | Fault::Network(user, log)) =
+            done
+        {
             self.tell(Event::Log(log));
             self.tell(Event::Failed(user));
         }
+    }
+
+    /// `Err`: there is none. The lock stays ours meanwhile.
+    fn waits_for_another_try(&self, again: &mut Again, fault: Fault) -> Done<()> {
+        let s = &self.system;
+        let (pause, user, log) = again.after(fault)?;
+        s.clear_up();
+        self.tell(Event::Log(log));
+        self.tell(Event::Nothing(user, vec![]));
+        s.stop.nap(pause)?;
+        while self.has_to_wait() {
+            s.stop.nap(self.poll)?;
+        }
+        // DJI may have ended it for its own Wi-Fi
+        s.refuse_if_taken()
+    }
+
+    fn has_to_wait(&self) -> bool {
+        let s = &self.system;
+        air::forbids_a_try(s.home(), &s.proc(), !s.has_interface())
+    }
+
+    /// Directly before a driver is loaded, at the first start too: since the last look a receiver may have started and the interface
+    /// gone. `why`: as for [`Self::start`].
+    fn wait_to_load(&self, why: Option<&str>) -> Done<()> {
+        let s = &self.system;
+        if !self.has_to_wait() {
+            return Ok(());
+        }
+        self.tell(Event::Nothing(why.unwrap_or(RECEIVES).into(), vec![]));
+        while self.has_to_wait() {
+            s.stop.nap(self.poll)?;
+        }
+        self.tell_starting();
+        s.refuse_if_taken()
+    }
+
+    fn tell_starting(&self) {
+        self.tell(Event::Status(Status {
+            tone: Tone::Quiet,
+            text: self.link.starting().into(),
+            detail: self.link.title(),
+        }));
     }
 
     /// Nobody listens any more: the plugin ends.
@@ -86,23 +146,21 @@ impl Worker {
         let _ = self.tell.send(event);
     }
 
-    fn start(&self) -> Done<(Kind, String)> {
+    /// `why`: what the user was told when the link ended. `None`: it is the first start.
+    fn start(&self, why: Option<&str>) -> Done<(Kind, String)> {
         let s = &self.system;
         s.refuse_if_taken()?;
         s.clear_up();
-        self.tell(Event::Status(Status {
-            tone: Tone::Quiet,
-            text: self.link.starting().into(),
-            detail: self.link.title(),
-        }));
+        self.tell_starting();
         self.wait_for_the_air()?;
-        let interface = s.take_interface()?;
+        let interface = s.take_interface(|| self.wait_to_load(why))?;
         s.make_sockets_folder()?;
         let kind = match &self.link {
             Link::Hotspot {
                 name,
                 password,
                 channel,
+                automatic,
                 country,
                 channel_24,
                 ..
@@ -113,17 +171,18 @@ impl Worker {
                 } else {
                     (channel, country.as_deref())
                 };
-                Kind::Hotspot(
-                    Hotspot::up(
-                        s,
-                        &interface,
-                        name,
-                        password,
-                        s.channel_beside_backpack(*channel),
-                        country,
-                    )?,
-                    low,
-                )
+                let fixed = s.channel_beside_backpack(*channel);
+                let Chosen { channel, said } = if *automatic {
+                    channel::choose(s, &interface, fixed, |text| self.tell(Event::Log(text)))?
+                } else {
+                    Chosen {
+                        channel: fixed,
+                        said: "",
+                    }
+                };
+                let mut hotspot = Hotspot::up(s, &interface, name, password, channel, country)?;
+                hotspot.said = said;
+                Kind::Hotspot(hotspot, low)
             }
             Link::Join { known } => {
                 let tell = self.tell.clone();
@@ -216,9 +275,13 @@ impl Worker {
 
     fn tell_address(&self, kind: &Kind, interface: &str) {
         self.tell(Event::Log(format!("up on {interface}, {}", address(kind))));
-        let (number, name) = match kind {
-            Kind::Hotspot(..) => (None, String::new()),
-            Kind::Join(join) => (Some(join.number()), join.network().name.clone()),
+        let (number, name, router) = match kind {
+            Kind::Hotspot(..) => (None, String::new(), None),
+            Kind::Join(join) => (
+                Some(join.number()),
+                join.network().name.clone(),
+                join.router(),
+            ),
         };
         let up = Network {
             address: address(kind).into(),
@@ -230,7 +293,7 @@ impl Worker {
             }),
             ..Network::default()
         };
-        self.tell(Event::Up(up, name));
+        self.tell(Event::Up(up, name, router));
     }
 
     fn look(&self, kind: &Kind) -> (Status, Page) {

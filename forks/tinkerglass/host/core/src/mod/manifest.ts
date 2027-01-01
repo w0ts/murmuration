@@ -27,6 +27,7 @@ export interface ConfigField {
   step?: number;
   unit?: string;          // int: shown after the value, e.g. "%"
   live?: boolean;         // the mod picks up a change by itself: saving needs no UI reload
+  unsure?: ConfigValue;   // bool, enum: its value while nobody can tell what was stored (a damaged file), instead of the default
   secret?: boolean;       // string: a password; tg config and the app's form hide it
   help?: string;
   when?: Record<string, ConfigValue | ConfigValue[]>;   // shown only while these settings hold one of these values
@@ -149,11 +150,31 @@ export type Manifest = ManifestFields & (
       requires?: Record<string, string>; conflicts?: Record<string, string> }
 );
 
-/** Throws with a readable message when the manifest is invalid. */
-export function validateManifest(m: unknown, where = "mod.json"): Manifest {
+/** A source mod.json's `requires` for one platform: a map of platform IDs in place of a range names the
+ *  platforms that need the mod. Bundles and archives are for one platform and carry plain ranges only. */
+function requiresFor(m: Manifest, platform: string | undefined, fail: (msg: string) => never): Manifest {
+  if (m.schema !== 3 || !Object.values(m.requires ?? {}).some((need) => typeof need !== "string")) return m;
+  const requires: Record<string, string> = {};
+  for (const [id, need] of Object.entries(m.requires as Record<string, string | Record<string, string>>)) {
+    if (typeof need === "string") { requires[id] = need; continue; }
+    if (platform === undefined) return fail(`requires: ${id} is per platform, which only a mod's source may be; build it for one platform`);
+    for (const [p, range] of Object.entries(need)) {
+      if (!Object.hasOwn(m.platforms, p)) fail(`requires: ${id} names platform ${p}, which platforms does not list`);
+      if (!validRange(range)) fail(`requires: ${id} must have a SemVer range for ${p}`);
+    }
+    if (Object.hasOwn(need, platform)) requires[id] = need[platform];
+  }
+  const x = { ...m, requires };
+  if (!Object.keys(requires).length) delete (x as { requires?: unknown }).requires;
+  return x;
+}
+
+/** Throws with a readable message when the manifest is invalid. `platform`: for a mod's source, the
+ *  platform it is read for (requiresFor); left out for a bundle, an archive or an installed mod. */
+export function validateManifest(m: unknown, where = "mod.json", platform?: string): Manifest {
   const fail = (msg: string): never => { throw new Error(`${where}: ${msg}`); };
   validateModSchema(m, where);
-  const x = m;
+  const x = requiresFor(m, platform, fail);
   // installed as manifests/<id>.json and sent whole in one control-link answer (get_manifest)
   const size = new TextEncoder().encode(JSON.stringify(x)).length;
   if (size > device.limits.mod_manifest_max)
@@ -239,6 +260,10 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
       if (Number(f.default) < min || Number(f.default) > max) fail(`config ${k}: default out of range`);
       if (f.unit !== undefined && !/^[^\t\r\n|\0]{1,8}$/.test(f.unit)) fail(`config ${k}: bad unit`);
     }
+    if (f.unsure !== undefined && !(f.type === "bool" ? typeof f.unsure === "boolean"
+      // not a number: the goggles take one that is out of range as the nearest limit, not as unsure
+      : f.type === "enum" && typeof f.unsure === "string" && f.options!.includes(f.unsure)))
+      fail(`config ${k}: unsure ${JSON.stringify(f.unsure)} is not a value of it`);
     for (const [ref, want] of Object.entries(f.when ?? {})) {
       const r = ref !== k && Object.hasOwn(x.config!, ref) ? x.config![ref] : undefined;
       // the goggles leave string settings out, so they could not evaluate a condition on one
@@ -337,7 +362,11 @@ export interface SettingRule {
 
 export type SettingCheck =
   | { ok: true; value: string }
-  | { ok: false; reason: string; allowed: { values: string[] } | { options: string[] } | { min?: number; max?: number; step: number } };
+  | { ok: false; reason: string; allowed: { values: string[] } | { options: string[] } | { min?: number; max?: number; step: number } }
+  | { ok: false; reason: string; allowed?: undefined };
+
+/** A control character, or half of a pair, would damage the settings file: tgc.c refuses it, too */
+const isPlainText = (s: string) => !/[\p{Cc}\p{Cs}]/u.test(s);
 
 const BOOL_ON = ["1", "true", "on"], BOOL_OFF = ["0", "false", "off"];
 
@@ -360,7 +389,7 @@ export function checkSettingValue(f: SettingRule, raw: string): SettingCheck {
     if (options.includes(raw)) return { ok: true, value: raw };
     return { ok: false, reason: `is not one of ${options.join(", ")}`, allowed: { options } };
   }
-  if (f.type !== "int") return { ok: true, value: raw };
+  if (f.type !== "int") return isPlainText(raw) ? { ok: true, value: raw } : { ok: false, reason: "has a character that is not text" };
   const { min, max } = f;
   const step = f.step !== undefined && f.step > 0 ? f.step : 1;
   const allowed = { min, max, step };
@@ -387,7 +416,7 @@ export function configText(m: Manifest, values: Record<string, unknown>): string
   for (const [k, f] of Object.entries(m.config ?? {})) {
     let v = k in values ? values[k] : f.default;
     if (f.type === "bool") v = v ? "1" : "0";
-    const s = String(v).replace(/[\r\n]/g, " ");
+    const s = String(v).replace(/[\p{Cc}\p{Cs}]/gu, " ");
     lines.push(`${k}=${s}`);
   }
   return lines.join("\n") + (lines.length ? "\n" : "");

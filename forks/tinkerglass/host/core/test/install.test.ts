@@ -12,9 +12,9 @@ import { device, firmwareInfo } from "../src/contract.ts";
 import { connectAdb } from "../src/adblink.ts";
 import { LinkGoggles } from "../src/goggles.ts";
 import { Code, Role, Topic, type LinkEvent } from "../src/link.ts";
-import { install, reloadSession, setBootMode, startSession, uninstall, type InstallOpts, type Step } from "../src/install.ts";
+import { Conn, install, reloadSession, setBootMode, startSession, uninstall, type InstallOpts, type Step } from "../src/install.ts";
 import { OtherModInstalledError } from "../src/other-mods.ts";
-import { isRunning, sessionView, watchTiming } from "../src/session.ts";
+import { isRunning, sessionView, waitHealthy, watchTiming } from "../src/session.ts";
 import { validateManifest } from "../src/mod/manifest.ts";
 import { makePlan } from "../src/plan.ts";
 import { StaysEnforcing, connected } from "../src/selinux.ts";
@@ -134,12 +134,12 @@ const readInstalled = (f: Fake) => readInstalledModsFrom(() => f.g.status(), asy
 });
 
 /** Upload and commit `version` without starting or settling it. */
-async function commitOnly(f: Fake, version: string) {
+async function commitOnly(f: Fake, version: string, ram = false) {
   const plan = await makePlan(await bundle(version), { mods: [], bootStart: false }, fw.version);
   const stage = await f.g.link.newStage();
   for (const file of plan.files) await f.g.link.writeFile(`${stage}/files/${file.path}`, file.data);
   await f.g.link.writeFile(`${stage}/index`, txt(plan.index));
-  const c = await f.g.link.commit(stage, false);
+  const c = await f.g.link.commit(stage, ram);
   assert.equal(c.code, Code.OK, c.message);
   return { ...c, dir: plan.dir };
 }
@@ -444,6 +444,71 @@ test("an update of another SDK stops the session and starts anew: the running tg
   assert.equal((await status(f))?.version, "0.2.0");
 });
 
+/** The radio's Backpack says it now, of this start */
+function drone(f: Fake, armed: number) {
+  for (const d of ["proc/sys/kernel/random", "data/tinkerglass/run/radio"]) mkdirSync(join(f.root, d), { recursive: true });
+  writeFileSync(join(f.root, "proc/sys/kernel/random/boot_id"), "this-start\n");
+  writeFileSync(join(f.root, "data/tinkerglass/run/radio/backpack.arm"),
+    `boot=this-start\npid=${process.pid}\narmed=${armed}\nat=${process.hrtime.bigint() / 1_000_000n}\nend=1\n`);
+}
+
+for (const sdk of ["the same", "1.0.0"]) test(`a drone is armed: no update, the session runs on (SDK ${sdk})`, async () => {
+  const f = await goggles();
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  const index = join(f.root, "vendor/tinkerglass", first.plan.dir, "index");
+  if (sdk === "1.0.0") writeFileSync(index, readFileSync(index, "utf8").replace(/^sdk .*$/m, "sdk 1.0.0"));   // this one would be stopped first
+  const before = sessionView(await status(f)).ui, vendor = readdirSync(join(f.root, "vendor/tinkerglass"));
+  drone(f, 1);
+  const next = await bundle("0.2.0");
+  await assert.rejects(install(f.g, next, { mods: [], bootStart: false }, f.opts()), /Drone armed/);
+  await assert.rejects(reloadSession(f.g, { log: quiet }), /Drone armed/);
+  const s = await status(f);
+  assert.deepEqual([sessionView(s).ui, s?.dir, readdirSync(join(f.root, "vendor/tinkerglass"))], [before, first.plan.dir, vendor]);
+  assert.deepEqual(readdirSync(join(f.root, "data/tinkerglass/tmp")).filter((n) => n.startsWith("stage-")), []);
+  drone(f, 0);
+  assert.equal((await install(f.g, next, { mods: [], bootStart: false }, f.opts())).ok, true);
+});
+
+test("the session does not stop: no update, and no stage is left behind", async () => {
+  const f = await goggles();
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  const index = join(f.root, "vendor/tinkerglass", first.plan.dir, "index");
+  writeFileSync(index, readFileSync(index, "utf8").replace(/^sdk .*$/m, "sdk 1.0.0"));   // this one is stopped first
+  let asked = 0;
+  f.g.link.stop = () => { asked++; return Promise.reject(new Error("it does not stop")); };
+  await assert.rejects(install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false }, f.opts()), /it does not stop/);
+  assert.equal(asked, 1);
+  assert.deepEqual(readdirSync(join(f.root, "data/tinkerglass/tmp")).filter((n) => n.startsWith("stage-")), []);
+  assert.equal(readlinkSync(join(f.root, "vendor/tinkerglass/current")), first.plan.dir);
+});
+
+test("a way back that has stopped the session is not refused: a word from just before counts no more", async () => {
+  const f = await goggles();
+  await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  drone(f, 1);
+  // as base/back.mts does it
+  const conn = new Conn(f.g, f.opts());
+  await conn.stop(quiet);
+  f.g = conn.g;
+  drone(f, 1);
+  const back = await commitOnly(f, "0.2.0");
+  await f.g.link.start();
+  assert.equal(readlinkSync(join(f.root, "vendor/tinkerglass/current")), back.dir);
+});
+
+test("armed while a new version does not get healthy: it is rolled back all the same", async () => {
+  const f = await goggles();
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  writeFileSync(join(f.root, "ui.mode"), "silent");
+  let says: NodeJS.Timeout | undefined;
+  try {
+    const res = await install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false },
+      f.opts({ healthTimeoutMs: 15000, written: () => { drone(f, 1); says = setInterval(() => drone(f, 1), 1000); } }));
+    assert.deepEqual([res.ok, res.rolledBack, res.rollbackError], [false, true, undefined]);
+  } finally { clearInterval(says); }
+  assert.equal(readlinkSync(join(f.root, "vendor/tinkerglass/current")), first.plan.dir);
+});
+
 test("an update that never gets healthy is rolled back", async () => {
   const f = await goggles();
   const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
@@ -457,6 +522,19 @@ test("an update that never gets healthy is rolled back", async () => {
   assert.equal(readlinkSync(join(f.root, "vendor/tinkerglass/current")), first.plan.dir);
   assert.ok(lines.some((l) => /^rolled back to v0\.1\.0-/.test(l)), lines.join("\n"));
   assert.match(readFileSync(join(f.root, "data/tinkerglass/state/last_crash"), "utf8"), /not healthy/);
+});
+
+test("the goggles stop answering in the health check: not called unhealthy, and nothing is rolled back", async () => {
+  const f = await goggles();
+  await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  let reverted = false;
+  f.g.link.revert = () => { reverted = true; return Promise.reject(new Error("revert")); };
+  const res = await install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false }, f.opts({
+    healthTimeoutMs: 3000, step: (s: string) => { if (s === "health") f.g.link.status = () => Promise.reject(new Error("device not connected")); },
+  }));
+  assert.equal(res.ok, false);
+  assert.match(String(res.error), /^USB lost: replug the cable within 4 minutes\. Only the cable: do not switch the goggles off\. Whether v0\.2\.0-\S+ is healthy is not known$/);
+  assert.deepEqual([res.rolledBack, res.suspect, reverted], [false, undefined, false]);
 });
 
 test("a rollback that throws is still a result: rollbackError, suspect kept", async () => {
@@ -794,6 +872,118 @@ test("settings: a running session reloads its UI, without the stock UI in betwee
   const after = sessionView(r.status);
   assert.ok(after.ui && after.ui !== before, "a new UI");
   assert.equal(stockStarts(), n, "the stock UI did not come back");
+});
+
+test("a start after a rollback runs the version rolled back to, without the stock UI in between", async () => {
+  const f = await goggles();
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  const c = await commitOnly(f, "0.2.0");          // not settled: the first stays as the previous version
+  await f.g.link.switchVersion();
+  await waitHealthy(f.g, { log: quiet, dir: c.dir });
+  assert.equal((await status(f))?.session.info?.dir, c.dir);
+  const rb = await f.g.link.rollback();
+  assert.equal(rb.code, Code.OK, rb.message);
+  const s = await status(f), stockStarts = () => (tgLog(f).match(/starting the stock UI/g) ?? []).length, n = stockStarts();
+  assert.deepEqual([s?.dir, s?.session.info?.dir], [first.plan.dir, c.dir], "rolled back, while the other one still runs");
+  const r = await reloadSession(f.g, { log: quiet });
+  assert.equal(r.ok, true);
+  assert.equal(r.status?.session.info?.dir, first.plan.dir);
+  assert.equal(r.status?.session.info?.tgdPid, first.status?.session.info?.tgdPid, "the same supervisor");
+  assert.equal(stockStarts(), n, "the stock UI did not come back");
+});
+
+test("a start after a rollback to the version that runs: only its UI is started again", async () => {
+  const f = await goggles();
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  const c = await commitOnly(f, "0.2.0");          // installed, never started
+  assert.equal((await status(f))?.dir, c.dir);
+  const rb = await f.g.link.rollback();
+  assert.equal(rb.code, Code.OK, rb.message);
+  const s = await status(f), lines: string[] = [];
+  assert.deepEqual([s?.dir, s?.session.info?.dir], [first.plan.dir, first.plan.dir]);
+  const n = (tgLog(f).match(/starting the stock UI/g) ?? []).length;
+  const r = await reloadSession(f.g, { log: (l) => lines.push(l) }, () => assert.fail("a new session was started"));
+  assert.equal(r.ok, true);
+  assert.equal(r.status?.session.info?.dir, first.plan.dir);
+  assert.notEqual(sessionView(r.status).ui, sessionView(s).ui, "a new UI");
+  assert.ok(!lines.some((l) => /switching/.test(l)), lines.join("\n"));
+  assert.doesNotMatch(tgLog(f), /switching to /);
+  assert.equal((tgLog(f).match(/starting the stock UI/g) ?? []).length, n, "the stock UI did not come back");
+});
+
+test("a start after a rollback to a version of another SDK starts a session anew: the running tgd would refuse the switch", async () => {
+  const f = await goggles();
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  const c = await commitOnly(f, "0.2.0");
+  await f.g.link.switchVersion();
+  await waitHealthy(f.g, { log: quiet, dir: c.dir });
+  assert.equal((await f.g.link.rollback()).code, Code.OK);
+  const index = join(f.root, "vendor/tinkerglass", c.dir, "index");
+  writeFileSync(index, readFileSync(index, "utf8").replace(/^sdk .*$/m, "sdk 1.0.0"));
+  let anew = 0;
+  const lines: string[] = [];
+  const r = await reloadSession(f.g, { log: (l) => lines.push(l) }, (g, o) => { anew++; return startSession(g, o); });
+  assert.equal(anew, 1);
+  assert.equal(r.ok, true);
+  assert.equal(r.status?.session.info?.dir, first.plan.dir);
+  assert.ok(!lines.some((l) => /switching/.test(l)), lines.join("\n"));
+});
+
+/** 0.1.0 installed, 0.2.0 committed over it and running, then rolled back: 0.1.0 is current, 0.2.0 runs. */
+async function rolledBack(f: Fake, target: "vendor" | "ram" = "vendor") {
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts({ target }));
+  assert.equal(first.ok, true, first.error);
+  const c = await commitOnly(f, "0.2.0", target === "ram");
+  await f.g.link.switchVersion();
+  await waitHealthy(f.g, { log: quiet, dir: c.dir });
+  const rb = await f.g.link.rollback();
+  assert.equal(rb.code, Code.OK, rb.message);
+  const s = await status(f);
+  assert.deepEqual([s?.dir, s?.session.info?.dir, s?.ram], [first.plan.dir, c.dir, target === "ram"]);
+  return { first: first.plan.dir, second: c.dir };
+}
+
+test("a start after a rollback to a version that is broken too: the stock UI, said as it is; a second rollback brings the other one back", async () => {
+  const f = await goggles(), v = await rolledBack(f);
+  writeFileSync(join(f.root, "ui.mode"), "crash");
+  const r = await reloadSession(f.g, { log: quiet, healthTimeoutMs: 30_000 });
+  assert.equal(r.ok, false);
+  assert.equal(r.status?.session.running, false, "it ended: no loop");
+  assert.match(tgLog(f), /starting the stock UI/);
+  assert.equal((await status(f))?.dir, v.first, "nothing was installed or swapped by itself");
+  writeFileSync(join(f.root, "ui.mode"), "ok");
+  const rb = await f.g.link.rollback();
+  assert.equal(rb.code, Code.OK, rb.message);
+  const again = await reloadSession(f.g, { log: quiet });
+  assert.deepEqual([again.ok, again.status?.dir, again.status?.session.info?.dir], [true, v.second, v.second]);
+});
+
+test("two rollbacks while one version runs: only its UI is started again", async () => {
+  const f = await goggles(), v = await rolledBack(f);
+  assert.equal((await f.g.link.rollback()).code, Code.OK);
+  const r = await reloadSession(f.g, { log: quiet }, () => assert.fail("a new session was started"));
+  assert.deepEqual([r.ok, r.status?.dir, r.status?.session.info?.dir], [true, v.second, v.second]);
+});
+
+test("a start after a rollback of a load from memory: switched there, /vendor untouched", async () => {
+  const f = await goggles();
+  mkdirSync(join(f.root, "vendor/tinkerglass"));   // else the first load makes the place it is mounted on
+  const v = await rolledBack(f, "ram");
+  const r = await reloadSession(f.g, { log: quiet }, () => assert.fail("a new session was started"));
+  assert.deepEqual([r.ok, r.status?.ram, r.status?.session.info?.dir], [true, true, v.first]);
+  assert.ok(!existsSync(join(f.root, "mounts/remount.log")), "/vendor never remounted");
+});
+
+test("a start when the version that runs is on /vendor and a load from memory lies over it: a session anew, no switch", async () => {
+  const f = await goggles();
+  const first = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
+  const c = await commitOnly(f, "0.2.0", true);
+  const s = await status(f), lines: string[] = [];
+  assert.deepEqual([s?.ram, s?.dir, s?.session.info?.dir], [true, c.dir, first.plan.dir]);
+  let anew = 0;
+  const r = await reloadSession(f.g, { log: (l) => lines.push(l) }, (g, o) => { anew++; return startSession(g, o); });
+  assert.ok(!lines.some((l) => /switching/.test(l)), lines.join("\n"));
+  assert.deepEqual([anew, r.ok, r.status?.session.info?.dir], [1, true, c.dir]);
 });
 
 test("the log subscription: new lines as they are written, from the subscription on", async () => {

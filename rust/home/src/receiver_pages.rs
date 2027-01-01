@@ -6,17 +6,22 @@
 
 use home_ui::Key;
 
-use crate::auto_record::{self, When};
-use crate::channels::{part_of, Source, RAVEN};
+use crate::advanced;
+use crate::auto_record::{self, Backpack, When};
+use crate::channels::Source;
 use crate::field::{Field, Slide};
 use crate::fleet::Fleet;
 use crate::home::{Home, Place, Wish};
 use crate::look;
 use crate::osd_page;
 use crate::osd_set::RECEIVERS;
+use crate::own_set::{self, What};
 use crate::parts::Part;
+use crate::region_page;
 use crate::rows::{Page, Row};
 use crate::settings;
+use crate::slot::Is;
+use crate::start_on;
 use crate::tile;
 use crate::tones::{self, Tones};
 
@@ -28,13 +33,12 @@ const ORDER: [Source; 4] = [Source::Dji, Source::Analog, Source::Fpvos, Source::
 
 /// The part that receives it now. `None`: nothing of it is in what is loaded
 fn part_for(h: &Home, source: Source) -> Option<usize> {
-    h.parts.place(part_of(h.engine(source)?))
+    h.parts.place(h.engine(source)?)
 }
 
 /// The receiver that a part is
 pub fn source_of(p: &Part) -> Option<Source> {
-    let source = if p.id == part_of(RAVEN) { Some(Source::Analog) } else { Source::from_id(&p.id) };
-    source.filter(|s| *s != Source::Dji)
+    Source::from_id(&p.id).filter(|s| *s != Source::Dji)
 }
 
 pub fn list<'a>(h: &'a Home) -> Page<'a> {
@@ -50,14 +54,13 @@ pub fn list<'a>(h: &'a Home) -> Page<'a> {
         }
     }
     page.rows.extend(settings::backpack(h));
-    let all = h.fleet.record.all;
-    page.rows.push(Row::new(RECORD, "Auto-record, all receivers").state(needs(all)).value(all.said()).turns(true));
+    page.rows.push(record_all(h, RECORD));
     page
 }
 
 pub fn press_list(h: &Home, id: i32, key: Key) -> Vec<Wish> {
     if id == RECORD {
-        return vec![Wish::Keep(Box::new(Fleet { record: auto_record::turn_all(h.fleet.record, key), ..h.fleet.clone() }))];
+        return press_record_all(h, key);
     }
     match ORDER.into_iter().find(|s| *s as i32 + 1 == id) {
         _ if key == Key::Left => vec![],
@@ -70,25 +73,72 @@ pub fn press_list(h: &Home, id: i32, key: Key) -> Vec<Wish> {
 
 // ---- for all of them ----
 
+fn record_all(h: &Home, id: i32) -> Row<'static> {
+    let all = h.fleet.record.all;
+    Row::new(id, "Auto-record, all receivers").state(needs_all(h, all)).value(all.said()).turns(true)
+}
+
+pub fn press_record_all(h: &Home, key: Key) -> Vec<Wish> {
+    vec![Wish::Keep(Box::new(Fleet { record: auto_record::turn_all(h.fleet.record, key, h.backpack), ..h.fleet.clone() }))]
+}
+
+/// The same setting where the recordings are: whether there is a card for them, and which receivers have a value of their own
+pub fn record_with_card(h: &Home, id: i32) -> Row<'static> {
+    let row = record_all(h, id);
+    let card = match h.slot.is {
+        Is::Missing | Is::Shut | Is::AtTheComputer => h.slot.why(),
+        Is::Ready | Is::Looks | Is::LetGo => String::new(),
+    };
+    let record = h.fleet.record;
+    let own = |s: &Source| {
+        let shown = record.own[*s as usize].map(|own| shown(h, *s, own))?;
+        (shown != record.all.said()).then(|| format!("{}: {shown}", s.about().name))
+    };
+    let others: Vec<_> = ORDER.iter().filter(|s| **s != Source::Dji && part_for(h, **s).is_some()).filter_map(own).collect();
+    let help = row.state.clone();
+    row.help(help).state(if card.is_empty() { others.join(", ") } else { card })
+}
+
 /// What "Auto-record" depends on, or when it ends
-fn needs(when: When) -> &'static str {
+fn needs(when: When, backpack: Backpack) -> &'static str {
     match when {
+        When::Video if backpack != Backpack::Off => "Analog with Backpack: while armed",
+        When::Armed if backpack != Backpack::Off => "Analog: Backpack, others: DISARMED in FC OSD",
         When::Off => "",
-        When::Video => "Stops 5 s after video loss",
-        When::Armed => "DISARMED in FC OSD required. Analog: with video",
+        When::Video | When::Hand => "Stops 5 s after video loss",
+        When::Armed => "No arm state: with video",
     }
+}
+
+/// The same for all receivers: of those that are there
+fn needs_all(h: &Home, when: When) -> &'static str {
+    let analog = h.engine(Source::Analog).is_some();
+    let others = [Source::Fpvos, Source::Hdzero].into_iter().any(|s| h.engine(s).is_some());
+    match when {
+        When::Armed if !analog => "No DISARMED in FC OSD: with video",
+        When::Armed if !others && h.backpack != Backpack::Off => "Backpack",
+        When::Video if !analog => needs(when, Backpack::Off),
+        _ => needs(when, h.backpack),
+    }
+}
+
+/// With the Backpack on "With video" says what it does
+fn shown(h: &Home, source: Source, when: When) -> &'static str {
+    let when = if h.backpack.is_for(source) { h.fleet.record.with(source, Some(when)).of(source, h.backpack) } else { when };
+    when.said()
 }
 
 fn record_row<'a>(h: &Home, source: Source) -> Row<'a> {
     let record = h.fleet.record;
-    let (help, state) = match record.chosen(source) {
-        When::Armed if !auto_record::knows_armed(source) => (needs(When::Video), "While armed not available: with video"),
-        When::Armed => ("DISARMED in FC OSD required", ""),
-        when => (needs(when), ""),
+    let (help, state) = match record.of(source, h.backpack) {
+        When::Armed if h.backpack == Backpack::On(None) && h.backpack.is_for(source) => ("No arm state: with video", "Backpack: no arm state"),
+        When::Armed if h.backpack.is_for(source) => ("Stops 5 s after disarm", "Backpack"),
+        When::Armed if source != Source::Analog => ("No DISARMED in FC OSD: with video", ""),
+        when => (needs(when, Backpack::Off), ""),
     };
     let value = match record.own[source as usize] {
-        Some(own) => own.said().into(),
-        None => format!("All receivers: {}", record.all.said()),
+        Some(own) => shown(h, source, own).into(),
+        None => format!("All receivers: {}", shown(h, source, record.all)),
     };
     Row::new(OWN_RECORD, "Auto-record").help(help).state(state).value(value).turns(true)
 }
@@ -96,34 +146,40 @@ fn record_row<'a>(h: &Home, source: Source) -> Row<'a> {
 // ---- one receiver ----
 
 const ON_HOME: i32 = 2;
-const ENGINE: i32 = 3;
 const OVER: i32 = 4;
 const OWN_RECORD: i32 = 5;
 const SEARCH: i32 = 6;
+const REGION: i32 = 7;
+const START_ON: i32 = 8;
+const ADVANCED: i32 = 9;
 const CAMERA: i32 = 10;
 const TONE: i32 = 11;
 const RESET: i32 = 14;
 const LOOK: i32 = 20;
 const LOOK_END: i32 = LOOK + look::ALL as i32;
 
-/// Which program receives analog video. Only with two programs for it there is a choice
-fn has_two(h: &Home, source: Source) -> bool {
-    source == Source::Analog && h.parts.has("analog") && h.parts.has(part_of(RAVEN))
+/// The drone that is on, when this setting is one of its own
+fn drone_of<'h>(h: &'h Home, source: Source, key: &str) -> Option<&'h str> {
+    let is_on = h.receives().is_some_and(|c| c.source == source);
+    let what = [What::Bandwidth, What::Picture].into_iter().find(|w| own_set::keys(source, *w).contains(&key))?;
+    h.own_of(what).filter(|_| is_on)
 }
 
-/// Brightness, contrast and colour of the camera in use
-fn camera_rows<'a>(t: &Tones) -> Vec<Row<'a>> {
+/// Brightness, contrast and colour of the drone that is on, or of the camera in use
+fn camera_rows<'a>(h: &Home) -> Vec<Row<'a>> {
+    let t = &h.tones;
+    let drone = h.own_of(What::Picture).filter(|_| t.own.is_some()).map(str::to_owned);
     let camera = t.camera + 1;
     let tone = |((id, label), v): ((i32, &'static str), i32)| {
         let value = if v == 0 { "0".into() } else { format!("{v:+}") };
         Row {
             slide: Some(Slide { now: v, min: -tones::MOST, max: tones::MOST, step: 1 }),
-            ..Row::new(id, label).help(format!("Camera preset {camera}")).value(value).turns(true)
+            ..Row::new(id, label).help(drone.clone().unwrap_or_else(|| format!("Camera preset {camera}"))).value(value).turns(true)
         }
     };
     let which = Row::new(CAMERA, "Camera preset").help("Separate image settings per camera").value(camera.to_string()).turns(true);
-    let reset = Row::new(RESET, "Reset camera preset").help("Brightness, contrast, colour");
-    std::iter::once(which).chain((TONE..).zip(tones::LABELS).zip(t.now()).map(tone)).chain([reset]).collect()
+    let reset = Row::new(RESET, if drone.is_some() { "Reset image" } else { "Reset camera preset" }).help("Brightness, contrast, colour");
+    drone.is_none().then_some(which).into_iter().chain((TONE..).zip(tones::LABELS).zip(t.now()).map(tone)).chain([reset]).collect()
 }
 
 fn look_rows<'a>(shown: look::Look) -> Vec<Row<'a>> {
@@ -141,7 +197,7 @@ fn look_of(h: &Home, f: &Field) -> look::Look {
 /// What the Down panel has next to this setting, and no part has
 fn beside<'a>(h: &Home, p: &Part, f: &Field) -> Vec<Row<'a>> {
     match (&*p.id, &*f.key) {
-        ("analog", "picture_shape") => camera_rows(&h.tones),
+        ("analog", "picture_shape") => camera_rows(h),
         ("open_ofdm", "look") => look_rows(look_of(h, f)),
         _ => vec![],
     }
@@ -149,21 +205,23 @@ fn beside<'a>(h: &Home, p: &Part, f: &Field) -> Vec<Row<'a>> {
 
 /// `p`: its part, a receiver
 pub fn one<'a>(h: &'a Home, p: &'a Part, source: Source) -> Page<'a> {
-    let part = settings::part(p);
+    let mut part = settings::part(p);
+    part.rows.retain(|row| !settings::field_of(p, row.id).is_some_and(|f| advanced::holds(p, &f.key)));
     let mut page = Page { title: source.about().name.into(), rows: vec![], ..part };
     let on_home = if h.fleet.hidden[source as usize] { "Off" } else { "On" };
     page.rows.push(Row::new(ON_HOME, "Show on Home").value(on_home).turns(true));
-    if has_two(h, source) {
-        let name = if h.fleet.raven { "Raven" } else { "Analog" };
-        page.rows.push(Row::new(ENGINE, "Receiver software").help("Applies at next start").value(name).turns(true));
-    }
+    page.rows.extend(start_on::row(h, START_ON, source));
     page.rows.push(record_row(h, source));
+    page.rows.extend(p.region.as_ref().map(|r| region_page::row(REGION, r)));
     let (logs, rows): (Vec<_>, Vec<_>) = part.rows.into_iter().partition(|r| settings::is_log(r.id));
     for row in rows {
-        let more = settings::field_of(p, row.id).map_or(vec![], |f| beside(h, p, f));
-        page.rows.push(row);
+        let field = settings::field_of(p, row.id);
+        let more = field.map_or(vec![], |f| beside(h, p, f));
+        let drone = field.and_then(|f| drone_of(h, source, &f.key));
+        page.rows.push(if let Some(drone) = drone { row.state(drone) } else { row });
         page.rows.extend(more);
     }
+    page.rows.extend(advanced::row(p, ADVANCED));
     page.rows.push(osd_page::row(OVER));
     // no drone has to be in the list for it
     page.rows.extend((source == Source::Fpvos && h.search.able).then(|| tile::look_row(h, SEARCH)));
@@ -207,14 +265,16 @@ pub fn press_one(h: &Home, at: usize, source: Source, id: i32, key: Key) -> Vec<
     let tones = |next: Tones| if next == h.tones { vec![] } else { vec![Wish::Tones(next)] };
     match id {
         ON_HOME => vec![Wish::Keep(Box::new(h.fleet.hiding(source, !h.fleet.hidden[source as usize])))],
-        ENGINE => vec![Wish::Keep(Box::new(Fleet { raven: !h.fleet.raven, ..h.fleet.clone() }))],
-        OWN_RECORD => vec![Wish::Keep(Box::new(Fleet { record: auto_record::turn_own(h.fleet.record, source, key), ..h.fleet.clone() }))],
+        START_ON => vec![Wish::Keep(Box::new(start_on::turned(&h.fleet, source)))],
+        OWN_RECORD => vec![Wish::Keep(Box::new(Fleet { record: auto_record::turn_own(h.fleet.record, source, key, h.backpack), ..h.fleet.clone() }))],
         OVER if key != Key::Left => {
             let part = h.parts.list.get(at).map_or("", |p| &p.id);
             let signs = RECEIVERS.iter().position(|r| r.0 == source && r.1 == part);
             signs.map(|i| Wish::Enter(Place::Osd, i + 1)).into_iter().collect()
         }
         SEARCH if key == Key::Ok => vec![Wish::Look],
+        ADVANCED if key != Key::Left => vec![Wish::Enter(Place::Advanced, at)],
+        REGION if key != Key::Left => vec![Wish::Enter(Place::Region, 0)],
         CAMERA => tones(h.tones.turn(by > 0)),
         TONE..RESET => tones(h.tones.step((id - TONE) as usize, by)),
         RESET if key == Key::Ok => tones(h.tones.reset()),
@@ -242,6 +302,15 @@ mod tests {
         p.rows.iter().find(|r| r.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("{label}: {:?}", labels(p))).id
     }
 
+    /// A press is told by it
+    #[test]
+    fn every_row_has_its_own_number() {
+        let ids = [ON_HOME, OVER, OWN_RECORD, SEARCH, REGION, START_ON, ADVANCED, CAMERA, TONE, TONE + 1, TONE + 2, RESET];
+        for (i, id) in ids.iter().enumerate() {
+            assert!(!ids[..i].contains(id) && *id < LOOK, "{id}");
+        }
+    }
+
     #[test]
     fn only_those_that_are_there() {
         let two = Field { kind: Kind::Switch, key: crate::dji_page::SWITCH.into(), value: "on".into(), ..Field::default() };
@@ -266,9 +335,9 @@ mod tests {
         h.services.list = vec![service("network", "Network"), service(BACKPACK, "ELRS Backpack")];
         assert_eq!(last(&h), ["HDZero", "ELRS Backpack", "Auto-record, all receivers"], "once, as a part and as a service");
         // on is no receiver that runs; a failure is seen
-        assert_eq!((h.receives(), crate::sections::dot(&h, Place::Receivers)), (None, None));
+        assert_eq!((h.receives(), crate::sections::dot(&h, Place::Receivers, 0)), (None, None));
         h.services.list[1].phase = Phase::Failed;
-        assert_eq!(crate::sections::dot(&h, Place::Receivers), Some(crate::kit::BAD));
+        assert_eq!(crate::sections::dot(&h, Place::Receivers, 0), Some(crate::kit::BAD));
         h.services.list[1].phase = Phase::On;
         assert_eq!((h.receivers(), h.parts.find(BACKPACK).and_then(source_of), Source::from_id(BACKPACK)), (before, None, None));
     }
@@ -306,13 +375,36 @@ mod tests {
         assert_eq!(press_one(&h, 0, Source::Fpvos, ON_HOME, Key::Ok), [Wish::Keep(Box::default())]);
     }
 
+    /// Those for a weak picture are off as delivered: each has its row, on the goggles and on the web page
     #[test]
-    fn the_analog_program_is_a_choice_of_two() {
-        let both = home(vec![part("analog", vec![]), part("twotoz_analog", vec![])]);
-        let one_of = home(vec![part("twotoz_analog", vec![])]);
-        assert!(labels(&one(&both, &both.parts.list[0], Source::Analog)).contains(&"Receiver software".into()));
-        assert!(!labels(&one(&one_of, &one_of.parts.list[0], Source::Analog)).contains(&"Receiver software".into()));
-        assert_eq!(source_of(&one_of.parts.list[0]), Some(Source::Analog));
+    fn analogs_filters_can_be_switched_on() {
+        const KEYS: [&str; 2] = ["weak_recovery", "burst_filter"];
+        let switch = |key: &str| Field { kind: Kind::Switch, key: key.into(), label: key.into(), value: "off".into(), live: true, ..Field::default() };
+        let h = home(vec![part("analog", KEYS.map(switch).into())]);
+        let page = one(&h, &h.parts.list[0], Source::Analog);
+        let seen = crate::web::show(&h, crate::web::May::Sure, Place::Part, 0, "");
+        for key in KEYS {
+            let wish = Wish::Set(0, vec![(key.into(), "on".into())]);
+            let is_there = seen.split("},{").any(|row| row.contains(&format!("\"{key}\"")) && row.contains("\"turn\":1"));
+            assert!(is_there, "{key}: not on the web page: {seen}");
+            assert_eq!(press_one(&h, 0, Source::Analog, id(&page, key), Key::Ok), [wish]);
+        }
+    }
+
+    /// The page "Advanced" is behind one row, and what it holds is not here, too
+    #[test]
+    fn advanced_is_a_page_of_its_own() {
+        let h = home(vec![part("analog", advanced::tests::fields().into_iter().chain([choice("click_filter", "Off", &["Off"])]).collect())]);
+        let page = one(&h, &h.parts.list[0], Source::Analog);
+        let all = labels(&page);
+        assert!(
+            all.contains(&"click_filter".into()) && !all.iter().any(|l| ["temporal_filter", "noise_level", "sharpness", "cross_colour"].contains(&&**l)),
+            "{all:?}"
+        );
+        let press = |key| press_one(&h, 0, Source::Analog, id(&page, advanced::NAME), key);
+        assert_eq!((press(Key::Ok), press(Key::Left)), (vec![Wish::Enter(Place::Advanced, 0)], vec![]));
+        let without = home(vec![part("analog", vec![])]);
+        assert!(!labels(&one(&without, &without.parts.list[0], Source::Analog)).contains(&advanced::NAME.into()));
     }
 
     #[test]
@@ -347,10 +439,27 @@ mod tests {
         assert_eq!((said(&h, 0, Source::Hdzero).0.as_str(), list(&h).rows.last().unwrap().id), ("All receivers: Off", RECORD));
         let [Wish::Keep(f)] = &press_list(&h, RECORD, Key::Left)[..] else { panic!() };
         h.fleet = (**f).clone();
-        assert_eq!(said(&h, 0, Source::Hdzero), ("All receivers: While armed".into(), "DISARMED in FC OSD required".into()));
-        assert_eq!(said(&h, 1, Source::Analog).1, "While armed not available: with video");
+        assert_eq!(said(&h, 0, Source::Hdzero), ("All receivers: While armed".into(), "No DISARMED in FC OSD: with video".into()));
+        assert_eq!(said(&h, 1, Source::Analog).1, "No arm state: with video");
         let [Wish::Keep(f)] = &press_one(&h, 0, Source::Hdzero, OWN_RECORD, Key::Right)[..] else { panic!() };
         h.fleet = (**f).clone();
         assert_eq!((said(&h, 0, Source::Hdzero).0.as_str(), said(&h, 1, Source::Analog).0.as_str()), ("Off", "All receivers: While armed"));
+        // the Backpack is on, and says something, or nothing
+        h.fleet.record = auto_record::Choice { all: When::Video, ..Default::default() };
+        let analog = |h: &Home| said(h, 1, Source::Analog);
+        assert_eq!(analog(&h), ("All receivers: With video".into(), "Stops 5 s after video loss".into()));
+        h.backpack = Backpack::On(Some(false));
+        assert_eq!(analog(&h), ("All receivers: While armed".into(), "Backpack".into()));
+        assert_eq!(said(&h, 0, Source::Hdzero), ("All receivers: With video".into(), "Stops 5 s after video loss".into()));
+        assert_eq!((record_all(&h, 1).value, record_all(&h, 1).state), ("With video".into(), "Analog with Backpack: while armed".into()));
+        h.backpack = Backpack::On(None);
+        assert_eq!(analog(&h).1, "Backpack: no arm state");
+        h.fleet.record = h.fleet.record.with(Source::Analog, Some(When::Video));
+        assert_eq!((analog(&h).0.as_str(), record_with_card(&h, 1).state.contains("Analog: While armed")), ("While armed", true));
+        let [Wish::Keep(f)] = &press_one(&h, 1, Source::Analog, OWN_RECORD, Key::Left)[..] else { panic!() };
+        h.fleet = (**f).clone();
+        assert_eq!(analog(&h), ("With video".into(), "Stops 5 s after video loss".into()), "by hand: it stays");
+        h.backpack = Backpack::Off;
+        assert_eq!(analog(&h).0, "With video");
     }
 }

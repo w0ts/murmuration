@@ -1,10 +1,9 @@
 {
   "$comment": "realview_wide's own values (main.c); docs/mods.md \"A mod's own contract\".",
   "realview_wide": {
-    "$comment": "Files in the mod's run dir: the program's log (the camera and display halves append to it), its single-instance lock, the configs it writes for camera.c and display.c, the handover state (\"<pid> <mode> <armed ms>\" of the camera that carries the mode), and the file that exists while Real View is open (rvw.c makes and removes it; main.c does not restart the camera then, and display.c crops only then), and the file with this boot's id while a crop is published (so mark_file is of this boot). mark_file: 1 while display.c has a crop on a plane, 0 else; a 1 after the media server died makes main.c take the crop off the plane. no_mend_file: for a measurement, main.c leaves the crop there; gone at the next start of the UI. The processes it injects into and watches, by /proc comm, and the init state properties (init.svc.<service>) it waits on to notice when they start, stop or restart: the service names are taken to be the process names (the camera's is, it is restarted by that name; the UI's is contract/device.json's ui_service). build_tested: the only ro.dji.build.version camera.c's addresses are for. boot_id_file: the kernel's id of this boot, kept in the lock file with the newest request's time (CLOCK_BOOTTIME), which only compares within one boot.",
+    "$comment": "Files in the mod's run dir: the program's log (the camera and display halves append to it), its single-instance lock, the config it writes for display.c, the state file of an earlier version whose wide mode is still in the camera, and the file that exists while Real View is open (rvw.c makes and removes it; main.c touches nothing then), and the file with this boot's id that an earlier version left while its crop was published (so mark_file is of this boot). mark_file: 1 while display.c has a crop on a plane, 0 else; a 1 after the media server died makes main.c take the crop off the plane. no_mend_file: for a measurement, main.c leaves the crop there; gone at the next start of the UI. The processes it injects into and watches, by /proc comm, and the init state properties (init.svc.<service>) it waits on to notice when they start, stop or restart: the service names are taken to be the process names (the camera's is, a wide one of an earlier version is restarted by that name; the UI's is contract/device.json's ui_service). build_tested: the only ro.dji.build.version display.c's offsets are for. boot_id_file: the kernel's id of this boot, kept in the lock file with the newest request's time (CLOCK_BOOTTIME), which only compares within one boot.",
     "log_file": "realview_wide.log",
     "lock_file": "realview_wide.lock",
-    "camera_conf": "camera.conf",
     "display_conf": "display.conf",
     "state_file": "applied",
     "view_file": "view_open",
@@ -14,7 +13,6 @@
     "camera_process": "dji_camera3",
     "media_process": "dji_media_server",
     "ui_process": "dji_glasses",
-    "camera_service_prop": "init.svc.dji_camera3",
     "media_service_prop": "init.svc.dji_media_server",
     "ui_service_prop": "init.svc.dji_glasses",
     "build_tested": "10.00.67.17",

@@ -52,6 +52,15 @@ test("the earlier version: only when there is one, and only after Go back", () =
   assert.equal(choice("DOWN,DOWN,DOWN,OK"), "rd", "none stored: there is no such row");
 });
 
+test("modules are stored: a row of its own, before the earlier version", () => {
+  const modules = ["--modules", "1"];
+  assert.equal(choice("DOWN,OK", modules), "rd");
+  assert.equal(choice("DOWN,DOWN,OK", modules), "rb");
+  assert.equal(choice("DOWN,DOWN,DOWN,DOWN,OK", modules), "rb", "the last row");
+  assert.equal(choice("DOWN,DOWN,OK", [...modules, ...PREVIOUS]), "rb");
+  assert.equal(choice("DOWN,DOWN,DOWN,OK,RIGHT,OK", [...modules, ...PREVIOUS]), "rv");
+});
+
 test("the joystick is reported as a press; Back is not, as it is still being tapped from power-on", () => {
   assert.match(reports("DOWN,EXIT").sent, /^r\.*k/);
   assert.doesNotMatch(reports("BACK,BACK,EXIT").sent, /k/);
@@ -89,4 +98,10 @@ test("the word about DJI's recorder: any press closes it", () => {
   for (const key of ["OK", "DOWN", "LEFT", "BACK"]) assert.equal(choice(key, owed), "rd", key);
   assert.equal(choice(HELD, owed), "rx");
   assert.equal(choice(Array(30).fill("TIMEOUT").join(), owed), "rd", "nobody looks: it must not cover a picture for long");
+});
+
+test("the word about a module: any press closes it, and it goes by itself", () => {
+  const word = ["--why", "module", "--part", "home", "--reason", "damaged: home.so is missing", "--instead", "0"];
+  for (const key of ["OK", "DOWN", "BACK", HELD]) assert.deepEqual([choice(key, word), reports(key, word).status], ["rd", 0], key);
+  assert.equal(choice(Array(12).fill("TIMEOUT").join(), word), "rd");
 });

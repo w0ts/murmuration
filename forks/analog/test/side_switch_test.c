@@ -4,6 +4,7 @@
 #include "../view/side_switch.h"
 #include <fcntl.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 static int fails;
@@ -21,7 +22,7 @@ static int becomes(const char *hook)
         char pid[16];
         snprintf(pid, sizeof pid, "%d", (int)getpid());
         setenv("ASKED", pid, 1);
-        side_become(hook);
+        side_become(hook, ".");
         _exit(3);
     }
     CHECK(waitpid(p, &st, 0) == p && WIFEXITED(st));
@@ -46,6 +47,26 @@ int main(int argc, char **argv)
     touch("assets/" SIDE_CP_HOOK);
     CHECK(becomes("assets/radio_hook.bin") == 7);
     CHECK(becomes("elsewhere/radio_hook.bin") == 3);
+    /* it ended without its word that all went well: twice, and it stays off until the goggles were off */
+    CHECK(unlink(SIDE_TRY) == 0 && becomes("assets/radio_hook.bin") == 7 && becomes("assets/radio_hook.bin") == 7);
+    CHECK(becomes("assets/radio_hook.bin") == 3 && access(SIDE_OFF, F_OK) == 0 && becomes("assets/radio_hook.bin") == 3);
+    CHECK(unlink(SIDE_OFF) == 0 && access(SIDE_TRY, F_OK) != 0);
+    for (int i = 0; i < 5; i++) { CHECK(becomes("assets/radio_hook.bin") == 7); side_well("."); }
+    /* what an earlier start of the goggles left counts for nothing; a word that cannot be written: not tried */
+    CHECK(side_put(".", SIDE_TRY, "boot-a 2") == 0 && becomes("assets/radio_hook.bin") == 7);
+    side_well(".");
+    CHECK(mkdir(SIDE_TRY, 0755) == 0 && becomes("assets/radio_hook.bin") == 3 && rmdir(SIDE_TRY) == 0);
+    /* two antennas are out, until the radio is loaded again */
+    CHECK(!side_marked(".", SIDE_OUT)); side_mark(".", SIDE_OUT); CHECK(side_marked(".", SIDE_OUT));
+    side_unmark(".", SIDE_OUT); CHECK(!side_marked(".", SIDE_OUT));
+    /* it failed in this start of the goggles: the usual one, until the next start */
+    CHECK(side_off_say(".", "boot-a") == 0 && side_off(".", "boot-a") && !side_off(".", "boot-b") && !side_off("none", "boot-a") && !side_off(".", ""));
+    char boot[64];
+    side_boot(boot, sizeof boot);
+    CHECK(boot[0] && becomes("assets/radio_hook.bin") == 7); side_well("."); CHECK(side_off_say(".", boot) == 0 && becomes("assets/radio_hook.bin") == 3);
+    CHECK(unlink(SIDE_OFF) == 0 && becomes("assets/radio_hook.bin") == 7);
+    CHECK(side_usual("/x/bin/analog_view_side", "/y/assets/radio_hook_side.bin", out, hook, sizeof out) == 0 && !strcmp(out, "/x/bin/analog_view") && !strcmp(hook, "/y/assets/radio_hook.bin"));
+    CHECK(side_usual("/x/bin/analog_view", "/y/assets/radio_hook.bin", out, hook, sizeof out) < 0);
     CHECK(unlink("analog_view_side") == 0 && becomes("assets/radio_hook.bin") == 3);
     printf(fails ? "side_switch: FAILED\n" : "side_switch: ok\n");
     return fails != 0;

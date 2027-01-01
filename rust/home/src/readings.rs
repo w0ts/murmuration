@@ -189,21 +189,43 @@ pub enum Heat {
     Unknown,
 }
 
-/// Unless it is fine, nothing that can wait should make it hotter. As HDZero's program has it (GUARD_HOT)
+/// In 1/1000 degree. As HDZero's program has it (GUARD_HOT)
+pub const HOT: i64 = 80_000;
+
+/// Unless it is fine, nothing that can wait should make it hotter
 pub fn heat() -> Heat {
-    const HOT: i64 = 80_000;
+    heat_from(HOT)
+}
+
+/// With another limit than [`HOT`], for what has to rest earlier
+pub fn heat_from(hot: i64) -> Heat {
     match sensors().last() {
         None => Heat::Unknown,
-        Some(HOT..) => Heat::Hot,
+        Some(most) if *most >= hot => Heat::Hot,
         Some(_) => Heat::Fine,
     }
 }
 
+/// The one in the middle, in 1/1000 degree
+fn middle(heat: &[i64]) -> Option<i64> {
+    let n = heat.len();
+    let upper = *heat.get(n / 2)?;
+    Some(if n % 2 == 1 { upper } else { (heat[n / 2 - 1] + upper) / 2 })
+}
+
+fn whole(t: i64) -> i64 {
+    (t + 500) / 1000
+}
+
+/// "CPU temperature" as a number
+pub fn processor_degrees() -> Option<i32> {
+    i32::try_from(whole(middle(&sensors())?)).ok()
+}
+
 fn processor_heat() -> Option<Reading> {
     let heat = sensors();
-    let (n, whole) = (heat.len(), |t: i64| (t + 500) / 1000);
-    let (first, last) = (*heat.first()?, *heat.last()?);
-    let middle = if n % 2 == 1 { heat[n / 2] } else { (heat[n / 2 - 1] + heat[n / 2]) / 2 };
+    let n = heat.len();
+    let (first, last, middle) = (*heat.first()?, *heat.last()?, middle(&heat)?);
     let s = if n == 1 { "" } else { "s" };
     Some(Reading::of(format!("{} °C", whole(middle)), format!("{n} sensor{s}, {} to {} °C", whole(first), whole(last))))
 }

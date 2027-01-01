@@ -15,8 +15,11 @@ home-ui.workspace = true
 home-pages.workspace = true
 home-radio.workspace = true
 home-disk.workspace = true
+tg-panel.workspace = true
 
 [dev-dependencies]
+# told to end: the simulator's player
+home-player-edge = { path = "../player/edge" }
 hmac.workspace = true
 sha2.workspace = true
 

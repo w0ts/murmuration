@@ -353,6 +353,10 @@ static void on_pose(float yaw, float pitch, float roll) {
 static void *pose_thread(void *arg) {
     (void)arg;
     while (!g_exit) usleep(4000);
+    /* The goggles' UI, warnings included, stays hidden until this process ends. If something here never
+     * returns (a Configure waits for the decoder thread, that one for DJI's library), end as after a
+     * crash. A PC session (-1) may need longer for its pane.               */
+    alarm(opt_once ? 15 : 5);
     /* signals may land on any thread: make sure accept()/recv() wake up   */
     if (g_ls >= 0) shutdown(g_ls, SHUT_RDWR);
     pthread_mutex_lock(&g_tx_mu);
@@ -389,6 +393,7 @@ static int open_input(const char *want, const char *fallback) {
 static int ui_busy_now(void);
 static int g_ht_on;             /* the PC has head tracking on: OK recenters */
 static volatile int g_gui_alpha;
+static volatile int g_broken;    /* ended by a fault: the service says so (exit status), and does not take it for Back */
 
 static void *key_thread(void *arg) {
     (void)arg;
@@ -397,7 +402,11 @@ static void *key_thread(void *arg) {
         { .fd = open_input("gpio_keys", "/dev/input/event0"), .events = POLLIN },
         { .fd = open_input("omc_keys",  "/dev/input/event3"), .events = POLLIN },
     };
-    if (pf[0].fd < 0) { vlog("keys: cannot open gpio_keys: %s", strerror(errno)); return NULL; }
+    if (pf[0].fd < 0) {
+        vlog("keys: cannot open gpio_keys: %s", strerror(errno));
+        if (opt_back) { g_broken = 1; g_exit = 1; }   /* Back could not end it: don't hide the UI */
+        return NULL;
+    }
     vlog("keys: reading the buttons (gpio_keys%s)", pf[1].fd >= 0 ? " + omc_keys" : "");
     uint64_t t_start = now_us(), t_down = 0;
     while (!g_exit) {
@@ -410,6 +419,7 @@ static void *key_thread(void *arg) {
             break;
         }
         if (r <= 0) continue;
+        if ((pf[0].revents & (POLLERR | POLLHUP | POLLNVAL)) && !(pf[0].revents & POLLIN)) break;
         if (pf[1].fd >= 0 && (pf[1].revents & POLLIN))
             (void)!read(pf[1].fd, &ev, sizeof(ev));   /* 5D directions: not the bridge's */
         if (!(pf[0].revents & POLLIN)) continue;
@@ -432,6 +442,10 @@ static void *key_thread(void *arg) {
             g_exit = 1;               /* pose_thread wakes accept()/recv() */
         }
         t_down = 0;
+    }
+    if (!g_exit) {
+        vlog("keys: the buttons cannot be read any more");
+        if (opt_back) { g_broken = 1; g_exit = 1; }   /* as above */
     }
     for (int i = 0; i < 2; i++) if (pf[i].fd >= 0) close(pf[i].fd);
     return NULL;
@@ -493,6 +507,7 @@ static unsigned g_tring_i;
 
 static void hw_output_error(void *user) {
     (void)user;
+    if (!g_exit) g_broken = 1;
     g_exit = 1;
     pthread_mutex_lock(&g_tx_mu);
     if (g_cfd >= 0) shutdown(g_cfd, SHUT_RDWR);
@@ -568,6 +583,7 @@ static uint32_t apply_configuration(hwdec_t **hw, eyepiece_rpc_v1_Configure *hw_
     if (!hw_config->has_pane) return EP_CONFIGURE_UNSUPPORTED;   /* VIDEO0 decoders are kept until exit */
     if (ep_config_same_shape(request, hw_config)) {
         if (hwdec_move_overlay(*hw, request->pane.x, request->pane.y) != 0) {
+            g_broken = 1;
             g_exit = 1;
             return EP_CONFIGURE_FAILED;
         }
@@ -576,21 +592,12 @@ static uint32_t apply_configuration(hwdec_t **hw, eyepiece_rpc_v1_Configure *hw_
         return EP_CONFIGURE_READY;
     }
     if (hwdec_reconfigure_close(*hw) != 0) {
+        g_broken = 1;
         g_exit = 1;
         return EP_CONFIGURE_FAILED;
     }
     *hw = NULL;
     return EP_CONFIGURE_READY;
-}
-
-static void close_connection(void) {
-    pthread_mutex_lock(&g_tx_mu);
-    if (g_cfd >= 0) shutdown(g_cfd, SHUT_RDWR);      /* serve_client cleans up */
-    pthread_mutex_unlock(&g_tx_mu);
-    pthread_mutex_lock(&g_q_mu);
-    q_clear_locked();
-    g_need_key = 1;
-    pthread_mutex_unlock(&g_q_mu);
 }
 
 static void *decode_thread(void *arg) {
@@ -654,10 +661,12 @@ static void *decode_thread(void *arg) {
             if (!a.key) { free(a.buf); continue; }      /* (re)start on an IDR */
             hw = open_decoder(&config);
             if (!hw) {
-                /* Nothing was acquired. Close this connection; the next Configure retries. */
-                vlog("hwdec: cannot open decoder; closing connection");
+                /* No picture (VIDEO0 is taken, no decoder, no memory): the UI must not stay hidden
+                 * behind nothing. Also when it was only the waiting screen. */
+                vlog("hwdec: cannot open decoder; exiting");
                 free(a.buf);
-                close_connection();
+                g_broken = 1;
+                g_exit = 1;
                 continue;
             }
             hw_config = config;
@@ -1059,6 +1068,9 @@ static char g_ready_path[256];
 static void on_crash(int sig) {
     if (g_flag_path[0]) unlink(g_flag_path);
     if (g_ready_path[0]) unlink(g_ready_path);   /* a newer bridge can't have written it yet: it waits for our lock */
+    /* DJI's library may hang in the next call, too: then the system ends us, on another thread */
+    signal(SIGALRM, SIG_DFL);
+    alarm(2);
     dispout_stereo_off();         /* nor in the 3D timing */
     signal(sig, SIG_DFL);
     raise(sig);
@@ -1201,6 +1213,7 @@ int main(int argc, char **argv) {
     signal(SIGBUS, on_crash);
     signal(SIGABRT, on_crash);
     signal(SIGILL, on_crash);
+    signal(SIGALRM, on_crash);          /* the end takes too long: pose_thread */
 
     if (opt_port >= 0) vlog("pcdisplay_bridge (protocol v%d) starting (link stream and TCP port %d, panel %dx%d)", EP_VERSION, opt_port, opt_fb_w, opt_fb_h);
     else vlog("pcdisplay_bridge (protocol v%d) starting (link stream, panel %dx%d)", EP_VERSION, opt_fb_w, opt_fb_h);
@@ -1332,5 +1345,5 @@ shutdown:
     restore_arhome();
     if (g_gui_hidden) gui_hide_end();    /* core.display shows the GUI plane again */
     if (g_log) fclose(g_log);
-    _exit(startup_failed ? 1 : 0);   /* don't run DJI framework atexit/destructors */
+    _exit(startup_failed || g_broken ? 1 : 0);   /* don't run DJI framework atexit/destructors */
 }

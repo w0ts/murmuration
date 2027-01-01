@@ -12,6 +12,7 @@
 
 #define SERVICE_LOCK  "service.lock"    /* held while a service runs */
 #define VIEW_RESTART  3                 /* the picture's exit code for "start me again": a setting changed */
+#define VIEW_PLAIN    6                 /* two antennas are out of the picture: load the radio anew, with the usual program */
 #define VIEW_COVERED  5                 /* DJI's camera view keeps the screen: starting again would not help */
 #define VIEW_SEEN_ENV "ANALOG_SEEN"     /* set for the picture once one was on the screen: somebody may fly by it, so behind a camera
                                          * view that the User has opened it waits for as long as that takes, and the radio stays */

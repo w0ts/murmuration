@@ -12,10 +12,10 @@ function listenFor(where, touched) {
   for (const kind of ["pointerdown", "pointerup", "keydown"]) where.addEventListener(kind, (e) => { if (where.navigator.userActivation?.isActive ?? kind !== "pointerdown") touched(e); }, true);
 }
 
-/** Who has asked their computer for less motion sees the flock stand */
+/** Who has asked their computer for less motion sees the front camera's landscape stand */
 function heedMotion(M) {
   const less = matchMedia("(prefers-reduced-motion: reduce)");
-  const say = () => { M._home_still(Number(less.matches)); M._page_still(Number(less.matches)); };
+  const say = () => M._page_still(Number(less.matches));
   less.addEventListener("change", say);
   say();
 }
@@ -90,9 +90,11 @@ async function begin(data) {
 }
 
 const bytesOf = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
-function unpacked(packed) {
+/** What the build has packed with gzip */
+const opened = async (bytes) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+async function unpacked(packed) {
   const all = (group) => Object.fromEntries(Object.entries(group).map(([name, text]) => [name, bytesOf(text)]));
   const films = packed.clips.films.map((f) => ({ ...f, sps: bytesOf(f.sps), pps: bytesOf(f.pps), data: bytesOf(f.data) }));
-  return { ...packed, wasm: bytesOf(packed.wasm), clips: { ...packed.clips, films }, fonts: all(packed.fonts), site: { ...packed.site, letters: all(packed.site.letters) } };
+  return { ...packed, wasm: await opened(bytesOf(packed.wasm)), clips: { ...packed.clips, films }, fonts: all(packed.fonts), site: { ...packed.site, letters: all(packed.site.letters) } };
 }
-begin(unpacked(PACKED)).catch((e) => { $("say").textContent = e.message; console.error(e); });
+unpacked(PACKED).then(begin).catch((e) => { $("say").textContent = e.message; console.error(e); });

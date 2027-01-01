@@ -1,11 +1,15 @@
 "use strict";
-// For who has no login: the whole view when the page has a <video>, else a receiver's picture. What comes: watch.rs
+// One picture: the video that the page names, or for visitors a receiver's small pictures. What comes: watch.rs
 const canvas = document.querySelector("canvas"), pen = canvas.getContext("2d"), none = document.querySelector(".note");
-const cinema = document.querySelector("video");
-let stop = null, film = null, size = [1920, 1080], plays = Boolean(cinema) && Film.canPlay();
+const cinema = document.querySelector("video"), full = document.getElementById("full"), more = document.getElementById("again");
+/** `isIn`: with a login, which is sent only then: else the browser would ask for one. */
+const { film: path, live: small = path ? "" : "/video/live" } = document.querySelector("main").dataset, isIn = "in" in document.querySelector("main").dataset;
+const NONE = none.textContent, ENDED = "Ended";
+let stop = null, film = null, why = "", size = [1920, 1080], plays = Boolean(cinema) && Film.canPlay();
 
 function shows(is) {
   none.hidden = is;
+  if (!is) none.textContent = NONE;
   canvas.hidden = !is;
   if (!is) pen.clearRect(0, 0, canvas.width, canvas.height);
   if (!is) noFilm();
@@ -44,8 +48,8 @@ async function draw(record, signal) {
 }
 
 async function watch(mine) {
-  if (plays && await from("/video/film", mine)) return;
-  await from("/video/live", mine);
+  if (path && plays && await from(path, mine)) return;
+  if (small) await from(small, mine);
 }
 
 /** False: there is nothing now. */
@@ -56,8 +60,12 @@ async function from(path, mine) {
   const hears = () => { clearTimeout(silent); silent = setTimeout(() => mine.abort(), 5000); };
   hears();
   try {
-    const answer = await fetch(path, { headers: { "X-Goggles": "1" }, cache: "no-store", credentials: "omit", signal: mine.signal });
-    if (!answer.ok) return false;
+    const answer = await fetch(path, { headers: { "X-Goggles": "1" }, cache: "no-store", credentials: isIn ? "same-origin" : "omit", signal: mine.signal });
+    if (answer.status === 401 || answer.status === 403) return gone(mine);
+    if (!answer.ok) {
+      why = await answer.text();
+      return false;
+    }
     const reader = answer.body.getReader();
     for (let have = new Uint8Array(0);;) {
       const { done, value } = await reader.read();
@@ -80,11 +88,31 @@ async function from(path, mine) {
 async function run() {
   if (document.hidden || stop) return;
   const mine = stop = new AbortController();
+  why = "";
   await watch(mine).catch(() => {});
   if (stop !== mine) return;
   stop = null;
   shows(false);
-  setTimeout(run, 2000);
+  // the goggles say why only to who is in
+  if (why) none.textContent = why;
+  // ended by the user: it does not come back by itself
+  if (why === ENDED) more.hidden = false; else setTimeout(run, 2000);
+}
+more?.addEventListener("click", () => { more.hidden = true; run(); });
+
+/** Not for this browser any more: the first page says what is. */
+function gone(mine) {
+  if (path) location.replace("/");
+  mine.abort();
+  return true;
+}
+
+function whole() { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.(); full.blur(); }
+if (full) {
+  full.hidden = !document.documentElement.requestFullscreen;
+  full.addEventListener("click", whole);
+  cinema.addEventListener("dblclick", whole);
+  addEventListener("keydown", (e) => { if (e.key.toLowerCase() === "f" && !e.metaKey && !e.ctrlKey && !e.repeat) whole(); });
 }
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) return run();

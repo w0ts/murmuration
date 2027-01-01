@@ -22,13 +22,16 @@ TG = ROOT / "forks/tinkerglass"
 SERVICES = ROOT / "os/package"
 TOOLYA = "toolya — https://toolya.dev"
 NAMES = ("license", "licence", "notice", "third-party", "copying", "ofl")
-CODE = (".py", ".ts", ".c", ".h")
+FOLDERS = {"licenses", "licences"}      # what lies in one is a text, whatever its name
+CODE = (".py", ".ts", ".mjs", ".c", ".h")
 SKIP = {"node_modules", "target", "out", "worktrees", "test", "tests", "docs", "tools", "gen", ".git"}
+LINKED = {ROOT / "mods/home": ("os/sys", "os/plugins/panel")}   # libraries of ours with a NOTICE of their own
 RUST = ("bin/tinkerglass_core", "bin/tinkerglass_plugins")
 
 
-def is_text(name):
-    return name.lower().startswith(NAMES) and not name.lower().endswith(CODE)
+def is_text(path):
+    *folders, name = str(path).lower().split("/")
+    return (name.startswith(NAMES) or bool(FOLDERS & set(folders))) and not name.endswith(CODE)
 
 
 def digest(data):
@@ -37,9 +40,10 @@ def digest(data):
 
 def texts_of(source):
     """The licence texts that belong to a source folder, also those that lie above it."""
-    own = [p for p in sorted(source.rglob("*")) if p.is_file() and is_text(p.name) and not SKIP & set(p.relative_to(source).parts[:-1])]
+    own = [p for p in sorted(source.rglob("*")) if p.is_file() and is_text(p.relative_to(source)) and not SKIP & set(p.relative_to(source).parts[:-1])]
     if source == SERVICES:
-        return own + [ROOT / "os/LICENSE"]
+        return own + [ROOT / "os/LICENSE"] + [p for p in sorted(ROOT.glob("os/*/NOTICE")) if p.parent != source]
+    own += [p for p in (ROOT / folder / "NOTICE" for folder in LINKED.get(source, ())) if p.is_file()]
     return own + [TG / "LICENSE", TG / "NOTICE"] if source.is_relative_to(TG) and source != TG else own
 
 
@@ -58,7 +62,7 @@ def contents(package):
     with zipfile.ZipFile(package) as z:
         names = [n for n in z.namelist() if not n.endswith("/")]
         last = {n: n.rsplit("/", 1)[-1] for n in names}
-        return names, [(last[n], z.read(n)) for n in names if is_text(last[n]) or "crates" in last[n].lower()]
+        return names, [(last[n], z.read(n)) for n in names if is_text(n) or last[n].lower().endswith(".txt")]
 
 
 def owners(names, known):

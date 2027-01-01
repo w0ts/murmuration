@@ -1,0 +1,196 @@
+# The fourth part of init's tests: another mode of USB while our part is in. The lines for USB are those of boot.rc itself (/lab/boot.rc), as init
+# has them on the goggles; DJI's own part of "none" and its modes are imitated. With BUILD=old the first cases run with lab.old, to see them fail.
+# `part=` says which cases run: one, two, three or four, side by side in machines of their own (all.sh), or all of them one after the other.
+PART=$(sed -n 's/.* part=\([a-z]*\).*/\1/p' /proc/cmdline); ran=no
+part() { [ "$PART" = "$1" ] || [ "$PART" = all ] || return; [ $ran = yes ] || echo "== part $PART begins"; ran=yes; }
+right() { if [ "$2" = "$3" ]; then echo "  ok: $1"; else echo "  FAILED: $1: '$2', expected '$3'"; fi; }
+bound() { [ -n "$(cat $G/UDC)" ] && echo yes || echo no; }
+added() { [ -L $C/f11 ] && echo yes || echo no; }
+hub=$(ls -d /sys/bus/usb/devices/usb1)
+KEPT=/data/tinkerglass/data/usbnet; mkdir -p $KEPT /run/usbnet; C=$G/configs/c.1
+LAB=lab; grep -q build=old /proc/cmdline && LAB=/bin/lab.old
+# which shell the goggles have
+[ -x /lab/mksh ] && { ln -sf /lab/mksh /system/bin/sh; echo "shell: $(/system/bin/sh -c 'echo $KSH_VERSION')"; }
+
+# the lines of boot.rc for one change of `sys.usb.config`, one after the other
+carry_out() {
+    awk -v on="on property:sys.usb.config=$1" '/^[^ ]/ { is = ($0 == on) } is && /^ +(rm|symlink|write) / { print }' /lab/boot.rc > /tmp/lines
+    while read -r what at to; do
+        to=${to#\"}; to=${to%\"}; [ "$to" = f9100000.usb ] && to=$UDC
+        case $what in
+            rm) rm $at ;;
+            symlink) ln -s $at $to ;;
+            write) echo "$to" > $at ;;
+        esac 2> /dev/null
+    done < /tmp/lines
+}
+# DJI's own file takes f1 to f8 away
+none() { echo "" > $G/UDC; for f in 1 2 3 4 5 6 7 8; do rm -f $C/f$f; done; carry_out none; }
+ours() { carry_out tinkerglass,rndis,mass_storage; }
+djis() { mode rndis,mass_storage,bulk,acm,adb f1:rndis.0 f2:mass_storage.0 f3:ffs.adb; }
+# the pause between them is tgd's
+pause=1
+to() { none; sleep $pause; $1; }
+fresh() { echo 0 > $KEPT/adds; rm -f $KEPT/tries $KEPT/in; }
+scripts() { n=0; for p in /proc/[0-9]*; do cat $p/cmdline 2>/dev/null | tr '\0' '\n' | grep -qx usbnet-$1 && n=$((n + 1)); done; echo $n; }
+of() { for p in /proc/[0-9]*; do cat $p/cmdline 2>/dev/null | tr '\0' '\n' | grep -qx usbnet-$1 && echo ${p#/proc/}; done; }
+seen_now() { numbers | sed 's/ *numbers: //'; }
+# our part goes in; then everything else begins
+goes_in() { fresh; "$@" & L=$!; n=0; while [ $(added) = no ] && [ $n -lt 25 ]; do n=$((n + 1)); sleep 1; done; right "in" $(added) yes > /dev/console; sleep 1; }
+# as the core at each end, also at one in good order
+ends_group() { kill -9 -- -$L 2>/dev/null; }
+
+# the second part of ours that has to be there: f10
+mkdir -p $G/functions/ffs.tgc1 /dev/usb-ffs/tgc1; mount -t functionfs tgc1 /dev/usb-ffs/tgc1
+/bin/lab adb /dev/usb-ffs/tgc1 1 0 > /dev/null & sleep 1
+none; ours; sleep 2; right "boot.rc's own mode" "$(cat $C/strings/0x409/configuration) $(bound)" "tinkerglass,rndis,mass_storage yes"
+OURS_ARE=$(seen_now); to djis; sleep 2; DJIS_ARE=$(seen_now); echo "  ours: $OURS_ARE; DJI's: $DJIS_ARE"; to ours; sleep 2
+djis_are_right() { right "$1: DJI's numbers" "$(seen_now)" "$DJIS_ARE"; right "$1: ours is out" "$(added) $(bound)" "no yes"; }
+
+# killed in another mode: f1 is there, USB is let go, and the clean-up begins
+left_off() {
+    goes_in lab serve 60 /run/usbnet > /tmp/said; right "it was in" "$(added) $(bound)" "yes yes"; P=$(of away); kill -STOP $P $L
+    echo "" > $G/UDC; for f in 2 8 9 10; do rm -f $C/f$f; done; kill -9 $P $L
+    lab clear 2> /dev/null & CLEARS=$!; sleep 0.3
+}
+# once USB is taken nobody lets go of it
+stays_bound() { was=no again=0 i=0; while [ $i -lt $1 ]; do i=$((i + 1)); is=$(bound); [ $was$is = yesno ] && again=$((again + 1)); was=$is; usleep 100000; done; echo "$(added) $was $again"; }
+ends() { to ours; sleep 9; lab clear; sleep 1; }
+
+if part one; then
+echo "== while it runs"
+goes_in $LAB serve 40 /run/usbnet; to djis; sleep 3; djis_are_right "runs"; to ours; sleep 2; right "ours again" "$(seen_now | cut -c 1-${#OURS_ARE})" "$OURS_ARE"; wait $L; to ours; sleep 2
+
+echo "== somebody has a stream, and it is killed: nobody of ours is there"
+goes_in setsid $LAB serve 100 /run/usbnet
+lab stream /data/tinkerglass/run/pcdisplay/stream.sock 300 & S=$!
+sleep 1; kill -9 $L; ends_group; $LAB clear; right "it stays: a stream" $(added) yes
+to djis; sleep 3; djis_are_right "killed"
+kill $S; rm -f /data/tinkerglass/run/pcdisplay/stream.sock; to ours; sleep 2
+
+echo "== it ends in good order, and its group with it, while the computer has not set USB up"
+goes_in setsid $LAB serve 14 /run/usbnet; echo 0 > $hub/authorized_default
+wait $L; ends_group; right "ours is out" $(added) no; right "not configured" "$(cat /sys/class/udc/$UDC/state)" default
+echo 1 > $hub/authorized_default; sleep 16; right "the keeper brought it back" "$(cat /sys/class/udc/$UDC/state)" configured
+grep -q build=old /proc/cmdline && { echo "== done"; poweroff -f; }
+
+echo "== init ends the session with all that is in its group"
+GROUP=/acct/uid_0/pid_77; mkdir -p $GROUP
+goes_in sh -c "echo \$\$ > $GROUP/cgroup.procs; exec setsid lab serve 100 /run/usbnet"
+right "one script" $(scripts away) 1
+for p in $(cat $GROUP/cgroup.procs); do kill -9 $p; done; sleep 1; right "it is still there" "$(scripts away)" 1
+to djis; sleep 3; djis_are_right "init"; sleep 3; right "then it ends" $(scripts away) 0
+to ours; sleep 2; /bin/lab clear
+
+echo "== it cannot leave that group: nothing goes in"
+fresh; sh -c "echo \$\$ > $GROUP/cgroup.procs; exec lab serve 12 /run/usbnet" > /tmp/said & L=$!; sleep 1; mount --bind /dev/null /acct/cgroup.procs; sleep 9
+right "not in" $(added) no; right "said" "$(grep -c 'no script for the adapter' /tmp/said)" 1; right "USB stayed" $(bound) yes; wait $L; umount /acct/cgroup.procs
+
+fi
+if part two; then
+echo "== without any pause, 12 times each way: also while the plugin still waits for the computer"
+pause=0; goes_in lab serve 400 /run/usbnet > /tmp/said; bad=0; turn=0
+while [ $turn -lt 12 ]; do
+    [ $((turn % 2)) = 0 ] && sleep 2
+    to djis; sleep 4; [ "$(added) $(bound) $(seen_now)" = "no yes $DJIS_ARE" ] || { bad=$((bad + 1)); state; numbers; }
+    fresh; to ours; turn=$((turn + 1)); t=0; while [ "$(added)" = no ] && [ $t -lt 20 ]; do t=$((t + 1)); sleep 1; done; [ $t -lt 20 ] || { echo "  not in again: $turn"; tail -3 /tmp/said; }
+done
+right "wrong" $bad 0; kill -9 $L; lab clear; pause=1; to ours; sleep 3
+
+echo "== late: the script gets no time"
+for late in 1 4; do
+    goes_in lab serve 60 /run/usbnet > /tmp/said; P=$(of away); kill -STOP $P $L; none; djis; sleep $late; right "$late s: ours is in DJI's mode" "$(added)" yes
+    kill -CONT $P; sleep 4
+    if [ $late = 1 ]; then djis_are_right "1 s"; kill -CONT $L; sleep 1; right "nothing is said" "$(grep -c 'stays true' /tmp/said)" 0
+    else right "4 s: it stays" "$(added) $(bound)" "yes yes"; kill -CONT $L; sleep 6; right "said" "$(grep -c 'stays true' /tmp/said)" 1; right "still" "$(added) $(bound)" "yes yes"; fi
+    kill -9 $L; lab clear; right "the clean-up leaves DJI's mode alone" "$(bound)" yes; to ours; sleep 3; right "out at the next change" $(added) no; sleep 3
+done
+
+echo "== late, and the card is lent"
+goes_in lab serve 60 /run/usbnet; P=$(of away); kill -STOP $P $L; none; djis
+dd if=/dev/zero of=/tmp/card bs=1M count=1 2>/dev/null; echo /tmp/card > $G/functions/mass_storage.0/lun.0/file; kill -CONT $P $L; sleep 5
+right "it stays" "$(added) $(bound)" "yes yes"; echo "" > $G/functions/mass_storage.0/lun.0/file; to ours; sleep 3; right "out at the next change" "$(added) $(bound)" "no yes"; kill -9 $L; lab clear; sleep 2
+
+fi
+if part one; then
+echo "== the script is killed, then both"
+goes_in lab serve 100 /run/usbnet; kill -9 $(of away); sleep 12; right "a new one" $(scripts away) 1
+kill -9 $(of away) $L; to djis; sleep 3; right "nobody is there" "$(added) $(bound)" "yes yes"
+lab clear; right "the clean-up starts one, and leaves USB alone" "$(scripts away) $(added) $(bound)" "1 yes yes"; to ours; sleep 3; right "out at the next change" "$(added) $(bound)" "no yes"; sleep 3
+
+echo "== a new session while the old script is there"
+goes_in setsid lab serve 100 /run/usbnet; echo 1 > /tmp/linked; sleep 2; kill -9 $L; lab clear; right "it stays" $(added) yes
+rm -f /tmp/linked; sleep 2; lab serve 30 /run/usbnet & L=$!; sleep 12; right "one" $(scripts away) 1; to djis; sleep 3; djis_are_right "new session"; wait $L; to ours; sleep 3
+
+fi
+if part three; then
+echo "== late, and the script is killed between taking ours out and taking USB again: the plugin does it"
+goes_in lab serve 60 /run/usbnet > /tmp/said; P=$(of away); kill -STOP $P $L; none; djis; kill -CONT $P
+turn=0; while [ "$(added)" = yes ] && [ $turn -lt 200 ]; do turn=$((turn + 1)); usleep 20000; done; kill -9 $P; right "let go, and nobody is there" "$(added) $(bound)" "no no"
+kill -CONT $L; sleep 14; djis_are_right "the plugin"; grep "in another mode" /tmp/said; kill -9 $L; to ours; sleep 3; lab clear; sleep 1
+
+echo "== late, in a mode without f1"
+goes_in lab serve 60 /run/usbnet > /tmp/said; P=$(of away); kill -STOP $P $L; none; mode others g1:rndis.0 g2:mass_storage.0 g3:ffs.adb; kill -CONT $P; sleep 5
+right "the script" "$(added) $(bound)" "no yes"; kill -9 $L; echo "" > $G/UDC; rm -f $C/g1 $C/g2 $C/g3; to ours; sleep 3; lab clear; sleep 1
+
+echo "== init leaves parts there while it waits between two modes: nobody takes USB before it does"
+goes_in lab serve 60 /run/usbnet > /tmp/said; kill -STOP $L; echo "" > $G/UDC; for f in 2 8 9 10; do rm -f $C/f$f; done; sleep 1.5; right "left to init" "$(added) $(bound)" "no no"
+rm -f $C/f1; djis; sleep 1; djis_are_right "init"; kill -9 $L; to ours; sleep 3; lab clear; sleep 1
+
+for who in "the plugin alone" "both"; do
+    echo "== the same, and nobody is stopped but the script in the first turn: $who"
+    goes_in lab serve 60 /run/usbnet > /tmp/said; P=$(of away); [ "$who" = both ] || kill -STOP $P
+    echo "" > $G/UDC; for f in 2 8 9 10; do rm -f $C/f$f; done; sleep 2.5; right "$who: left to init" "$(added) $(bound)" "no no"
+    rm -f $C/f1; djis; kill -CONT $P 2> /dev/null; sleep 1; djis_are_right "$who"; sleep 5; djis_are_right "$who, later"; kill -9 $L; to ours; sleep 3; lab clear; sleep 1
+done
+
+echo "== killed in another mode, its parts change, and the core ends the clean-up after 5 s: the keeper"
+left_off; sleep 2.2; ln -s $G/functions/mass_storage.0 $C/f2; sleep 2.1; kill -9 $CLEARS; right "cut off" "$(added) $(bound)" "no no"
+right "the keeper" "$(stays_bound 80)" "no yes 0"; ends
+echo "== the same, and nobody ends the clean-up: a second change brings both to USB at the same moment, 8 s after the kill"
+for late in 2.1 2.2 2.3 2.4 2.5 2.6; do left_off; sleep 2.2; ln -s $G/functions/mass_storage.0 $C/f2; sleep $late; ln -s $G/functions/ffs.adb $C/f3; right "both, $late s" "$(stays_bound 100)" "no yes 0"; ends; done
+fi
+if part four; then
+echo "== the keeper, and init has the next mode in hand"
+for late in 5 6.8 6.9 7 7.1 7.8 7.9 8 8.1; do left_off; sleep 2.2; ln -s $G/functions/mass_storage.0 $C/f2; sleep 1.5; kill -9 $CLEARS; sleep $(awk "BEGIN { print $late - 4 }"); to djis; sleep 5; djis_are_right "init, $late s"; ends; done
+echo "== a mode without parts stays alone"
+left_off; rm -f $C/f1; sleep 12; right "without parts" "$(added) $(bound) $(scripts keeper)" "no no 0"; ends
+
+fi
+if part one; then
+echo "== what it costs: programs started in 10 s with it, and without"
+started() { awk '/^processes/ { print $2 }' /proc/stat; }
+goes_in lab serve 100 /run/usbnet; kill -STOP $L; P=$(of away); a=$(started); sleep 10; b=$(started); kill -STOP $P; sleep 10; c=$(started); kill -CONT $P $L
+echo "  $((b - a)) with, $((c - b)) without; its time of the processor in 1/100 s: $(awk '{print $14 + $15 + $16 + $17}' /proc/$P/stat)"
+kill -9 $L; lab clear; sleep 3
+
+echo "== the real core and the web page's plugin"
+for id in airdrop share; do /lab/core/bin/tinkerglass_plugins $id --info > /lab/core/assets/$id.json; done
+ip link set lo up; HOME_=/data/tinkerglass; mkdir -p $HOME_/log; say() { /bin/lab say $HOME_/run/core/core.sock "$@"; }
+core() { /lab/core/bin/tinkerglass_core & CORE=$!; sleep 3; }
+# patch 11 takes the refusal out of the source: all.sh has looked there. The programs have to say the same
+[ -f /lab/refuses ] || right "what this tree expects" "not known" known
+WHY=$(cat /lab/refuses); says_why() { grep -c "no network over USB: $WHY" $HOME_/log/tinkerglass.log; }
+if [ -n "$WHY" ]; then
+    echo "  expected in this tree: the switch refuses ($WHY), and nothing goes into USB"
+    right "the switch says so" "$(grep -c "$WHY" /lab/core/assets/airdrop.json)" 1
+    fresh; was=$(seen_now); core; say set airdrop usb on; say on airdrop; sleep 20; right "refused" "$(added) $(bound) $(scripts away) $(scripts keeper)" "no yes 0 0"; right "USB is as it was" "$(seen_now)" "$was"; right "the log says why" "$(says_why)" 1
+    say off airdrop; sleep 4; say on airdrop; sleep 20; right "refused again" "$(added) $(bound) $(scripts away) $(scripts keeper)" "no yes 0 0"; right "the log says it again" "$(says_why)" 2
+    kill $CORE; sleep 5; right "after the core's end" "$(added) $(bound) $(scripts away)" "no yes 0"; to djis; sleep 3; djis_are_right "core"; to ours; sleep 3
+else
+    echo "  expected in this tree: the switch works, and the adapter goes in"
+    right "the switch says so" "$(grep -c "Loads a kernel module" /lab/core/assets/airdrop.json)" 1
+    fresh; core; say set airdrop usb on; say on airdrop; n=0; while [ $(added) = no ] && [ $n -lt 30 ]; do n=$((n + 1)); sleep 1; done
+    right "in" $(added) yes; right "one script" $(scripts away) 1; sleep 22
+    echo 0 > $hub/authorized_default; say off airdrop; sleep 3; right "out" $(added) no; right "not configured" "$(cat /sys/class/udc/$UDC/state)" default
+    right "the keeper outlives the plugin" $(scripts keeper) 1; echo 1 > $hub/authorized_default; sleep 14; right "it is back" "$(cat /sys/class/udc/$UDC/state)" configured
+    fresh; say on airdrop; n=0; while [ $(added) = no ] && [ $n -lt 30 ]; do n=$((n + 1)); sleep 1; done; right "in again" $(added) yes
+    # with a drone it is not taken out at the end
+    echo 1 > /tmp/linked; sleep 2; say off airdrop; sleep 4; right "it stays: a drone" "$(added) $(scripts away)" "yes 1"
+    kill $CORE; sleep 5; right "after the core's end" "$(added) $(scripts away)" "yes 1"; to djis; sleep 3; djis_are_right "core"; rm -f /tmp/linked; to ours; sleep 3
+fi
+tail -40 $HOME_/log/tinkerglass.log | sed 's/^/    /'
+fi
+echo "== what the kernel said"
+dmesg | grep -iE 'warn|bug|oops|call trace|refcount|stall|unable' | head -20
+echo "== done"; poweroff -f

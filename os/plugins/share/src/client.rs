@@ -1,6 +1,7 @@
 //! What the other services ask the sharing one, over a socket that only programs with the system's rights reach. A line there, a line
 //! back; behind a yes to `view` the pictures: the length of what follows (4 bytes, the lowest first), a letter, and
 //! - `V`: how long the parameters in front are (2 bytes, the lowest first; 0: no key picture), and the picture;
+//! - `L`: the same, and login data may be in it. Only [`Who::sees_all`] gets it;
 //! - `E`: why there are no more, for the user.
 
 use std::io::{self, ErrorKind, Read, Write};
@@ -16,9 +17,10 @@ use tg_sys::mdc::{Buffer, Channel, Kind, Media, Memory, Receive, Service, What};
 
 use crate::link::is_same;
 use crate::reel::{BYTES_MAX, EXTRA_MAX};
-use crate::rules::{Mode, Picture as Which, Who};
+use crate::rules::{Mode, Picture as Which, Wanted, Who};
 
 pub const PICTURE: u8 = b'V';
+pub const SECRET: u8 = b'L';
 pub const END: u8 = b'E';
 /// The answer takes less than a millisecond. No thread that has video on its way waits for it, see [`crate::kept`].
 const PATIENCE: Duration = Duration::from_millis(500);
@@ -26,6 +28,8 @@ const LINE_MAX: usize = 1024;
 /// The program that makes the feed (not in this source): its name among the plugins, of its folder, and of the socket in it.
 pub const FEED: &str = "feed";
 pub const FEED_SOCKET: &str = "feed.sock";
+/// The same program's whole view while the front cameras are open.
+pub const ROOM_SOCKET: &str = "room.sock";
 /// Its largest picture.
 pub const PICTURE_MAX: usize = 512 << 10;
 const IN_USE: &str = "In use";
@@ -67,6 +71,8 @@ pub struct Right {
     pub mode: Mode,
     /// Why there is no video now, for the user. Empty: there is.
     pub why: String,
+    /// Why the front cameras are not in it, for the user. Empty: they are, or are closed.
+    pub note: String,
     /// Another one with each new link: who came by an earlier one has to go.
     pub link: u32,
     /// The link's, and the whole link. Empty: there is none.
@@ -114,6 +120,7 @@ impl Right {
         Right {
             mode: Mode::Off,
             why: NOT_THERE.into(),
+            note: String::new(),
             link: 0,
             word: String::new(),
             address: String::new(),
@@ -123,6 +130,12 @@ impl Right {
     /// It is switched on, and there is one now.
     pub fn is_there(&self) -> bool {
         self.mode != Mode::Off && self.why.is_empty()
+    }
+
+    /// Where the link leads, without the goggles' name: over the cable they have no address. `None`: there is none.
+    pub fn path(&self) -> Option<String> {
+        let has = self.mode != Mode::Off && !self.word.is_empty();
+        has.then(|| format!("{}{}{}", crate::LINKS, self.word, crate::PLAYS))
     }
 
     /// Whether the link has this word.
@@ -177,9 +190,10 @@ impl Share {
         let (said, _) = self.call("rights")?;
         let parts: Vec<&str> = said.split('\t').collect();
         let right = |parts: &[&str]| match parts {
-            [mode, link, word, address, why] => Some(Right {
+            [mode, link, word, address, why, note] => Some(Right {
                 mode: Mode::of(mode),
                 why: (*why).into(),
+                note: (*note).into(),
                 link: link.parse().unwrap_or(0),
                 word: (*word).into(),
                 address: (*address).into(),
@@ -188,7 +202,7 @@ impl Share {
         };
         let rights = || {
             let (room, rest) = parts.split_first()?;
-            let (view, feed) = rest.split_at_checked(5)?;
+            let (view, feed) = rest.split_at_checked(6)?;
             Some(Rights {
                 view: right(view)?,
                 feed: right(feed)?,
@@ -198,16 +212,15 @@ impl Share {
         rights().ok_or(ErrorKind::InvalidData.into())
     }
 
-    /// Whether this one may see DJI's camera, or the `whole` view.
-    pub fn may(&self, who: Who, whole: bool) -> Result<(), String> {
-        self.may_still(who, whole)
+    /// Whether this one may see it.
+    pub fn may(&self, who: Who, wanted: Wanted) -> Result<(), String> {
+        self.may_still(who, wanted)
             .unwrap_or_else(|_| Err(NOT_THERE.into()))
     }
 
     /// The outer `Err`: it did not answer. See [`is_late`].
-    pub fn may_still(&self, who: Who, whole: bool) -> io::Result<Result<(), String>> {
-        let what = if whole { "whole" } else { "camera" };
-        let said = self.asked(&format!("may {} {what}", who.name()))?;
+    pub fn may_still(&self, who: Who, wanted: Wanted) -> io::Result<Result<(), String>> {
+        let said = self.asked(&format!("may {} {}", who.name(), wanted.name()))?;
         Ok(said.map(drop))
     }
 
@@ -240,6 +253,14 @@ impl Feed {
     pub fn beside(own: &Path) -> Self {
         Feed {
             share: Share(own.with_file_name(FEED).join(FEED_SOCKET)),
+            talk: Arc::default(),
+        }
+    }
+
+    /// The whole view while the front cameras are open, by the same program.
+    pub fn room(own: &Path) -> Self {
+        Feed {
+            share: Share(own.with_file_name(FEED).join(ROOM_SOCKET)),
             talk: Arc::default(),
         }
     }
@@ -414,12 +435,16 @@ fn next(from: &mut impl Read, most: usize) -> io::Result<Next> {
     let mut body = vec![0; long - 1];
     from.read_exact(&mut body)?;
     match letter {
-        PICTURE if body.len() > 2 => {
+        PICTURE | SECRET if body.len() > 2 => {
             let extra = usize::from(u16::from_le_bytes([body[0], body[1]]));
             if 2 + extra >= body.len() {
                 return Err(ErrorKind::InvalidData.into());
             }
-            Ok(Next::Picture(Picture { body, extra }))
+            Ok(Next::Picture(Picture {
+                body,
+                extra,
+                is_secret: letter == SECRET,
+            }))
         }
         END => Ok(Next::End(String::from_utf8_lossy(&body).into_owned())),
         _ => Err(ErrorKind::InvalidData.into()),
@@ -430,6 +455,7 @@ fn next(from: &mut impl Read, most: usize) -> io::Result<Next> {
 struct Picture {
     body: Vec<u8>,
     extra: usize,
+    is_secret: bool,
 }
 
 impl Picture {
@@ -451,6 +477,9 @@ impl Buffer for Picture {
     fn open(&self, read: &mut dyn FnMut(&dyn Memory)) -> bool {
         read(self);
         true
+    }
+    fn is_secret(&self) -> bool {
+        self.is_secret
     }
 }
 

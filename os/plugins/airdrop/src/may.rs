@@ -58,7 +58,7 @@ impl May {
             Air::Ask(Question::Receiver(_)) => May::Slowly,
             Air::Ask(Question::Unknown) => May::Not("Starting".into()),
             Air::Ask(Question::Connected(_)) => May::Not("DJI drone connected".into()),
-            Air::Ask(Question::Lost(_)) => May::Not("DJI drone: connection lost".into()),
+            Air::Ask(Question::Lost(_)) => May::Not("DJI drone lost while armed".into()),
             Air::Armed => May::Not("Drone armed".into()),
         }
     }

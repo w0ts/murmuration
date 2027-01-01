@@ -20,6 +20,21 @@ pub fn noted(choices: &Choices, was_read: bool) -> Option<Choices> {
     Some(new)
 }
 
+/// The goggles view had "Open", too. Whoever chose that has it with a password: a choice of an earlier version is no damage, which would close
+/// it. `None`: there is nothing to note.
+pub fn view_noted(choices: &Choices) -> Option<Choices> {
+    const VIEW: &str = "view";
+    choices
+        .settings
+        .get(ID)?
+        .get(VIEW)
+        .filter(|v| *v == "Open")?;
+    let mut new = choices.clone();
+    let of = new.settings.entry(ID.into()).or_default();
+    of.insert(VIEW.into(), "With password".into());
+    Some(new)
+}
+
 /// The setting of the video feed, which came later (`plugins/share/src/lib.rs`).
 pub const FEED: &str = "feed";
 
@@ -62,6 +77,18 @@ mod tests {
             .unwrap()
             .insert("video".into(), "off".into());
         assert!(feed_noted(&choices).is_none());
+    }
+
+    #[test]
+    fn an_open_view_asks_for_the_password_since() {
+        let mut choices = Choices::default();
+        assert!(view_noted(&choices).is_none());
+        for (was, is) in [("Open", Some("With password")), ("Off", None), ("", None)] {
+            let of = choices.settings.entry(ID.into()).or_default();
+            of.insert("view".into(), was.into());
+            let new = view_noted(&choices).map(|new| new.settings[ID]["view"].clone());
+            assert_eq!(new.as_deref(), is, "{was:?}");
+        }
     }
 
     fn was(choices: &Choices, was_read: bool) -> Option<String> {

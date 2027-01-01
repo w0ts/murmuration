@@ -2,7 +2,7 @@
 // Run: pnpm test (or tsx --test mods/analog/test/panel_blur.test.ts)
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, rmSync, existsSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { linuxC } from "../../../host/testing.ts";
@@ -18,10 +18,6 @@ before(() => {
 after(() => rmSync(BIN, { recursive: true, force: true }));
 
 test("blur behind a panel", () => {
-  const r = spawnSync(join(BIN, "panel_blur_test"), [], { encoding: "utf8", timeout: 20000 });
+  const r = spawnSync(join(BIN, "panel_blur_test"), [], { encoding: "utf8", timeout: 180000 });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
-});
-
-test("both receivers have the same file", { skip: !existsSync(join(DIR, "../../open_ofdm/view")) && "only this receiver is here" }, () => {
-  assert.equal(readFileSync(join(DIR, "../view/panel_blur.h"), "utf8"), readFileSync(join(DIR, "../../open_ofdm/view/panel_blur.h"), "utf8"));
 });

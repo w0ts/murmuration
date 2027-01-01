@@ -18,20 +18,20 @@ cc $warn $san $(root "$dir/unit") $inc -o "$dir/recorder" "$here/recorder_test.c
 
 # The same in DJI's UI's order. fpvOS comes before Home there; the other way round must do as well
 fp=${FPVOS:-$forks/fpvos}
-[ -e "$forks/fpvos/include/recorder.h" ] || { echo "this fpvOS has a recorder of its own only"; exit 0; }
+[ -e "$fp/include/fpvos_front.h" ] || { echo "this fpvOS has a recorder of its own only"; exit 0; }
+[ "$(uname)" = Linux ] || { echo "recorder: fpvOS's own part needs Linux: the order in DJI's UI is not run"; exit 0; }
 all="$(root .) -D_GNU_SOURCE"      # each case in a folder of its own
 next="-include $here/recorder_next.h -shared -fPIC"
-[ "$(uname)" != Darwin ] || next="$next -Wl,-undefined,dynamic_lookup"
 finc="-I$fp/preload -I$fp/include -I$fp/gen -I$dev/sdk"
-cc $warn $all $inc $next -o "$dir/home.so" "$here/recorder_home.c" "$home/preload/recorder.c" "$home/preload/rec_dji.c" "$home/preload/rec_files.c" "$home/preload/movtime.c"
-cc $warn $all $finc $next -o "$dir/fpvos.so" "$here/recorder_fpvos.c" "$fp/preload/record.c"
+cc $warn $all $inc $next -o "$dir/home.so" "$here/recorder_home.c" "$home/preload/recorder.c" "$home/preload/rec_dji.c" "$home/preload/rec_files.c" "$home/preload/movtime.c" -lm -lpthread
+cc $warn $all $finc $next -o "$dir/fpvos.so" "$here/recorder_fpvos.c" "$fp/preload/record.c" "$fp/preload/rec_times.c" "$fp/preload/movtime.c" "$fp/preload/clip_poll.c" "$fp/preload/beep.c" -lm -lpthread
 cc $warn $all $inc $next -o "$dir/old.so" "$here/recorder_old.c"
 cc $warn $san $all $inc -o "$dir/who" "$here/recorder_order_test.c" "$dir/libdji.so"
 who() {         # <who has the picture> <who records> <late> <part>...
     n=$((n + 1)); at=$dir/case$n; mkdir -p "$at/card/DCIM"
     a=$1; b=$2; c=$3; shift 3; set -- $(for l in "$@"; do echo "$dir/$l.so"; done)
     pre=$(IFS=:; echo "$*")
-    (cd "$at"; LD_PRELOAD="$pre" DYLD_INSERT_LIBRARIES="$pre" "$dir/who" "$a" "$b" "$c" "$@" "$dir/libdji.so" || echo x >"$dir/failed") &
+    (cd "$at"; ASAN_OPTIONS=verify_asan_link_order=0 LD_PRELOAD="$pre" "$dir/who" "$a" "$b" "$c" "$@" "$dir/libdji.so" || echo x >"$dir/failed") &
     [ $((n % 4)) != 0 ] || wait
 }
 n=0

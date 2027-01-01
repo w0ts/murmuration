@@ -1,6 +1,6 @@
 #!/bin/sh
 # The networks the goggles know, from a computer with the goggles on its USB:
-#   sh wifi.sh add "<name>" [24|5low|5|both]     asks for the password, or takes one line of input; an empty one: open
+#   sh wifi.sh add "<name>" [24|both]     asks for the password, or takes one line of input; an empty one: open
 #   sh wifi.sh forget "<name>"
 #   sh wifi.sh list
 # The password is never on a command line. Tinkerglass has to run; Network may be on or off.

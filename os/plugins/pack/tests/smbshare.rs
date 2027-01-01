@@ -73,7 +73,7 @@ fn a_quarrel_about_names_ends_no_copy() {
     let mut open = TcpStream::connect(at.strip_prefix("smb://").unwrap()).unwrap();
     open.set_nonblocking(true).unwrap();
     let mut is_open = move || matches!(open.read(&mut [0]), Err(e) if e.kind() == WouldBlock);
-    for row in ["shared", "doubted", "shared"] {
+    for row in ["taken", "doubted", "taken"] {
         b.core.press("net", row);
         let begun = Instant::now();
         b.until("told", |_| begun.elapsed() > Duration::from_millis(500));
@@ -98,7 +98,7 @@ fn an_aircraft_pauses_it() {
     for (rest, why) in [
         ("linked=1\narmed=0\nlost=0\nlosses=1", "drone connected"),
         ("linked=0\narmed=1\nlost=0", "rone armed"),
-        ("linked=0\narmed=0\nlost=2", "connection lost"),
+        ("linked=0\narmed=0\nlost=2\naloft=2", "lost while armed"),
         ("linked=-1", "Starting"),
     ] {
         says(&b.dir, rest);

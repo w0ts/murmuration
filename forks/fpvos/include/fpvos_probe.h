@@ -1,15 +1,20 @@
 /*
- * fpvos_probe.h — listen for the paired air unit, say whether it is on, and give the radio back.
+ * fpvos_probe.h — listen for the paired air unit, say whether it is on, and give the radio back. For another program, such as a home screen that offers
+ * to start a session by itself:
  *
- * The home screen asks for it with the channel "probe" (radio_want.h) and reads run/radio/seen:
+ *   fpvos_view look --data=DIR --channel=N --seq=N         or, from core.menu, "fpvos --look N"
  *
- *   boot=<boot id> seq=<of the request> source=fpvos
- *   seen id=<the air unit's address> channel=CH 15 mhz=5839 dbm=- age_ms=<n> state=<free|busy> name=
+ * writes run/fpvos/seen, whole, before the radio is given back:
+ *
+ *   boot=<boot id> seq=<N, as asked>
+ *   seen id=<the air unit's address> channel=15 mhz=5839 age_ms=<n> state=<free|busy>
  *   end=<ok|nothing|failed|stopped> listened_ms=<n>
  *
- * Two processes, as for a session. fpvos_look() holds the lock and watches the time (service/fpvos_look.c); its child,
- * `fpvos_view probe --session`, has the radio (service/fpvos_probe.c). It is not `join` without --live-tx: that opens the
- * video plane over the home screen and gets the reply scheduler ready. The child uses the loader's receiving calls only.
+ * SIGTERM ends it, and so does run/fpvos/leave. Whether an aircraft on DJI's link would be cut off is for who starts it to know; an armed one stops it, as it does a session.
+ *
+ * Two processes, as for a session. fpvos_look() holds the lock and watches the time (service/fpvos_look.c); its child, `fpvos_view probe --session`,
+ * has the radio (service/fpvos_probe.c). It is not `join` without --live-tx: that opens the video plane and gets the reply scheduler ready. The child
+ * uses the loader's receiving calls only.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -68,30 +73,28 @@ static inline int fpvos_probe_heard(fpvos_probe_ear *e, const open8030_mac_packe
     return e->packets >= FPVOS_PROBE_PACKETS;
 }
 
-/* run/radio/seen. Only an answer "ok" names an air unit. Its length, 0: it does not fit */
+/* run/fpvos/seen. Only an answer "ok" names an air unit. Its length, 0: it does not fit */
 static inline int fpvos_probe_say(char out[FPVOS_PROBE_TEXT], const char *boot, unsigned seq, int end, const fpvos_probe_ear *e,
                                   int channel, int mhz, int64_t now_ms, int listened_ms) {
     static const char *const END[] = { "ok", "nothing", "failed", "stopped" };
     char seen[128] = "";
     if (end == FPVOS_PROBE_OK)
-        snprintf(seen, sizeof seen, "seen id=%02x%02x%02x%02x channel=CH %d mhz=%d dbm=- age_ms=%d state=%s name=\n",
+        snprintf(seen, sizeof seen, "seen id=%02x%02x%02x%02x channel=%d mhz=%d age_ms=%d state=%s\n",
                  e->air[0], e->air[1], e->air[2], e->air[3], channel, mhz, (int)(now_ms - e->at_ms), e->busy ? "busy" : "free");
-    const int n = snprintf(out, FPVOS_PROBE_TEXT, "boot=%s seq=%u source=fpvos\n%send=%s listened_ms=%d\n", boot, seq, seen, END[end], listened_ms);
+    const int n = snprintf(out, FPVOS_PROBE_TEXT, "boot=%s seq=%u\n%send=%s listened_ms=%d\n", boot, seq, seen, END[end], listened_ms);
     return n > 0 && n < FPVOS_PROBE_TEXT ? n : 0;
 }
 
 /* ---- service/fpvos_look.c ---- */
 
-/* The home screen wants a look, not a session */
-int fpvos_look_wanted(void);
-/* NULL, or why the radio stays with DJI: only when its own link is surely free (run/radio/dji of the home screen) */
+/* An armed aircraft, or another receiver has the radio: NULL, or why not */
 const char *fpvos_look_refused(void);
-/* Writes run/radio/seen for the request `seq`. 0, or -1 */
+/* Writes run/fpvos/seen. 0, or -1 */
 int fpvos_look_answer(unsigned seq, int end, const fpvos_probe_ear *e, int channel, int mhz, int64_t now_ms, int listened_ms);
 /* The whole look; the lock is held. The exit code */
-int fpvos_look(const char *assets);
+int cmd_look(int argc, char **argv);
 
 /* ---- service/fpvos_probe.c ---- */
-int cmd_probe(int argc, char **argv); /* probe --session --assets=DIR --channel=N --seq=N */
+int cmd_probe(int argc, char **argv); /* probe --session --data=DIR --channel=N --seq=N */
 
 #endif /* FPVOS_PROBE_H */

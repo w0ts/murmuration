@@ -21,10 +21,10 @@ drive() {        # bash: another shell gives a program in the background no inpu
 volume() { grep -qsx "volume=$2" "$dir/$1/root/data/tinkerglass/config/home.conf"; }
 
 # started over DJI's screen: Settings is open (the volume is changed there); Back ends Home, so the last buttons reach nobody
-drive dji --settings - UP,UP,OK,DOWN,OK,DOWN,RIGHT,BACK,BACK,BACK,UP,UP,OK,DOWN,OK,DOWN,RIGHT,WAIT
+drive dji --settings - DOWN,DOWN,DOWN,DOWN,OK,DOWN,OK,DOWN,RIGHT,BACK,BACK,BACK,DOWN,DOWN,DOWN,DOWN,OK,DOWN,OK,DOWN,RIGHT,WAIT
 volume dji 60 || fail "dji: Settings did not open, or Back stayed in Home"
 # over a picture: the second one asks (SHOW), the first opens Settings; Back: the picture. Only there a second SHOW is read and taken away
-drive live "" - RIGHT,OK,WAIT,SHOW,WAIT,UP,UP,OK,DOWN,OK,DOWN,RIGHT,BACK,BACK,BACK,WAIT,SHOW,WAIT
+drive live "" - RIGHT,OK,WAIT,SHOW,WAIT,DOWN,DOWN,DOWN,DOWN,OK,DOWN,OK,DOWN,RIGHT,BACK,BACK,BACK,WAIT,SHOW,WAIT
 volume live 60 || fail "live: Settings did not open"
 grep -qx source=analog "$dir/live/root/run/radio/want" || fail "live: the receiver was stopped"
 [ ! -e "$dir/live/root/run/home/show" ] || fail "live: Back did not go to the picture"

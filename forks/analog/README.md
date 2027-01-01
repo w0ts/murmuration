@@ -1,3 +1,5 @@
+**In Murmuration this is changed, and for the bench only. What follows is the authors' text about their own version. Do not install that one over Murmuration.**
+
 # Analog FPV (`analog`)
 
 Analog 5.8 GHz video on the DJI Goggles 3 and Goggles N3, received by their own radio. No receiver module, no PC, nothing
@@ -95,12 +97,18 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 | `picture_shape` | 4:3 | `16:9` fills the whole panel (1920x1080), for a camera that sends 16:9: in an analog signal it looks squeezed in 4:3 (1440x1080). `Native 2x` centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. `Small` centres 1024x768, 4:3 and 29 % smaller each way, with the flight controller's OSD in it and in recordings too; its upper rows wait longer for the panel (calculated: up to 4 ms with NTSC, 5 ms with PAL), which runs down a lower picture faster than the camera sends it. The signal does not say which it is. The picture starts again a second or two after it changes. |
 | `click_filter` | Phase impulses | White and black dots of a weak signal. `Single samples`: a sample of frequency far outside both neighbours is replaced by their mean. `Phase impulses`: a sample of phase thrown off and back goes midway (about 2.5 dB better on recordings, see [FM-CLICKS.md](FM-CLICKS.md)). `Off`. A `1` or `0` saved before these choices counts as the default. Applies at once. |
 | `channel_filter` | on | All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. Applies at once. |
+| `cross_colour` | off | NTSC: less of the rainbow on the edges of the flight controller's OSD and on fine slanted detail (fences, branches). Where a line's brightness differs from the line before's, the colour there is softened and halved ([below](#colour-on-the-edges-of-text)). Not used while `weak_picture` softens the colour of a weak link; with `weak_picture` off it works on a noisy picture, too. PAL is unchanged. Applies at once. |
 | `weak_recovery` | off | All four antennas at 20 MHz: on a weak link the receiver follows the carrier and takes the phase in a band a third as wide: far fewer dots and torn lines at the edge of range, a strong signal unchanged. [FOLLOW.md](FOLLOW.md). Applies at once. |
+| `burst_filter` | off | A short, deep burst of another transmitter (Wi-Fi) in a weak picture no longer stands for a field sync, which let the picture roll. It needs `sync_flywheel`. A strong picture is unchanged. Simulated only ([PR 96](https://github.com/tinkerglass-org/tinkerglass-mod-analog/pull/96)). Applies at once. |
 | `steady_black` | on | Each line takes the black level and the sync height learnt from clean lines instead of its own back porch's: fewer bright and dark stripes on a weak link and no dark band after a Wi-Fi burst. Applies at once. |
 | `weak_picture` | on | On a weak link the decoder narrows its bandwidth as the noise grows (below): much less grain and colour confetti, softer detail and paler colour on small things. A strong picture is decoded exactly as with it off. Applies at once. |
 | `sync_flywheel` | on | Line and field syncs are taken only near where the camera's timing puts them, and missed ones are replaced by that prediction: at the edge of range the picture stays noisy but tears and jumps by rows or fields far less often (none in the bench test at -86 dB). Another timing (a camera or transmitter restarted) is taken after a few pulses agree on it. A weak signal's fields are found by the mean of their half lines, so the picture no longer creeps up or down. Off: any sync pulse is taken, as before. Measurements in [SYNC.md](SYNC.md). Applies at once. |
 | `hold_lost_lines` | on | Lines with nothing of the picture left (the signal gone for a moment, or a Wi-Fi beacon over it; the latter is seen with `steady_black` on) show the frame before's, up to two frames in a row; a weak picture is still shown as it is. Applies at once. |
 | `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain; how much follows the noise the decoder measures on the sync pulses, and on a weak link it also mends the dots that clicks leave. Applies at once. |
+| `noise_level` | Medium | How strong `temporal_filter` is while it is on: at most 31, 50 or 66 % comes from the frame before (`Low`, `Medium`, `High`), and it reaches 3/4, 1 or 1.2 times as far with the noise. Home shows both as one row, Noise reduction: Off, Low, Medium, High. Applies at once. |
+| `sharpness` | 2 | 0 to 4 ([view/sharp.c](view/sharp.c)): fine detail along each line, softer below 2 and stronger above; what is no more than noise is not raised. 2 changes no byte. Applies at once. |
+| `grain_filter` | off | Smooths the grain in the level parts of a noisy picture, within each field (below). A clean picture is unchanged. Applies at once. |
+| `grain_level` | Medium | How strong `grain_filter` is while it is on: `Low`, `Medium`, `High`. Home shows both as one row, Grain filter. The measurements below are with `Medium`. Applies at once. |
 | `search_on_open` | off | Off by default: opening the channel picker goes straight to the matrix on your last channel without scanning. When on, opening in analog mode searches automatically if the last search is older than 10 minutes or found no video (never while a picture is on air or an O4 aircraft is armed). |
 | `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
 | `power_save` | Off | Experimental. `1 min`, `5 min` or `10 min`: unused that long and without a signal lock for as long, the picture ends, the radio is parked and DDR lowered, until a key, a move or putting the goggles on. See [Power save](#power-save). |
@@ -337,6 +345,28 @@ the last background clip, and the service decodes part of every stored clip each
 flight. The preload keeps the first answer while analog runs ([clip_poll.c](clip_poll.c)); measured on the bench with eight
 clips stored: the four cores' idle 15.5 % -> 23 %.
 
+### Colour on the edges of text
+
+NTSC's colour sits on top of the picture's fine detail, so a sharp edge also looks like colour. The mean with the line before
+takes that out only where both lines show the same: the ends, corners and slants of the OSD's letters came out as a rainbow.
+`cross_colour` compares the brightness of the two lines and, from 28 codes of difference on (all of it from 60), goes over to half
+of the colour's own low-pass along the line. Going by the brightness is fpvDROID's idea (Auburn), written anew.
+
+Offline, on recordings of a standing camera, against the mean of many frames, in which the false colour cancels (2026-12-29):
+
+| | text edges, off → on | other edges, off → on |
+|---|---|---|
+| Pixels with a wrong colour (over 24 codes), four recordings, % | 9.6-17.4 → 0.7-3.9 | 9.0-25.2 → 0.6-3.8 |
+| Colour error, codes rms | 15.0-20.4 → 7.5-10.0 | 17.4-25.4 → 8.2-10.2 |
+| Colour kept, three recordings, % | 61-78 | 74-88 |
+
+Away from edges 98 to 99.8 % of the colour is kept.
+
+The price is paler colour on edges between bright and dark, and time: 0.5 to 0.9 ms a field on the G3 (about 1 % of its processor,
+measured there on two of the recordings), 2 to 3 us for each line. Nothing waits for another line or field.
+
+On a weak link `weak_picture` softens all colour, and this filter rests. With `weak_picture` off it also works on a noisy picture.
+
 A weak burst can still carry reliable colour: the decoder checks whether its phase agrees across lines (PAL: every second line).
 
 **A weak picture gets less bandwidth.** FM noise grows with frequency, so at full bandwidth a weak picture is mostly grain
@@ -363,6 +393,27 @@ The error is no larger either with the picture moving 12 and 40 pixels a frame, 
 a little false colour at the weakest signal, brightness 0.1 codes less exact, and about 0.65 ms a field on the G3 (1 % of
 its processor), all only on a weak link; a strong picture is the same to the pixel. PAL is as before. Flown
 three times (2026-12-23, [FOLLOW.md](FOLLOW.md)); colour was not measured there.
+
+**Grain, within each field.** `temporal_filter` mixes only what stands still, and some 60 % of the grain is left there too.
+`grain_filter` ([view/grain.c](view/grain.c)) looks at one field: a stretch of a line goes halfway to the line above where the two
+differ by no more than noise, and then halfway to its own low-pass where what it has over that is no more than noise.
+Edges, branches and letters differ by more and stay. What counts as noise comes from `temporal_filter`'s code, which measures it on
+the sync tips: with less than one luma code of it there the picture is the same to the byte, also right after a burst. Colour is
+left to the filters above. Offline, 2026-12-29: two scenes of a flight with the receiver's own noise added, each against the
+same scene clean, off → on; the last two columns are the fades of real flights put on them:
+
+| C/N in 10 MHz, dB | 28 | 22 | 16 | 10 | fades | fades, `weak_recovery` on |
+|---|---|---|---|---|---|---|
+| Likeness, still scene (SSIM x 100) | 99.0 → 99.4 | 96.9 → 98.5 | 92.9 → 96.6 | 84.1 → 90.5 | 74.3 → 77.9 | 78.0 → 82.2 |
+| Likeness, moving scene | 98.9 → 98.3 | 97.3 → 97.3 | 93.3 → 94.9 | 85.9 → 90.0 | 67.6 → 71.4 | 71.1 → 75.3 |
+| Grain in level parts, codes rms | 2.8 → 1.5 | 4.2 → 2.1 | 6.1 → 2.8 | 7.0 → 3.1 | 8.7 → 4.5 | 7.3 → 3.8 |
+| Contrast left of thin OSD strokes, % | 99.7 → 99.7 | 99.4 → 99.4 | 95.2 → 95.2 | 81.1 → 80.2 | 70.7 → 67.4 | 70.8 → 67.9 |
+
+The price: fainter strokes in a deep fade, and the finest texture of a moving picture, which at 28 dB costs more than the grain
+did. The signals came from another receiver (two antennas, combined), not from goggles. NTSC; PAL was only looked at, on six
+recordings. Cost, by llvm-mca for a Cortex-A55: 8 cycles a pixel, about 1.5 % of the four cores while it works;
+measured on Goggles 3 (2026-12-29, a strong NTSC signal): 6 % of one core, 60 fields a second, none lost. Not yet tried on a weak
+signal there, nor on Goggles N3.
 
 **A weak NTSC picture keeps its hue.** The hue comes from a short burst at the start of each line. On a weak link a
 burst is off by tens of degrees, and with the mean of two of them the picture had bands of green and purple. Now a small
@@ -431,8 +482,9 @@ ANALOG row stays after DJI's rows, with a copy of the first aircraft tile that i
   own that hops over its channels without a remote too. Its DJI service is stopped and the module put to sleep the way
   DJI leaves it with the goggles off: its radio off, its clock on. The goggles have no clock of their own and take the
   time from this one at the next start. A module that does not answer is held in reset instead (answers still queued
-  for DJI's service are read before ours is sent, so only a fresh one counts); its clock then stands still, and
-  goggles switched off in analog start with the time they had when analog started. Leaving analog starts the
+  for DJI's service are read before ours is sent, so only a fresh one counts); its clock is then lost,
+  and goggles switched off in analog start with a wrong time (once 4 days behind). A module that is asleep already, put there
+  by another mod or by a service that was killed, is left as it is: its pins tell it from one that hangs. Leaving analog starts the
   service, which wakes the module and sets it up again. After a killed service the next one does; if the modded UI is
   gone as well, a power cycle does. Held in reset, the module was measured silent; asleep, not yet. In the first minute
   after the goggles' start it stays on, as DJI's updater asks it for its version then. During analog a remote has no
@@ -516,7 +568,8 @@ The order does not mean roles; everyone here made the mod better.
 - [TamairNV](https://github.com/TamairNV) (Tamer Vassib): the first port to the Goggles N3, which the one here began from
 - [wrexik](https://github.com/wrexik) (Kryštof Šebek): N3 gain and scan slot work, tests for both goggles
 - [FelipeCris](https://github.com/FelipeCris): proposed automatic colour control, PAL line averaging and the strided input in OpenDJI PR 6; written anew here
-- Auburn: following NTSC's colour burst over lines with a Kalman filter, finding a weak signal's fields by their half lines, and averaging weak colour before faint colour is taken out: ideas from fpvDROID by Auburn, written anew here
+- [mishanw](https://github.com/mishanw): the cross-colour filter (PR 87), bursts in a weak picture (PR 96)
+- Auburn: following NTSC's colour burst over lines with a Kalman filter, finding a weak signal's fields by their half lines, and averaging weak colour before faint colour is taken out: ideas from fpvDROID by Auburn, written anew here; the grain filter
 
 Thank you also to everyone who tested the mod, reported problems and shared ideas.
 

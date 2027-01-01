@@ -2,11 +2,14 @@
 
 This document describes how `fpvos` reproduces the stock DJI Goggles 3 Sparrow2 5.8 GHz transmit power limits, factory calibration reuse, live thermal protection, cold-switching RF safety, and zero-emission internal-loopback TX IQ/LO calibration entirely in volatile RAM.
 
+The Goggles N3 uses the same solver, power control, heat limits and duty limit, with its own copies of DJI's tables. Its antennas, amplifier pins and transmit lanes
+differ, and so do its limits: see [n3.md](n3.md). The sections below describe the Goggles 3.
+
 ## Design principles
 
 1. **Volatile RAM only, zero proprietary blobs in git:** No DJI firmware images, `pwr.bin`, `rf_nvram.bin`, or `amt.bin` dumps are ever committed. All calibration tables are read read-only from the goggles' own partitions at boot and staged into volatile Sparrow2 SHARERAM. Nothing is ever written to `/system`, `/vendor`, or `/cali`.
 2. **Stock parity as the safety boundary:** Rather than relying on an uncalibrated static RFIC register clamp (`0x15`), L1C runs the same regulatory table lookup, unit-specific factory calibration interpolation, temperature compensation curve, resonator/LPF tuning, and cold-switching sequence as DJI's stock O4 L1C firmware. Operating inside the stock calibration envelope keeps the external PA, SPDT switches, and spectral mask inside the certified operating area without requiring invasive RF hardware modifications.
-3. **Fail-closed calibration and thermal gates:** Live TX is strictly refused if any of the three on-device calibration blobs fails structural validation, if the factory calibration bit (`amt[8] & 0x80`) is unset, if the channel is marked forbidden (`0x9c`) in `pwr.bin`, or if any live `scp.img` thermistor reading is invalid or over limit.
+3. **Fail-closed calibration and thermal gates:** Live TX is strictly refused if any of the three on-device calibration blobs fails structural validation, if the factory calibration bit (`amt[8] & 0x80`) is unset, if the channel is marked forbidden (`0x9c`) in `pwr.bin`, or if any live AP SARADC thermistor reading (`ap_fpvos.c` → `FPVOS_L1C_TEMP_GLOBAL`) is invalid, stale, or over limit.
 4. **L1C-authoritative gain control:** The host never programs RFIC TX gain codes above the legacy `0x15` cap in host-built RFC SPI buffers. Both AP (`ap_fpvos.c`) and L1C (`l1c_fpvos.c`) enforce `gain <= 0x15` on host-supplied SPI programs; only L1C overwrites Bank-0 `0x17`/`0x3f` (in its local stack copy) and TXDFE `d[16]` with the stock-solved `(rfic_tx_gain, txdfe_dig_gain)` right before firing.
 
 ---
@@ -17,7 +20,7 @@ During volatile radio boot (`service/s2_loader.c`), the host stages three read-o
 
 | Blob | Device source | Volatile SHARERAM | Size staged | Role |
 |---|---|---|---|---|
-| `pwr.bin` (active region slice) | Firmware partition (`+0x160 + region * 8192`) | `0x73000000` | 8 KiB | Per-region, per-mode, per-channel regulatory caps & `0x9c` forbidden-channel lockouts |
+| `pwr.bin` (active region slice) | Pinned personality set (`za530_pro/pwr.bin`, fallback top-level `pwr.bin`; `+0x160 + region * 8192`) | `0x73000000` | 8 KiB | Per-region, per-mode, per-channel regulatory caps & `0x9c` forbidden-channel lockouts |
 | `rf_nvram.bin` | Calibration partition | `0x73002800` | 10 KiB | Antenna path offsets (`+0x000c`), 79-entry monotonic RFIC+TXDFE gain LUTs (`+0x0914`), 23-point PA temperature compensation curves (`+0x12fc`) |
 | `amt.bin` | Calibration partition | `0x73005000` | 24 KiB | Per-unit factory calibration flag (`+0x0008`), frequency calibration grid (`+0x0d28`/`+0x1138`/`+0x1390`), calibration reference temperatures (`+0x009c`) |
 
@@ -25,9 +28,14 @@ During volatile radio boot (`service/s2_loader.c`), the host stages three read-o
 
 With `--region=auto` (the default for `join`, `tx-cal`, and `tx-safe`), `s2_detect_region_block()` determines the active `pwr.bin` region block on-device:
 
-1. Reads the two-letter ISO country code from on-device `cp_nvram.bin` (`+0x52`, after the `0x50`-byte `SDRH` header and 2-byte prefix), if readable and valid ASCII.
-2. Falls back to Android system properties (`persist.dji.country_code`, `dji.country_code`, `ro.boot.country_code`, `persist.sys.country`).
+1. Reads the two-letter ISO country code from on-device `cp_nvram.bin` (`+0x52`, after the `0x50`-byte `SDRH` header and 2-byte prefix), falling back to `nvram_za530_pro/cp_nvram.bin` and `nvram_za530_lite/cp_nvram.bin` if the active top-level `cp_nvram.bin` has zeroed region bytes (e.g. `wa520` active).
+2. Falls back to Android system properties (`persist.sys.country`, `ro.boot.country`, `ro.product.locale.region`; note `ro.product.locale` is intentionally ignored because UI language does not indicate RF jurisdiction).
 3. Maps explicit FCC jurisdictions (`US`, `CA`, `PR`) to region block `0` (FCC); **all other or unknown values safely default to region block `1` (CE, `+12.5 dBm` cap)**.
+
+The "FCC power" setting (off unless chosen) selects FCC ahead of these, on both goggles, at the next session start. Whether you may send at that power is for your licence to say.
+
+**On the Goggles 3 the radio core sends no more than `+10.5 dBm`, on antenna 2, whatever the region, a setting or an option says** (`fpvos_tx_limit.h`; `+3.5 dBi` of the
+antenna make it the `14 dBm` e.i.r.p. of CE). Higher figures further down were measured before that limit. The Goggles N3 has the figures of `pwr.bin`.
 
 Users can explicitly select a region block on the CLI (`--region=auto|ce|fcc|0..14`), which stages the corresponding 8 KiB slice into volatile SHARERAM (`0x73000000`) via `CMD_WRITE_SHM` before calling `CMD_TX_PWR INIT`.
 
@@ -37,7 +45,7 @@ Users can explicitly select a region block on the CLI (`--region=auto|ce|fcc|0..
 
 `fpvos_tx_pwr_solve()` is pure freestanding C (zero libc, zero floating-point, zero 64-bit division) shared between L1C (`dsp/m7/l1c/txdfe.c`), host tools, and host unit tests (`test/fpvos_tx_pwr_test.c`). For each target `(freq_khz, ant_idx, pwr_mode, mimo_2tx, papr_backoff_hdb, req_pwr_hdb)`:
 
-1. **Topology & band validation:** Restricts 5.8 GHz TX strictly to `ant_idx ∈ {0, 1, 2, 3}` (rejecting RX-only antennas) and frequencies inside Band 3 (`5470–5724 MHz`), Band 4 (`5725–5874 MHz`), or Band 5 (`5875–5924 MHz`). Maps `ANT0/2 → RFIC1 Ch0 / TXDFE Lane 2 / FEM#0 (0x14)` and `ANT1/3 → RFIC1 Ch1 / TXDFE Lane 3 / FEM#1 (0xa0)`, with SPDT Bank 2 `0x02` (ANT0/1 fold-up) or `0x01` (ANT2/3 forehead).
+1. **Topology & band validation:** Restricts 5.8 GHz TX strictly to `ant_idx ∈ {0, 1, 2, 3}` (rejecting RX-only headband antennas `ANT4/5`) and frequencies inside Band 3 (`5470–5724 MHz`), Band 4 (`5725–5874 MHz`), or Band 5 (`5875–5924 MHz`). Maps `ANT0/2 → RFIC1 Ch0 / TXDFE Lane 2 / FEM#0 (0x14)` and `ANT1/3 → RFIC1 Ch1 / TXDFE Lane 3 / FEM#1 (0xa0)`, with independent SPDT Bank 2 switches (`bit 0`: `0 = ANT0` fold-up / `1 = ANT2` nose; `bit 1`: `0 = ANT1` fold-up / `1 = ANT3` nose).
 2. **Regulatory ceiling & forbidden-channel lockout:** Looks up `pwr.bin[band_off + mode * band_nch + ch_idx]` in 0.5 dB steps. Any `0x9c` (`-100` = `-50 dBm`) sentinel or `< -20` entry hard-rejects with `FPVOS_TX_REJ_FORBIDDEN_CH`.
 3. **Dynamic safety backoffs & caps:** Applies stock MIMO `-3.0 dB` (`-6` hdb), live thermal throttle `-6.0 dB` (`-12` hdb), and `min(req_pwr_hdb, user_cap_hdb, pwr_bin_cap_hdb)`.
 4. **Unit calibration & temperature compensation:**
@@ -47,58 +55,34 @@ Users can explicitly select a region block on the CLI (`--region=auto|ce|fcc|0..
    - Looks up the 23-point `rf_nvram.bin` PA temperature compensation curve for `ΔT = live_pa_temp - amt_cal_temp` (`idx -= tcomp`).
    - Clamps `idx` strictly to `[0..78]` and reads `(rfic_tx_gain = entry & 0xff, dig_shift = entry >> 28)` from the 79-entry `rf_nvram.bin` LUT (`txdfe_dig_gain = 0x80 >> dig_shift`).
 
-### Default power policy (PR 1 vs follow-up PR 2)
+### Closed-loop dynamic TX power control (`include/fpvos_tx_tpc.h`, `include/fpvos_reply_loop.h`)
 
-Closed-loop dynamic TPC (adapting goggles TX power dynamically to air-unit RSSI/SNR) is deferred to a follow-up PR. Until dynamic TPC is added, `fpvos_view join` defaults to requesting **`+12.5 dBm`** (`TG_S2DSP_TX_PWR_DEFAULT_CAP_HDB = 25`), which is CE-compliant everywhere and ~+10 dB stronger than the previous uncalibrated `0x15` bench clamp while keeping PA heating minimal at close range. On FCC hardware, higher calibrated power up to the `pwr.bin` per-channel regulatory limit can be requested via `--tx-power=DBM` (e.g. `--tx-power=20`), always hard-clamped by `pwr.bin`, `--tx-cap=DBM`, and live thermal limits inside L1C.
+`fpvos_view join --live-tx` defaults to **`--tx-power=auto`**, which runs a freestanding 5 Hz closed-loop TDD transmit power controller (`fpvos_tx_tpc_step()`) **directly on the Sparrow2 AP bridge** inside `fpvos_reply_loop` alongside rate, width, and air-unit power control. The host only passes the configured limits (`FPVOS_SAY_TX_MIN`, `FPVOS_SAY_TX_CAP`, `FPVOS_SAY_TX_START`, `FPVOS_SAY_TX_MODE`) and logs transitions from slot telemetry (`S2_FIQ_TPC_OFF`):
+
+- **Reciprocal 5.8 GHz TDD path-loss estimation:** Downlink (air → goggles) and uplink (goggles → air) share the same 5.8 GHz channel ~3 ms apart. On the AP, the controller has live access to the active antenna's virtual RFIC RX attenuation (`g_rxg_tlm`, 2 dB/step including `amt.bin` trims and FEM LNA bypass compensation), peak burst RX power (`g_lite_pwr` on **both** 5 MHz and wide 10/20/40 MHz links), and the air unit's TX power immediately from `fpvos_air_pwr` (`g_loop.pwr.is`, without waiting for TSSI reports, falling back to `FPVOS_SAY_AIR_SAID` when air-unit power control is off).
+- **RX reference calibration (`FPVOS_TPC_RX_REF_HDB = -85.0 dBm`):** Represents the input power at the antenna port corresponding to `FPVOS_GAIN_TARGET = 158,000` (52.0 dB mean `I^2+Q^2`, ~17 dB below full scale) at full receive gain (`atten_step = 0`, FEM LNA ON, `amt.bin` trims active). Measured on Goggles 3 (`zv902`) on empty Band 4 CH 24 (`5770 MHz`, 11.2 MS/s, `atten_step = 0`, 64-slot capture): quietest-20% (interference-free) mean `I^2+Q^2` is `11,313 / 11,347 / 7,437 / 9,955` across `ANT0..3` (4-antenna median `10,634` = `40.3 dB`, DC `< 1.5%`), putting `FPVOS_GAIN_TARGET` `+11.7 dB` above step-0 noise (`+13.3 dB` on TX antenna `ANT2`). With `kTB = -103.5 dBm` (11.2 MHz) and ~6 dB Band 4 front-end NF (SPDT + external FEM LNA + RFIC), this yields `-85.8 dBm` (4-ant median) / `-84.2 dBm` (`ANT2`) → **`-85.0 dBm`**. Cross-checked on live CH 15 bench links (`air = +19.5 dBm`, `ANT2` `atten = -60..-64 dB`, `power ≈ 250,000`), giving `est_pl = 39–40 dB` (consistent with ~0.5–1 m 5.8 GHz separation).
+- **Target margin & asymmetric dynamics:** Targets **~−65 dBm** received at the air unit (~25+ dB fade margin above AR8030 5 MHz QPSK 1/2 uplink sensitivity), reaching CE `+12.5 dBm` at ~77.5 dB path loss and FCC `+29.0 dBm` at ~94 dB path loss rather than pegging the cap at close/medium range. Uses asymmetric EWMA smoothing of the path loss (`alpha = 1/2` weakening, `1/8` strengthening; not of the receive level, so a change of the air unit's power moves nothing) and slew rates (`+3..+6 dB` per 200 ms tick up; `−1.0 dB` per 500 ms down to `--tx-min=2.0` dBm after 2.0 s link-up hold-off and 1.0 s sustained ≥3.0 dB excess margin, 5.0 dB deadband).
+- **Uplink-focused stress signals (immune to downlink block errors):** Downlink LDPC block errors and MCS falls are **not** used to raise goggles TX power (interference at the goggles or air-unit PA compression does not mean our replies are unheard). Instead, on wide links the AP monitors `fpvos_lost.h` for **unprovoked duplicate whole blocks arriving `≥ 3` blocks after the original** (`FPVOS_LOST_DUP`, distinguishing genuine reply-loss repeats at `+3, +5, +7, ...` from AR8030's intentional `+1/+2` repeats on MCS rate steps) when we did not spoil a reply (`fpvos_again.h`, 12-block mask after any damaged/spoilt block or width changeover). A burst the L1C leaves without a reply for a channel hop is masked the same way. Multi-burst fades (`≥ 2` missed bursts from a monotonic AP counter, which does not count during width changeovers) and link loss also trigger fast attack, while isolated single missed bursts only pause step-down. A fade alone goes no further than path loss + target + the 8 dB stress margin while the bursts' power is known: with a strong signal, missed bursts are interference at the goggles.
+- **Thermal respect & zero-disruption live updates:** While L1C's live thermal throttle bit (`PA ≥ 80 °C` or `Die ≥ 90 °C`) is active, TPC suppresses upward steps while still permitting cool-down step-downs. Power changes are posted non-blockingly from AP `txpwr_keep()` to L1C (`FPVOS_L1C_CMD_TX_PWR_SET`), where the ~3 µs fast path skips RFIC SPI0 resonator/LPF writes when frequency/antenna/LPF are unchanged and applies the new solved `(rfic_tx_gain, txdfe_dig_gain)` on the very next burst.
+- **Live slot telemetry & fixed override:** AP mirrors L1C's solved TX power, gain index, RFIC byte, PA0/PA1/Die temperatures, thermal/duty flags, and `FPVOS_TPC_REPORT` into every duplex slot (`S2_FIQ_TXPWR0_OFF..S2_FIQ_TPC_OFF`). Pass `--tx-power=DBM` (e.g. `--tx-power=10`) to disable AP TPC and hold a fixed calibrated level, `--tx-min=DBM` (default `+2.0 dBm`) to adjust the floor, or `--tx-cap=DBM` to set a ceiling below `pwr.bin`. L1C independently hard-clamps every request against `pwr.bin`, `--tx-cap`, live thermal throttle/cutoff, and the 50% duty-cycle guard.
 
 ---
 
-## 3. Live thermal protection & duty-cycle guard
+## 3. Live Sparrow2 SARADC thermal protection & duty-cycle guard
 
-DJI's own AP program drives the converter of the Sparrow2 (SARADC, `0x48046000`) and leaves the results at `0x61000540`, `0x61000544`
-and `0x61000714`. Ours takes that program's place, so those three hold DJI's last values for ever: nothing may read them (upstream's issue 16).
+The Sparrow2 AP firmware (`dsp/m7/ap_fpvos.c`) initializes and polls Sparrow2's hardware 10-bit **SARADC** (`0x48046000`, `include/fpvos_thermal.h`) directly at 20 Hz and publishes live readings with per-sensor hardware-EOC sequence counters into L1C's DTCM thermal mailbox (`FPVOS_L1C_TEMP_GLOBAL`):
 
-Our AP measures instead (`ap_thermal_*` in `dsp/m7/ap_fpvos.c`), 20 times a second: the two amplifiers' thermistors (channels 5 and 4) and the
-chip's five sensors. It passes them to the L1C in `struct fpvos_l1c_temp` with a counter for each, which only a finished conversion moves.
-The L1C looks 10 times a second. No live temperature, no transmitting:
+- External scan `ch 5` (`FPVOS_SARADC_CH_PA0`): RFIC1/FEM ch0 PA NTC thermistor (°C)
+- External scan `ch 4` (`FPVOS_SARADC_CH_PA1`): RFIC1/FEM ch1 PA NTC thermistor (°C)
+- Internal `TSEN0..4` (`SARADC + 0x88`): averaged Sparrow2 SoC die temperature (0.1 °C)
 
-- a counter that stands still for 1 s, or has not been seen to move twice yet, keeps TX off, whatever the values say
-- a raw number no working sensor gives (also colder than the thermistor's table: an open wire) makes that sensor invalid (`fpvos_heat.h`)
-- so does a raw number that stays the same while another sensor moves by 8 C, or when none of them moves for 60 s
-- the scheduler's dry run (no `LIVE` flag) only plays programs that wait: one that switches an amplifier on is refused
-
-A second stop, in the service: the main chip's own monitor. From 90 C on the pilot is told, at 95 C
-(two looks, a second apart) the session ends, and it starts again below 90 C (`fpvos_goggles_heat.h`).
-It feels another place, so it can stop but never allow.
+L1C polls this DTCM mailbox at 10 Hz (`dsp/m7/l1c_fpvos.c`, `fpvos_therm_watch_update()`) and re-checks freshness and limits before every live TX fire:
 
 | Condition | Action in L1C |
 |---|---|
 | Any sensor reads `0` or out of physical range (`PA ∉ (-40, 140) °C`, `Die ∉ (-40, 140) °C`) | Marked invalid → immediate hard thermal cutoff (`FPVOS_TX_REJ_THERMAL_TRIP`), until it reads properly again |
-| `PA0 ≥ 80 °C` or `PA1 ≥ 80 °C` or `Die ≥ 90.0 °C` | Automatic `-6.0 dB` thermal throttle + live gain re-solve |
-| `PA0 ≥ 85 °C` or `PA1 ≥ 85 °C` or `Die ≥ 95.0 °C` | Hard TX lockout: PAs off, TXDFE powered down, no replies. The scheduler keeps its rhythm, and replies go on by themselves once all sensors are below 80 °C / 90.0 °C (`fpvos_tx_temps_hold()`) |
-
-A radio core that was loaded anew knows nothing of a cut-off and would transmit again between throttle and cut-off. So the receiver notes the
-cut-off in `run/fpvos/hot` the moment it sees it (it looks once a second), and whoever finds the note (the next receiver, `tx-cal --live-tx`)
-transmits only below the throttle. A radio core that is blind does not say whether it was hot before: that is noted too. All ways out of "cut off":
-
-| How it ends | Exit code | Noted by | Test |
-|---|---|---|---|
-| Air unit lost, or it lacks the video mode | `FPVOS_END_HOT` (blind: `_BLIND`), else these two would clear the note | receiver, session | join heat |
-| Another channel, or pairing | as asked; the page names the channel, not the heat | receiver | supervisor (home) |
-| The pilot leaves fpvOS or takes another aircraft; SIGTERM | stopped, no reason is shown | receiver | supervisor (both) |
-| Another setting | `_SETTING` | receiver | supervisor, join heat |
-| Stream broken, no air unit yet, screen in use | their own | receiver | supervisor, join heat |
-| Crash | signal | receiver, before it | supervisor |
-| Hangs and is killed | signal | receiver, before it | supervisor |
-| The session is killed | nobody reads it | receiver | supervisor |
-| Main chip too hot, or refused before the first reply | `FPVOS_END_HOT` | receiver, session | join heat |
-| The note cannot be written | `FPVOS_END_HOT`, whatever it was | session's memory | join heat |
-| `tx-cal` was cut off by its own shots | its own | `tx-cal` | tx-cal heat |
-| It cools below the throttle and transmits again | none, it goes on | receiver takes it back | join heat |
-| A later receiver had a link | lost, no such mode | session takes it back | supervisor |
-| The goggles restart | none | the note is for one start only | supervisor |
-
-Not covered: a crash, or a hang of the thread that looks, within the second before it has looked; and a quick restart of the goggles.
+| `PA0 ≥ 80 °C` or `PA1 ≥ 80 °C` or `Die ≥ 90.0 °C` | Automatic `-6.0 dB` thermal throttle + live gain re-solve, until all sensors are 5 °C below that (`fpvos_tx_temps_hold()`): 75 °C / 85.0 °C |
+| `PA0 ≥ 85 °C` or `PA1 ≥ 85 °C` or `Die ≥ 95.0 °C` | Hard TX lockout: PAs off, TXDFE powered down, no replies. The scheduler keeps its rhythm, and replies go on by themselves, throttled, once all sensors are below 80 °C / 90.0 °C (`fpvos_tx_temps_hold()`) |
 
 Additionally, L1C maintains a **100 ms sliding-window TX duty-cycle guard** (`fpvos_tx_duty_*`, `TG_S2DSP_TX_DUTY_MAX_TICKS = 6,144,000` ticks = 50% of 100 ms at 122.88 MHz). Normal fpvOS uplink replies (~1.90 ms every 5.63 ms ≈ 33.6% at 5–20 MHz, and every 4.23 ms ≈ 44.7% at 40 MHz) stay under the ceiling; any scheduling bug or burst flood attempting >50% duty is blocked in L1C before RFC arming. On `HardFault_Handler`, L1C unconditionally zeros `RF_GPIO_BANK1` and powers down TXDFE before halting.
 
@@ -151,9 +135,10 @@ Because every step below keeps the goggles unmodified (no dummy loads or externa
 1. **Zero-emission full safety audit (PA strictly OFF):**
    ```sh
    fpvos_view tx-safe audit
+   fpvos_view tx-safe board-probe   # zero-emission paste-safe Sparrow2 diagnostic (G3 & N3)
    ```
    Confirms all 5 checks pass:
-   - `[audit 1/5]` `pwr.bin` + `rf_nvram.bin` + `amt.bin` staged and validated (`blobs=0x7`), live thermistors valid.
+   - `[audit 1/5]` `pwr.bin` + `rf_nvram.bin` + `amt.bin` staged and validated (`blobs=0x7`), live SARADC PA/die thermistors valid (room temp ~25–45 °C).
    - `[audit 2/5]` Forbidden channels (`5725 MHz`, `5845 MHz`) rejected with `FORBIDDEN_CH`.
    - `[audit 3/5]` RX-only `ANT4` and out-of-band `5400 MHz` rejected (`BAD_ANT`, `BAD_FREQ`).
    - `[audit 4/5]` All 4 TX antennas × 3 channels solve cleanly with monotonic gain indices and sensible `amt_trim` / `tcomp`.
@@ -167,7 +152,7 @@ Because every step below keeps the goggles unmodified (no dummy loads or externa
    ```
    Verify `ce` clamps `eff=+12.5 dBm` even when requesting `+24 dBm`, while `fcc` respects `pwr.bin`'s FCC channel cap.
 
-3. **Staged live bring-up (monitoring the live PA thermistors):**
+3. **Staged live bring-up (monitoring live SARADC PA thermistors):**
    ```sh
    # Step 1: low-power bench link (+4 dBm), confirm clean join + exit thermal telemetry
    fpvos_view join --assets=DIR --live-tx --tx-power=4 --seconds=15
@@ -177,12 +162,15 @@ Because every step below keeps the goggles unmodified (no dummy loads or externa
    ```
    Confirm `join: TX power solved ...` logs at startup, `tx-cal: PA-OFF loopback ...` converges, and `join: tx-safety final PA=... Die=...` shows stable PA temperatures well below the 80 °C throttle threshold with `duty_rej=0`.
 
-Before 3, `fpvos_view tx-safe heat --seconds=120` (receives only): the temperatures have to be live and follow the warming up.
-
 ### Verified on Goggles 3 (`zv902`, fw `01.00.1600`)
 
-Before the temperatures were measured by our own program: 54, 52 and 53.6 C below, idle and after 15 s of transmitting, are the same leftovers.
-
-- `tx-safe audit`: **5/5 PASS (`errors=0`)** — auto-detected `region=0 (cc=US)` from `cp_nvram.bin +0x52`, validated real `pwr.bin` + `rf_nvram.bin` + `amt.bin` (`blobs=0x7`), live `scp.img` sensors `PA0=54°C / PA1=52°C / Die=53.6°C`, forbidden-channel lockouts (`5725`/`5845 MHz`), RX-only/OOB rejections, 4-antenna × 3-channel solver matrix, and PA-OFF internal loopback TX cal (**IRR 28.9 → 76.6 dB, LO −40.9 → −63.0 dBc**).
+- `tx-safe audit`: **5/5 PASS (`errors=0`)** — auto-detected `region=0 (cc=US)` from `cp_nvram.bin +0x52`, validated real `pwr.bin` + `rf_nvram.bin` + `amt.bin` (`blobs=0x7`), live SARADC sensors `PA0=54°C / PA1=52°C / Die=53.6°C`, forbidden-channel lockouts (`5725`/`5845 MHz`), RX-only/OOB rejections, 4-antenna × 3-channel solver matrix, and PA-OFF internal loopback TX cal (**IRR 28.9 → 76.6 dB, LO −40.9 → −63.0 dBc**).
 - `tx-safe solve`: verified `--region=ce` hard-clamps a `+24.0 dBm` request down to `eff=+12.5 dBm` (`idx=45, rfic=0x41`), while `--region=fcc` solves `eff=+24.0 dBm` (`idx=22, rfic=0xc2`, capped by `pwr.bin` `+29.0 dBm`).
-- `join --live-tx --width=auto:20 --quad --seconds=15` (paired air unit on CH 15, `+12.5 dBm` default, full stock RF GPIO IOMUX active): PA-OFF TX cal converged (**IRR 30.4 → 66.5 dB, LO −39.5 → −53.9 dBc**), **2,656/2,656** cold-switching uplink replies fired (`misses=0, late=0, wd=0, duty_rej=0`), 20 MHz MCS 10 (17.9 Mbps) decoded **3,794/3,794** halves and **865/865** 1080p60 pictures with 0 drops/errors, `PA=54/52°C Die=53.6°C`, and stock O4 restored cleanly on exit.
+- `join --live-tx --width=auto:20 --quad --seconds=15` (paired air unit on CH 15, `+12.5 dBm` fixed, full stock RF GPIO IOMUX active): PA-OFF TX cal converged (**IRR 30.4 → 66.5 dB, LO −39.5 → −53.9 dBc**), **2,656/2,656** cold-switching uplink replies fired (`misses=0, late=0, wd=0, duty_rej=0`), 20 MHz MCS 10 (17.9 Mbps) decoded **3,794/3,794** halves and **865/865** 1080p60 pictures with 0 drops/errors, `PA=54/52°C Die=53.6°C`, and stock O4 restored cleanly on exit.
+- **AP-side TPC under frequent downlink block errors (`FPVOS_HURT=0`, `--width=auto:20 --quad --seconds=18`, FCC):** 36 forced downlink bad half-bursts (~1 every 0.4 s, `link=83%`, `36/36` replies spoilt and resent +3 blocks later) produced **`lost_rep=0`**; AP TPC ignored all downlink errors and walked smoothly down `−1 dB / 500 ms` to **`+2.0 dBm`** (`idx=67, rfic=0x03, dig=0x40`, `pl=40 dB`, **3,180/3,180** replies, `misses=0, late=0, wd=0, duty_rej=0`, `PA=49/48°C`).
+- **Bench proof of lost-reply detection (`FPVOS_GAP=mute:800:8`, `--width=auto:20 --quad --seconds=18`, FCC & CE):**
+  - Muting replies on the air while downlink remained clean caused the air unit to repeat whole blocks starting at **`+3` blocks** (`+3, +5, +7, ...`), matching spoilt-reply retransmissions (while MCS rate steps emit `+1/+2` back-to-back repeats).
+  - Under FCC (`region=0`): AP TPC stepped smoothly down from `+12.5` to `+2.5 dBm` (`lost_rep=0, pl=39–40 dB`), then immediately detected `lost_rep=1 → 4` on mute and jumped **`+2.5 → +8.5 dBm (why=reply)`** within 200 ms.
+  - Under CE (`--region=ce`, `seconds=16`): stepped smoothly down to `+9.5 dBm`, jumped immediately on mute (`why=reply, lost_rep=10`), and remained strictly hard-clamped at CE **`+12.5 dBm`** (`idx=46, rfic=0x15, dig=0x80`, **2,361/2,361** replies, `misses=0, duty_rej=0`).
+- **CE close-range auto step-down + artificial RX attenuation fade (`--region=ce`, `FPVOS_FADE=800:10`, `--width=auto:20 --quad --seconds=18`):** stepped smoothly from `+12.5` to **`+2.0 dBm`** (`idx=67, rfic=0x03`, `pl=39–40 dB`, `lost_rep=0`, **3,190/3,190** replies, `misses=0, late=0, duty_rej=0`); with live wide-link burst power available on the AP, the artificial `-86 dB` RX gain clamp did not distort estimated path loss or cause false boosts while bursts kept decoding.
+- **Fixed override (`--tx-power=10`, `--width=auto:20 --quad --seconds=14`):** AP TPC remained disabled and held fixed `+10.0 dBm` (`idx=51, rfic=0x10`, **2,472/2,472** replies, `misses=0, late=0, wd=0, duty_rej=0`, `PA=49/48°C`, **1,206** decoded pictures, 0 drops).

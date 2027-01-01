@@ -5,8 +5,8 @@ use std::process::{Command, Stdio};
 use home_pages::home::Place;
 use home_pages::power::Do;
 use home_pages::scan::cut;
-use home_pages::{health, notes};
-use home_ui::contract::{FILE_DISABLED, FILE_STOP_REQ, FILE_TGD, PATH_RUN, PATH_STATE};
+use home_pages::{health, notes, plugins};
+use home_ui::contract::{FILE_DISABLED, FILE_STOP_REQ, FILE_SWITCH_REQ, FILE_TGD, PATH_RUN, PATH_STATE};
 use home_ui::tg;
 
 use crate::App;
@@ -67,6 +67,15 @@ impl App {
             Do::Dji | Do::DjiAlways if request(PATH_RUN, FILE_STOP_REQ, "stop\n") => "Starting DJI system",
             Do::Dji => "Not stopped",
             Do::DjiAlways => "Off after next restart",
+            // tgd takes it as after an install: the same version once more, and the plugins of now
+            Do::Plugins if self.is_busy() => "Stop the receiver first",
+            Do::Plugins if self.bar.recorder.somebody_records() => "Stop recording first",
+            Do::Plugins if !tg::session_runs() || !plugins::begins() => "Restart failed",
+            Do::Plugins if request(PATH_RUN, FILE_SWITCH_REQ, "switch\n") => "Restarting screen",
+            Do::Plugins => {
+                plugins::stays();
+                "Restart failed"
+            }
         };
         said.into()
     }
@@ -78,11 +87,9 @@ impl App {
     }
 
     pub(crate) fn power(&mut self, what: Do) {
-        // grant() has refused it already
-        if self.remote.acts(self.now) {
-            return;
-        }
-        let (armed, now) = (self.says_armed(), self.stands());
+        self.web_settles();
+        // who is logged in has answered the question, and is not refused
+        let (armed, now) = (!self.is_of_the_known() && self.says_armed(), self.stands());
         if !armed && now.is_new(self.asked) {
             (self.asked, self.sel) = (now, 0);
             return;

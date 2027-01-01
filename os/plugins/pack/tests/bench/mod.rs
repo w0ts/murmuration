@@ -33,15 +33,19 @@ impl Bench {
             fs::write(plugins.join(format!("{id}.json")), info.stdout).unwrap();
         }
         prepare(&dir);
+        let core = Self::open(&dir);
+        Bench { dir, core }
+    }
+    /// As after the goggles were off.
+    pub fn open(dir: &Path) -> Supervisor {
         let places = Places {
-            plugins,
+            plugins: dir.join("plugins"),
             pack: PACK.into(),
             choices: dir.join("choices.json"),
             folders: dir.join("run"),
             errors: None,
         };
-        let core = Supervisor::open(places, LIMITS).unwrap();
-        Bench { dir, core }
+        Supervisor::open(places, LIMITS).unwrap()
     }
     pub fn phase(&self, id: &str) -> Phase {
         self.core.view().find(|p| p.id == id).unwrap().phase.clone()

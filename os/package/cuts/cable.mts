@@ -61,7 +61,7 @@ export async function pulled(o: Pull): Promise<{ key: string; odd: boolean }> {
   const { d, known, version } = o, [at, much] = o.key.split(" "), size = version.plan.files.reduce((sum, f) => sum + f.data.length, 0);
   copyAll(o.from, d);
   fs.writeFileSync(join(d, "data/tinkerglass/state/usb_mode"), "off\n");
-  const c = new Cable(d); c.env = { TG_TEST_HEALTH_MS: "300", TG_TEST_BYPASS_MS: "50" };
+  const c = new Cable(d); c.env = { TG_TEST_HEALTH_MS: "300", TG_TEST_SET_LASTED_MS: "0", TG_TEST_BYPASS_MS: "50" };
   await connected(c);
   let wasPulled = false;
   const first = await updated(c, o, (s) => {

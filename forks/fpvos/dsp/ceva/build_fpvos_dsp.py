@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-2.0-or-later
+#
+# Parts of this file are derived from fpvDROID (https://github.com/apoorv1in/fpvDROID): the places and signs of
+# the pilots, from native/ar8030/phy.cpp.
+# Copyright (C) 2026 apoorv1in and the fpvDROID contributors.
+# Those parts are free software under the GNU General Public License, version 2 or (at your option) any later
+# version, and come WITHOUT ANY WARRANTY. This mod uses them under version 3; see LICENSES/GPL-3.0-only.txt.
+# Changed for this mod since 2026-12-23.
 """
 build_fpvos_dsp.py: our own image for the Sparrow2 radio DSP (assets/fpvos_dsp_boot.bin, assets/fpvos_dsp.bin).
 
@@ -314,11 +321,10 @@ def emit_sub_pick_even(a: ca.CevaAsm, label: str, src: int, dst: int, nbytes: in
     a.vtransdw("vi7", "vi4", "vi5", "vi6", 6, "vi10", "vo0", 1)
     a.nop(1)
     a.vstdw("vi8", 2, mode="s0")
+    a.label(f"{label}_end")
     a.vstdw("vi9", 2, mode="s0")
     a.vstdw("vi10", 2, mode="s0")
-    a.label(f"{label}_end")
     a.vstdw("vo0", 2, mode="s0")
-    a.nop(2)
     a.ret()
     a.nop(2)
 
@@ -487,9 +493,9 @@ def times_rows(a: ca.CevaAsm, label: str, by: int | None, n: int = ROW_VECS) -> 
         a.pkt(ca.enc_va_vmpyxp_conj("vi1", "vi9", "vi5"), ca.enc_vlddw(0, "vi2", mode="s0", unit=0))
         a.vmpyxp_conj("vi2", "vi9", "vi6")
         a.nop(1)
+        a.label(f"{label}_end")
         a.vstdw("vi4", 2, mode="s0")
         a.vstdw("vi5", 2, mode="s0")
-        a.label(f"{label}_end")
         a.vstdw("vi6", 2, mode="s0")
     else:
         a.pkt(ca.enc_vlddw(0, "vi0", mode="s0", unit=0), ca.enc_vlddw(1, "vi3", mode="s0", unit=1))
@@ -499,11 +505,10 @@ def times_rows(a: ca.CevaAsm, label: str, by: int | None, n: int = ROW_VECS) -> 
         a.vmpyxp_conj("vi1", "vi4", "vi7")
         a.vmpyxp_conj("vi2", "vi5", "vi8")
         a.vstdw("vi6", 2, mode="s0")
+        a.label(f"{label}_end")
         a.nop(1)
         a.vstdw("vi7", 2, mode="s0")
-        a.label(f"{label}_end")
         a.vstdw("vi8", 2, mode="s0")
-    a.nop(2)
 
 
 def emit_smooth(a: ca.CevaAsm, label: str, dst: int, src: int = SUM, vecs: int = ROW_VECS) -> None:
@@ -547,6 +552,7 @@ def emit_smooth(a: ca.CevaAsm, label: str, dst: int, src: int = SUM, vecs: int =
         k = ldpc.Sched(words_kernel.free(*weights))
         k.beside = True
         k.end = end_lbl
+        k.loop_tail = True
         for _ in range(3):
             body(k)
         best = None
@@ -559,18 +565,20 @@ def emit_smooth(a: ca.CevaAsm, label: str, dst: int, src: int = SUM, vecs: int =
                     continue
                 finally:
                     k.ops = ops_bak
-                if best is None or cnt < best[0]:
-                    best = (cnt, seed, keep)
+                eff = cnt if k.used_tail else cnt + 2
+                if best is None or eff < best[0]:
+                    best = (eff, seed, keep)
         k.run(a, *best[1:])
-        a.nop(2)
+        if not k.used_tail:
+            a.nop(2)
 
 
 def emit_sums(a: ca.CevaAsm, label: str, src: list[int], body, n: int = ROW_VECS, tmp: int = SUMS) -> None:
     """a4, a5: the sums of the low and of the high halves of what body makes in vi2 of the rows at `src`. tmp: two vectors."""
     a.vmovi(16, 0)
     a.vmovi(-16, 1)
-    a.vxor("vo0", "vo0", "vo0")
-    a.vxor("vo1", "vo1", "vo1")
+    a.vclr("vo0")
+    a.vclr("vo1")
     a.nop(2)
 
     def add() -> None:
@@ -2072,12 +2080,8 @@ def emit_soft_symbol(a: ca.CevaAsm) -> None:
         a.nop(4)
 
     def size() -> None:
-        a.vshiftw("vi0", 2, "vi1")
-        a.nop(3)
-        a.vxor("vi0", "vi1", "vi2")
-        a.nop(2)
-        a.vsub16("vi2", "vi1", "vi2")
-        a.nop(2)
+        a.vabs16("vi0", "vi2")
+        a.nop(4)
 
     emit_sums(a, "slope", [CHAN, CHAN + 4], slope)
     store(a, 4, num(NUM_SLOPE))
@@ -2889,7 +2893,7 @@ def build() -> tuple[bytes, bytes, ca.CevaAsm, list[int], list[int]]:
     words_kernel.emit_subs(a, WORDS)
     assert a.pc <= WIDE_PMEM
     a.labels["wide"] = WIDE_PMEM
-    code, words = a.finalize(align_bytes=32)
+    code, words = a.finalize(align_bytes=32, allow_loop_tail=True)
     # PMEM in pieces of 4 KiB, as the stock loader does
     parts = [(1, PMEM_BASE + o, code[o:o + 4096]) for o in range(0, len(code), 4096)]
     return boot, dsp_container.pack_container(
@@ -2929,7 +2933,7 @@ def verify(a: ca.CevaAsm, words: list[int], boot_words: list[int], image: bytes,
         assert f"0x{ENTRY:08x}" in str(e), e
 
     idle = a.labels["idle"]
-    s = Sim(words, base_addr=PMEM_BASE, strict_timing=True)
+    s = Sim(words, base_addr=PMEM_BASE, strict_timing=True, allow_loop_tail=True)
     for sec in dsp_container.parse_container(image)[0]:
         if sec.sec_type == 2:
             s.load_bytes(sec.dst_addr, sec.payload)

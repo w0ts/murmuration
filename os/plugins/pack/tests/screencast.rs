@@ -97,10 +97,10 @@ impl Ports {
     }
 }
 
-/// Everybody may watch.
+/// Goggles that were in use before there was sharing: every PC gets the camera.
 fn new(name: &str) -> (Bench, Ports) {
     let (mut b, ports) = as_delivered(name);
-    b.core.set("share", "view", "Open").unwrap();
+    b.core.set("share", "before", "on").unwrap();
     (b, ports)
 }
 
@@ -226,27 +226,25 @@ fn a_pc_on_the_network_watches_only_when_it_is_open() {
         pc.hello(1, format, scale);
         pc
     };
-    for (format, scale) in [(H264, 0), (NV12, 4)] {
-        assert_eq!(
-            ask(format, scale).why(),
-            "Password required. Use USB, trusted Wi-Fi or the web page"
-        );
-    }
-    if cfg!(feature = "feed") {
+    let closed = "Password required. Use USB, trusted Wi-Fi or the web page";
+    assert_eq!(ask(NV12, 4).why(), closed);
+    let has_feed = cfg!(feature = "feed");
+    // it has no login: the drone view is all that it can get
+    let menus = "Goggles view: USB or web page with login";
+    let why = if has_feed { closed } else { menus };
+    assert_eq!(ask(H264, 0).why(), why);
+    if has_feed {
         b.core.set("share", "feed", "Off").unwrap();
     }
     let mut near = usb(&b).unwrap();
     near.hello(2, H264, 0);
     near.sees_frames();
     near.quits();
-    b.core.set("share", "view", "Open").unwrap();
-    b.until("open", |b| b.status("share").text == "Open");
+    assert!(b.core.set("share", "view", "Open").is_err());
     waits_at(&mut b, &ports.at());
-    let mut far = ask(H264, 0);
-    far.sees_frames();
+    assert_eq!(ask(H264, 0).why(), menus);
     b.core.set("share", "view", "Off").unwrap();
     b.until("off", |b| b.status("share").text == "Off");
-    assert_eq!(far.why(), "Whole goggles view is off");
     b.off(ID);
     b.until("over", |b| b.phase("share") == Phase::Off);
 }
@@ -271,7 +269,7 @@ fn over_the_network_it_is_found_and_watched_by_one_pc() {
     pc.sees_frames();
     b.until("shown", |b| b.status(ID).detail == "PC 127.0.0.1");
     let mut second = network(&ports.at()).unwrap();
-    second.hello(3, H264, 0);
+    second.hello(3, NV12, 4);
     assert_eq!(second.why(), "In use by another PC");
     pc.sees_frames();
     pc.quits();
@@ -281,7 +279,7 @@ fn over_the_network_it_is_found_and_watched_by_one_pc() {
 fn a_pc_on_usb_closes_the_network_until_it_is_gone() {
     let (mut b, ports) = on("cast-first");
     let mut far = network(&ports.at()).unwrap();
-    far.hello(1, H264, 0);
+    far.hello(1, NV12, 4);
     far.sees_frames();
     // a cable alone, and a request that cannot be, change nothing
     let _silent = usb(&b).unwrap();
@@ -304,7 +302,7 @@ fn a_pc_on_usb_closes_the_network_until_it_is_gone() {
     near.quits();
     waits_at(&mut b, &ports.at());
     let mut far = network(&ports.at()).unwrap();
-    far.hello(5, H264, 0);
+    far.hello(5, NV12, 4);
     far.sees_frames();
     far.quits();
 }
@@ -331,7 +329,7 @@ fn many_questions_do_not_make_as_many_answers() {
 fn it_goes_on_over_usb_without_the_network() {
     let (mut b, ports) = on("cast-gone");
     let mut pc = network(&ports.at()).unwrap();
-    pc.hello(1, H264, 0);
+    pc.hello(1, NV12, 4);
     pc.sees_frames();
     b.core.press("net", "gone");
     waits_on_usb_alone(&mut b);
@@ -405,7 +403,7 @@ fn connections_that_say_nothing_keep_nobody_out() {
     let (_b, ports) = on("cast-silent");
     let _silent: Vec<_> = (0..3).map(|_| network(&ports.at()).unwrap()).collect();
     let mut pc = network(&ports.at()).unwrap();
-    pc.hello(1, H264, 0);
+    pc.hello(1, NV12, 4);
     pc.sees_frames();
     assert!(network(&ports.at()).unwrap().next().is_none(), "no fifth");
     pc.quits();

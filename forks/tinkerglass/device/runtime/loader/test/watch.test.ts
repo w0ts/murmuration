@@ -64,6 +64,15 @@ test("data file written between init and watcher start is delivered once", () =>
   assert.deepEqual(run("data-between"), ["changed 2"]);
 });
 
+test("its files: in the version, and on /data while its module runs", () => {
+  const root = mkdtempSync(join(TMP, "root-")), run = join(root, "data/tinkerglass/run");
+  mkdirSync(run, { recursive: true });
+  const files = () => execFileSync(BIN, [MOD, "files"], { env: { ...process.env, TG_ROOT: root } }).toString().trim();
+  assert.equal(files(), join(root, "vendor/tinkerglass/current/mods/demo"));
+  writeFileSync(join(run, "modules"), "tinkerglass-modules 1\nran set\nmodule demo v1-a runs\n");
+  assert.equal(files(), join(root, "data/tinkerglass/modules/demo/v1-a"));
+});
+
 test("config written inside tg_mod_init triggers one callback after start", () => {
   assert.deepEqual(run("conf-in-init"), ["changed 1"]);
 });

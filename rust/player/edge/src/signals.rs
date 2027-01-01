@@ -8,6 +8,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
+use std::thread::sleep;
+use std::time::Duration;
 
 /// Should the driver not let go, the alarm ends the program all the same
 pub const ENDS_S: u32 = 2;
@@ -97,6 +99,22 @@ pub fn waker() -> Option<BorrowedFd<'static>> {
 pub fn is_awake() {
     let mut bytes = [0; 64];
     while WAKE.get().is_some_and(|(from, _)| { from }.read(&mut bytes).is_ok_and(|n| n == bytes.len())) {}
+}
+
+/// Waits so long, or until Home does not want this program any more. Whether it still does. What Home writes stays there
+pub fn is_wanted_after(wait: Duration) -> bool {
+    let ms = c_int::try_from(wait.as_millis()).unwrap_or(c_int::MAX);
+    let mut home = [libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 }];
+    // SAFETY: as many as the array has, and it only writes to them
+    let came = unsafe { libc::poll(home.as_mut_ptr(), home.len() as libc::nfds_t, ms) } > 0;
+    if is_ending() || home[0].revents & (libc::POLLHUP | libc::POLLERR) != 0 {
+        return false;
+    }
+    if came {
+        // a wish, for later: it would wake this each time
+        sleep(wait);
+    }
+    true
 }
 
 pub fn without_waiting(file: BorrowedFd) -> io::Result<()> {

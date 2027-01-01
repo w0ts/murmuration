@@ -17,7 +17,13 @@
 
 #define SIDE_FN __attribute__((noinline, minsize, unused)) static
 #include "../view/iq_pack.h"
+#if TG_SCAN_BESIDE                      /* it runs once a millisecond: small, the scanner needs the room */
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+#endif
 #include "../view/antenna.h"
+#if TG_SCAN_BESIDE
+#pragma clang attribute pop
+#endif
 #include "../view/fastgain.h"
 #define HB_FN __attribute__((noinline, minsize)) static
 #if TG_TUNE_LAYOUT == 2
@@ -61,6 +67,11 @@ typedef int      (*dev_write_fn)(void *dev, uint32_t off, const void *buf, uint3
 #define REG32(addr) (*(volatile uint32_t *)(uintptr_t)(addr))
 /* What runs once a request or less: small instead of fast, the image has 24 KiB */
 #define COLD __attribute__((noinline, minsize))
+#if TG_SCAN_BESIDE
+#define SIDE_COLD COLD                  /* once a stream or less: the scanner needs the room */
+#else
+#define SIDE_COLD
+#endif
 
 /* Cortex-M7 MPU registers */
 #define MPU_RNR   0xe000ed98u
@@ -194,7 +205,7 @@ static int is_write_forbidden(uint32_t addr)
     return 0;
 }
 
-static uint32_t get_live_dump_base(void)
+SIDE_COLD static uint32_t get_live_dump_base(void)
 {
     uint32_t base = REG32(L1C_DUMP_BASE_PTR);
     if (base < 0x50000000u || base > 0x53000000u || (base & 0xfffu) != 0u) {
@@ -586,7 +597,7 @@ COLD static void pk_cal_align(void)
     }
 }
 
-static uint32_t pk_antenna_start(void)
+SIDE_COLD static uint32_t pk_antenna_start(void)
 {
     if (g_pk_ant.comb) pk_cal_align();
     g_pk_ant.a.started = 0u; g_pk_ant.a.now = 2u; g_pk_ant.a.stay = 0u; g_pk_ant.a.turns = 0u;
@@ -700,7 +711,7 @@ static void pk_cycle_counter_start(void)
     REG32(DWT_CTRL) |= 1u;              /* CYCCNTENA */
 }
 
-static uint32_t pk_cycles_per_tick(void)
+SIDE_COLD static uint32_t pk_cycles_per_tick(void)
 {
     uint32_t t = XTASK_GET_TICK(), guard = 0u;
     while (XTASK_GET_TICK() == t && ++guard < 50000000u) { }
@@ -1316,6 +1327,19 @@ static struct {
 #if TG_SCAN_BESIDE
 COLD                    /* its room is needed; the bus takes longer than the code */
 #endif
+#if TG_SCAN_BESIDE                      /* one word over the bus. done: 2 written, 4 read. 0: no answer; else 0x100, with a read its value */
+static uint32_t rf_go(uint32_t i, uint32_t word, uint32_t done)
+{
+    const uint32_t bus = RF_BUS(i);
+    REG32(bus + RF_BUS_ACK) = done;     /* as below */
+    REG32(bus + RF_BUS_WORD) = word;
+    REG32(bus + RF_BUS_GO) = (((0x52100000u + 0x1000u * RF_CHIP(i)) >> 8) << 1) | 1u;
+    for (uint32_t k = 0; k < 2000u; k++)
+        if (REG32(bus + RF_BUS_DONE) & done) { const uint32_t v = REG32(bus + 0x18u) & 0xffu; REG32(bus + RF_BUS_ACK) = done; return 0x100u | v; }
+    return 0u;
+}
+#define rf_write(i, word) (rf_go(i, word, 2u) != 0u)
+#else
 static int rf_write(uint32_t i, uint32_t word)
 {
     const uint32_t bus = RF_BUS(i);
@@ -1329,6 +1353,7 @@ static int rf_write(uint32_t i, uint32_t word)
         if (REG32(bus + RF_BUS_DONE) & 2u) { REG32(bus + RF_BUS_ACK) = 2u; return 1; }
     return 0;
 }
+#endif
 
 #if TG_SCAN_BESIDE
 #if TG_TUNE_LAYOUT != 1 || TG_GAIN_RF_CHIP_FIRST != 0
@@ -1842,7 +1867,9 @@ COLD static void run_iq_stream_small(void *dev, uint32_t a0, uint32_t a1, uint32
         if (g_fg.left > 0) g_fg.left -= (int32_t)(lost * step);
         g_pk_full = looked ? 0u : p->full; g_pk_looked = p->looked; g_pk_peak = peak;
 #if TG_SCAN_BESIDE
+        const uint32_t s0 = REG32(DWT_CYCCNT);
         side_step(p->rsv[0]);
+        if (REG32(DWT_CYCCNT) - s0 > g_sd.st.most) g_sd.st.most = REG32(DWT_CYCCNT) - s0;
 #endif
         fh->magic = IQP_MAGIC;
         fh->seq   = g_pk_seq++;
@@ -2443,7 +2470,7 @@ COLD static void odji_sdr_task(void *arg)
     }
 }
 
-__attribute__((section(".text.entry")))
+SIDE_COLD __attribute__((section(".text.entry")))
 int odji_omc_hook(void)
 {
     /* Map SHARERAM 0x73000000..0x733fffff RW via unused MPU region R12 */

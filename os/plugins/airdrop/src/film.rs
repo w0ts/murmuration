@@ -1,5 +1,6 @@
 //! The goggles' picture as DJI's finished video (H.264, 1920x1080, 48 a second), for browsers that can play it: nothing is made
-//! for them. Or the receiver's picture alone, from its own encoder. There is none while the front camera is open: then [`crate::watch`] makes the pictures.
+//! for them. While the front cameras are open it is 960x536, by our encoder (not in this source). Or the receiver's picture alone, from
+//! its own encoder. While there is none [`crate::watch`] makes the pictures.
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant};
 use tg_sys::mdc::{Buffer, Channel, Kind, Media, Receive, What};
 
 use crate::mp4;
+use crate::rates::Group;
 
 const CHANNEL: Channel = Channel {
     name: c"zv900_app_liveview_chn",
@@ -43,6 +45,18 @@ pub struct Unit {
     pub parts: Vec<(u32, u32)>,
     /// Of a key picture.
     pub size: [u16; 2],
+    /// Login data may be in it, or in one that it needs: the sharing service says so.
+    is_secret: bool,
+}
+
+/// What comes now.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Numbers {
+    /// Of a picture.
+    pub size: [u16; 2],
+    /// A second.
+    pub pictures: f64,
+    pub bytes: usize,
 }
 
 /// What came since the last key picture, with it.
@@ -55,9 +69,11 @@ struct Reel {
     last: Option<Instant>,
     /// Without the key pictures, which are always large.
     sizes: VecDeque<(Instant, usize)>,
-    /// Since when these bytes came, and how many came in the second before.
-    counted: Option<(Instant, usize)>,
-    rate: usize,
+    /// Since when these bytes and pictures came, and what came in the second before.
+    counted: Option<(Instant, usize, usize)>,
+    numbers: Numbers,
+    /// The last whole one.
+    group: Group,
     /// Why it ended.
     trouble: Option<String>,
 }
@@ -124,7 +140,28 @@ impl Film {
 
     /// Bytes a second.
     pub fn rate(&self) -> usize {
-        self.got.reel().rate
+        self.got.reel().numbers.bytes
+    }
+
+    /// So many pictures of each group fit when only `may` bytes a second go. `None`: all.
+    pub fn fits(&self, may: usize) -> Option<usize> {
+        let reel = self.got.reel();
+        reel.group.fits(reel.numbers.bytes, may)
+    }
+
+    /// Bytes a second of the key pictures alone.
+    pub fn least(&self) -> usize {
+        let reel = self.got.reel();
+        reel.group.least(reel.numbers.bytes)
+    }
+
+    /// Nothing while no picture comes.
+    pub fn numbers(&self) -> Numbers {
+        if self.runs() {
+            self.got.reel().numbers
+        } else {
+            Numbers::default()
+        }
     }
 
     /// Why it ended by itself.
@@ -151,14 +188,22 @@ impl Film {
     }
 
     /// What comes behind the picture `has`, one after the other, until about [`MUCH`] of it is on its way. Who is too far behind goes
-    /// on at the last key picture. Returns the last one's number.
-    pub fn after(&self, has: u64, mut put: impl FnMut(&Unit)) -> u64 {
+    /// on at the last key picture. `fits`: only so many of each group. `sees_all`: who does not keeps what it had, and goes on at the
+    /// first key picture that has no login data in it. Returns the last one's number.
+    pub fn after(
+        &self,
+        has: u64,
+        fits: Option<usize>,
+        sees_all: bool,
+        mut put: impl FnMut(&Unit),
+    ) -> u64 {
         let reel = self.got.reel();
         let next = (has + 1).max(reel.first);
         let skip = usize::try_from(next - reel.first).unwrap_or(usize::MAX);
         let (mut last, mut bytes) = (has, 0);
-        for (number, unit) in (reel.first..).zip(&reel.units).skip(skip) {
-            if bytes >= MUCH {
+        let some = &reel.units[..reel.units.len().min(fits.unwrap_or(usize::MAX))];
+        for (number, unit) in (reel.first..).zip(some).skip(skip) {
+            if bytes >= MUCH || unit.is_secret && !sees_all {
                 break;
             }
             bytes += unit.data.len();
@@ -188,6 +233,14 @@ impl Reel {
         };
         let is_key = unit.is_key;
         if is_key {
+            self.numbers.size = unit.size;
+            if let Some(key) = self.units.first() {
+                self.group = Group {
+                    pictures: self.units.len(),
+                    bytes: self.bytes,
+                    key: key.data.len(),
+                };
+            }
             self.start_over();
         } else if self.units.is_empty() {
             return;
@@ -206,12 +259,17 @@ impl Reel {
     }
 
     fn count(&mut self, now: Instant, bytes: usize) {
-        let (since, before) = self.counted.unwrap_or((now, 0));
-        let (long, all) = ((now - since).as_secs_f64(), before + bytes);
-        self.counted = Some((since, all));
+        // the first one only begins the time
+        let Some((since, before, pictures)) = self.counted else {
+            self.counted = Some((now, 0, 0));
+            return;
+        };
+        let (long, all, pictures) = ((now - since).as_secs_f64(), before + bytes, pictures + 1);
+        self.counted = Some((since, all, pictures));
         if long >= 1.0 {
-            self.rate = (all as f64 / long) as usize;
-            self.counted = Some((now, 0));
+            self.numbers.bytes = (all as f64 / long) as usize;
+            self.numbers.pictures = pictures as f64 / long;
+            self.counted = Some((now, 0, 0));
         }
     }
 
@@ -239,6 +297,7 @@ impl Receive for Got {
                 ms,
                 data,
                 parts,
+                is_secret: buffer.is_secret(),
             }
         });
         self.reel().add(unit);
@@ -292,7 +351,9 @@ mod tests {
     /// The numbers' last one, and what was put.
     fn after(film: &Film, has: u64) -> (u64, Vec<(bool, Vec<u8>)>) {
         let mut all = vec![];
-        let last = film.after(has, |unit| all.push((unit.is_key, unit.data.clone())));
+        let last = film.after(has, None, true, |unit| {
+            all.push((unit.is_key, unit.data.clone()))
+        });
         (last, all)
     }
     fn key(data: &[u8]) -> Vec<u8> {
@@ -369,6 +430,17 @@ mod tests {
         studio.send(&Frame::next(&[7; 400]));
         assert!((before..=after).contains(&film.large(page, end).unwrap()));
         assert_eq!(film.large(page, before), None);
+    }
+
+    #[test]
+    fn it_counts_what_comes() {
+        let mut reel = Reel::default();
+        let begun = Instant::now();
+        for n in 0..=48 {
+            reel.count(begun + Duration::from_millis(n * 25), 1000);
+        }
+        // the first second: 40 pictures behind the first one
+        assert_eq!((reel.numbers.pictures, reel.numbers.bytes), (40.0, 40_000));
     }
 
     #[test]

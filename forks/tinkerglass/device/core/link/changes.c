@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* core.link: the requests that change the goggles' state, each by running `tgd <command>`. */
 #include "link_internal.h"
+#include "armed.h"
 
 /* ---- changes: tgd does them --------------------------------------------------------------- */
 
@@ -263,6 +264,7 @@ static int stage_path(const char *stage, char *real, size_t n) {
 }
 
 void do_stage(response *r) {
+    if (refused_armed(r)) return;
     char tmp[TGC_PATH_MAX], real[TGC_PATH_MAX + 32];
     /* the first user after a boot empties the folder: before anything is written into it */
     if (tgc_tmp_dir(tmp, sizeof tmp) < 0) {
@@ -332,6 +334,7 @@ void do_commit(const ctx *c, const tinkerglass_control_v1_Commit *q, response *r
         set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "Commit needs a stage from NewStage");
         return;
     }
+    if (refused_armed(r)) { tgc_rm_rf(real); return; }    /* armed since the stage was made */
     snprintf(bin, sizeof bin, "%s/files/%s", real, TG_FILE_TGD);
     if (chmod(bin, 0755) < 0) {
         set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "the stage has no %s", TG_FILE_TGD);

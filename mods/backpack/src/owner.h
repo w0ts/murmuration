@@ -27,7 +27,7 @@ int owner_marked(void);
 /* What giving the radio back needs, kept beside the lock since that boot, from before the first change until after the
  * last: whether DJI's driver was loaded before the copy, and the interface's address before the UID. Not in the lock
  * file, whose text is the network mod's to read */
-typedef struct { int stock, has_mac; uint8_t mac[6]; } owner_record_t;
+typedef struct { int stock, has_mac; uint8_t mac[6]; uint64_t driver; } owner_record_t;      /* driver: the copy's number, 0 not known */
 int owner_record_save(const char *run, const owner_record_t *r);
 /* 0 and r, -1 none from this boot (r: stock 1, no address) */
 int owner_record_load(const char *run, owner_record_t *r);

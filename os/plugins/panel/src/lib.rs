@@ -1,23 +1,31 @@
 //! What the goggles' panel shows, read from the display controller without changing anything (the same reading as `tools/live`).
 
+pub mod camera_share;
 mod display;
+pub mod flight;
 pub mod jpeg;
 mod picture;
+mod still;
+mod text;
 pub mod video;
+pub mod whole;
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use display::{copy, drawn, planes, shape, Kind, Plane, Registers, Screen, VIDEO};
+use display::{copy, drawn, drawn_over, planes, shape, Kind, Plane, Registers, Screen, VIDEO};
 use picture::Painter;
 
-pub use picture::{Picture, STRIP};
+pub use picture::{Over, Picture, STRIP};
+pub use still::Still;
 
 /// Each way the picture has half the panel's points.
 const SCALE: usize = 2;
+/// The video alone, where the processor has little time for it.
+const SCALE_UNDER: usize = 4;
 /// The finished picture comes 30 to 50 times a second. Without one for so long the layers are read.
 const COPY_WAIT: Duration = Duration::from_millis(120);
 const COPY_LOOK: Duration = Duration::from_millis(3);
@@ -29,13 +37,19 @@ const REGISTERS_FOR: Duration = Duration::from_secs(1);
 
 /// The number of the program whose video is on the panel. `root`: `/` on the goggles.
 pub fn video_user(root: &Path) -> Option<u32> {
-    let status = fs::read_to_string(root.join("proc/display/status")).ok()?;
-    display::video_user(&status)
+    text::user(&mut || text::whole(&root.join("proc/display/status")).ok())
+}
+
+/// Whether the video on the panel is this program's. "No" is believed only when the display has said it twice.
+pub fn has_video(root: &Path, program: u32) -> bool {
+    text::is_user(program, &mut || {
+        text::whole(&root.join("proc/display/status")).ok()
+    })
 }
 
 /// Where the picture lies that is in the video's layer.
 pub fn video_at(root: &Path) -> Option<u64> {
-    let text = fs::read_to_string(root.join("proc/display/plane")).ok()?;
+    let text = text::whole(&root.join("proc/display/plane")).ok()?;
     let plane = planes(&text).into_iter().find(|p| p.id == VIDEO)?;
     Some(plane.at).filter(|at| *at != 0)
 }
@@ -51,6 +65,38 @@ pub struct Panel {
     was: String,
     owed: u32,
     read_at: Option<Instant>,
+    /// The same of what lies over the video.
+    over: Seen,
+}
+
+/// For who reads it apart.
+#[derive(Default)]
+struct Seen {
+    was: String,
+    is_new: bool,
+    read_at: Option<Instant>,
+}
+
+impl Seen {
+    fn look(&mut self, now: String) -> bool {
+        self.is_new |= now != self.was;
+        self.was = now;
+        self.is_new || self.read_at.is_none_or(|at| at.elapsed() >= ANYWAY)
+    }
+
+    fn read(&mut self) {
+        (self.is_new, self.read_at) = (false, Some(Instant::now()));
+    }
+}
+
+/// What lies over the video. Nothing of the video itself: a receiver may draw into the picture that is on the panel, and the display
+/// does not know of that.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct News {
+    /// It may be new.
+    pub over: bool,
+    /// The display says so. Else it is only looked at again after a while, see [`ANYWAY`].
+    pub is_over_drawn: bool,
 }
 
 impl Panel {
@@ -66,7 +112,40 @@ impl Panel {
             was: String::new(),
             owed: AGAIN,
             read_at: None,
+            over: Seen::default(),
         })
+    }
+
+    /// As [`Panel::is_drawn`], for what lies over the video.
+    pub fn news(&mut self) -> News {
+        let over = drawn_over(&self.text("plane").unwrap_or_default());
+        News {
+            over: self.over.look(over),
+            is_over_drawn: self.over.is_new,
+        }
+    }
+
+    /// The video alone, a quarter as wide and high as the panel. Black: there is none. `None`: it cannot be told apart.
+    pub fn under(&mut self) -> io::Result<Option<Picture>> {
+        let Some((under, _)) = self.apart()? else {
+            return Ok(None);
+        };
+        let picture = self.painter.paint(&self.memory, &under, SCALE_UNDER)?;
+        Ok(Some(picture))
+    }
+
+    /// All that lies over the video. `None`: it cannot be told apart.
+    pub fn over(&mut self) -> io::Result<Option<Over>> {
+        self.over.read();
+        let Some((_, over)) = self.apart()? else {
+            return Ok(None);
+        };
+        Ok(Some(self.painter.over(&self.memory, &over, SCALE)?))
+    }
+
+    fn apart(&mut self) -> io::Result<Option<(Screen, Screen)>> {
+        let none = || io::Error::other("the display does not say its size");
+        Ok(self.layers(None)?.ok_or_else(none)?.apart())
     }
 
     /// Whether there may be something new. It costs little: ask often, and read only then.
@@ -111,7 +190,7 @@ impl Panel {
     }
 
     fn text(&self, name: &str) -> io::Result<String> {
-        fs::read_to_string(self.proc.join(name))
+        text::whole(&self.proc.join(name))
     }
 
     /// The controller's own finished picture. The one whose number has passed is complete.

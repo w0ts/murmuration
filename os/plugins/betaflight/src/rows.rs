@@ -135,7 +135,7 @@ mod tests {
                 rows: vec![row("back", "Back", "", "")],
             })
         };
-        let long = "Propellers off! Replaces all settings. The present ones are saved to the SD card first. Another drone may be flying";
+        let long = "Propellers off! Replaces all settings. The present ones are saved to the SD card first. DJI drone lost while armed";
         let page = of(long);
         let ids: Vec<_> = page.rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["about.0", "back"]);

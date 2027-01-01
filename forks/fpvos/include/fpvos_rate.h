@@ -54,14 +54,13 @@ void *memset(void *dst, int c, size_t n);
 #define FPVOS_RATE_SILENT_US   300000u  /* nothing decoded for this long: a step down */
 
 /* The setting "Link profile", after fpvOS's own (Open8030's bb_config). LOW: one lost half burst less is enough for a step down, a rate that failed
- * is not tried again for 10 s, then twice as long up to 80 s, and no two steps up at once. QUALITY: one lost half burst more is put up with. MCS 10
- * at 40 MHz is only for that one; the others stay at MCS 8 there. */
+ * is not tried again for 10 s, then twice as long up to 80 s, no two steps up at once, and 40 MHz stays at MCS 8. QUALITY: one lost half burst more
+ * is put up with. BALANCED and QUALITY both allow MCS 10 at 40 MHz now that the optimized LDPC kernel clears ~75+ passes per half burst. */
 #define FPVOS_PROFILE_BALANCED 0
 #define FPVOS_PROFILE_LOW      1
 #define FPVOS_RATE_LOW_FIRST   10000000u
 #define FPVOS_RATE_LOW_MAX     80000000u
 #define FPVOS_PROFILE_QUALITY  2
-#define FPVOS_PROFILE_STANDARD 3   /* this fork's default: as before there were profiles, BALANCED with MCS 10 at 40 MHz too */
 
 /* lowest first; `stat` is the rate's place in fpvos_rx_stats.coded_blocks */
 static const struct { int mcs; int stat; } k_fpvos_rate[FPVOS_RATES] = {
@@ -70,15 +69,15 @@ static const struct { int mcs; int stat; } k_fpvos_rate[FPVOS_RATES] = {
 /* Twice the pairs of code words a half burst has per 5 MHz (MCS -1 has one pair at 5 MHz as well), and 1/100 passes a pair up to which there
  * is enough for the next rate, with 1 dB to spare (fpvos_width.h's table). */
 static const struct { uint8_t pairs2, up; } k_fpvos_reserve[FPVOS_RATES] = { { 1, 140 }, { 2, 170 }, { 4, 185 }, { 4, 110 }, { 8, 170 }, { 8, 90 }, { 12, 0 } };
-/* MCS 10 on a wide link. Recordings with noise added: its passes, 0.3 a pair at 25.8 dB, 1.0 from 24 to 22.5, 1.3 at 21, 1.9 at 19.6, 2.2 at 18.6. At
- * 20 MHz there is time for that, at 40 for 1 to 1.5 a pair. A signal so good leaves MCS 8 next to none, so they do not tell whether it is good
- * enough: going up is a trial, and one that failed is not made again soon, whatever the passes say. In flight MCS 8 took 0.1 to 0.25 a pair, and
- * MCS 10 would not have held (2026-12-25: 17 to 18 dB left at full power without the correction of ar8030_burst_still(), which MCS 10 did not have yet; some 20 to 22 with it).
- * First 40 MHz, which carry as much more for the same 3 dB and come sooner: hence the wait. */
-#define FPVOS_RATE_TEN_UP      5u          /* 1/100 passes a pair at MCS 8, at 20 and 40 MHz */
-#define FPVOS_RATE_TEN_AFTER   3000000u    /* at MCS 8 for so long */
-#define FPVOS_RATE_TEN_FIRST   30000000u   /* the first wait after a failure, then four times as long ... */
-#define FPVOS_RATE_TEN_MAX     480000000u
+/* MCS 10 on a wide link. With the optimized LDPC kernel (6.6-6.8 us/pass, ~75-85 passes/half at 40 MHz and 100+ at 20 MHz) and 64-QAM
+ * emit_still(), MCS 10 holds down to ~19-21 dB (~1.3-2.0 passes/pair). Under CP-MRC (which skips emit_bend), even a nearby air unit sits at
+ * ~1.5-3.5 passes/half-burst (0.10-0.22/pair) at MCS 8, so the old 0.05/pair (0.8/half) gate was never met. 40 MHz still comes first
+ * (1.0 s at <= 0.50/pair) before MCS 10 is tried (2.0 s). */
+#define FPVOS_RATE_TEN_UP      25u         /* 1/100 passes a pair at MCS 8, at 20 MHz (4.0 passes/half-burst) */
+#define FPVOS_RATE_TEN_UP40    20u         /* 1/100 passes a pair at MCS 8, at 40 MHz (3.2 passes/half-burst) */
+#define FPVOS_RATE_TEN_AFTER   2000000u    /* at MCS 8 for so long (> 1.0 s width-up so 40 MHz goes first) */
+#define FPVOS_RATE_TEN_FIRST   12000000u   /* the first wait after a failure, then twice as long ... */
+#define FPVOS_RATE_TEN_MAX     120000000u
 /* A wide link does without MCS 5: with rate 3/4 it has little against short disturbances. In two flights 1.1 and 2.4 % of its half bursts
  * failed, 0.3 and 1.0 % at MCS 6 after it, 0.0 and 0.3 % at MCS 3. So from MCS 3 on with enough for MCS 6, and 2 dB to spare. */
 #define FPVOS_RATE_WIDE_NOT    3
@@ -148,7 +147,7 @@ static inline int fpvos_rate_ten(const fpvos_rate *r, int i) { return r->wide > 
 
 /* How high automatic goes */
 static inline int fpvos_rate_top(const fpvos_rate *r) {
-    return r->automatic && r->at40 && (r->profile == FPVOS_PROFILE_BALANCED || r->profile == FPVOS_PROFILE_LOW) && k_fpvos_rate[r->max].mcs == 10 ? r->max - 1 : r->max;
+    return r->automatic && r->at40 && r->profile == FPVOS_PROFILE_LOW && k_fpvos_rate[r->max].mcs == 10 ? r->max - 1 : r->max;
 }
 
 static inline void fpvos_rate_go(fpvos_rate *r, int target, uint64_t now_us) {
@@ -166,7 +165,7 @@ static inline void fpvos_rate_block(fpvos_rate *r, int i, uint64_t now_us) {
     const uint32_t usual = fpvos_rate_ten(r, i) ? FPVOS_RATE_TEN_FIRST : r->wide > 1u ? FPVOS_RATE_WIDE_FIRST : FPVOS_RATE_BLOCK_US;
     const int low = r->profile == FPVOS_PROFILE_LOW;
     const uint32_t first = low && usual < FPVOS_RATE_LOW_FIRST ? FPVOS_RATE_LOW_FIRST : usual;
-    const uint32_t longest = fpvos_rate_ten(r, i) ? FPVOS_RATE_TEN_MAX : low ? FPVOS_RATE_LOW_MAX : FPVOS_RATE_BLOCK_MAX, times = fpvos_rate_ten(r, i) ? 4u : 2u;
+    const uint32_t longest = fpvos_rate_ten(r, i) ? FPVOS_RATE_TEN_MAX : low ? FPVOS_RATE_LOW_MAX : FPVOS_RATE_BLOCK_MAX, times = 2u;
     r->block_us[i] = !r->block_us[i] ? first : r->block_us[i] >= longest / times ? longest : r->block_us[i] * times;
     r->blocked_until[i] = now_us + r->block_us[i];
     if (i == r->target && r->climbed && now_us - r->since < FPVOS_RATE_SOON_US) r->soon[i] += r->soon[i] < 4u;
@@ -329,7 +328,8 @@ static inline void fpvos_rate_choose(fpvos_rate *r, uint64_t now_us, const uint6
         return;
     }
     const int up = fpvos_rate_higher(r, t), ten = up < FPVOS_RATES && fpvos_rate_ten(r, up);
-    const uint32_t enough = ten && r->wide > 2u ? FPVOS_RATE_TEN_UP : r->wide > 1u && up != t + 1 ? FPVOS_RATE_WIDE_UP3 : k_fpvos_reserve[t].up;
+    const uint32_t enough = ten && r->wide > 2u ? (r->at40 ? FPVOS_RATE_TEN_UP40 : FPVOS_RATE_TEN_UP)
+                          : r->wide > 1u && up != t + 1 ? FPVOS_RATE_WIDE_UP3 : k_fpvos_reserve[t].up;
     const uint64_t took = 200u * (r->passes - r->passes0), most = (uint64_t)enough * (t || r->wide > 1u ? k_fpvos_reserve[t].pairs2 * r->wide : 2u) * r->n;
     const int good = !r->bad && took <= most, plenty = !ten && !low_latency && (r->wide > 1u ? FPVOS_RATE_WIDE_PLENTY : 2u) * took <= most;
     if (now_us - r->since >= (r->wide > 1u ? FPVOS_RATE_HOLDS_US : 2u * (uint64_t)FPVOS_RATE_BLOCK_US)) r->block_us[t] = 0u; /* it holds */

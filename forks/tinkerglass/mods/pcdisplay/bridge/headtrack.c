@@ -19,6 +19,7 @@
 
 #include "bridge.h"
 #include "tg_hub.h"
+#include "tg_module.h"
 
 static pthread_t g_thr;
 static int g_thr_ok;
@@ -111,6 +112,7 @@ int headtrack_stop_cli(void) {
     root = getenv("TG_ROOT") ? getenv("TG_ROOT") : "";
 #endif
     snprintf(hub, sizeof hub, "%s%s/%s", root, TG_PATH_CURRENT, TG_FILE_HUB);
+    if (!*root && access(hub, X_OK) != 0) tg_module_file(hub, sizeof hub, TG_PATH_CURRENT, TG_PATH_RUN, "core", "bin/tinkerglass_hub");
     unsetenv("LD_PRELOAD");   /* the hub must not load the mods meant for dji_glasses */
     execl(hub, "tinkerglass_hub", "-Z", (char *)NULL);
     fprintf(stderr, "[tinkerglass] MCU attitude: no tinkerglass hub at %s (%s); this bridge never starts the stream\n",

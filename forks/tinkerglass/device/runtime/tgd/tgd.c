@@ -377,7 +377,13 @@ static int cmd_clock(char **argv) {
         tgd_fail("usage: tgd clock <utc_ms> <zone_min> <at_ms>");
         return 2;
     }
-    const int rc = tg_clock_set_at(v[0], (int)v[1], v[2]);
+#ifdef TG_FLAT
+    const int rc = tg_clock_set_at(v[0], (int)v[1], v[2]);      /* the hub lies in /vendor by its name */
+#else
+    char hub[TGC_PATH_MAX], at[TGC_PATH_MAX];                   /* it may be a module's */
+    tgc_path(hub, sizeof hub, tgc_installed(at, sizeof at, TG_FILE_HUB));
+    const int rc = tg_clock_set_with(hub, v[0], (int)v[1], v[2]);
+#endif
     return rc == TG_CLOCK_OK ? ok("clock set") : tgd_fail("clock not set: %s", tg_clock_strerror(rc));
 }
 

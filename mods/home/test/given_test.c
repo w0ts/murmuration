@@ -6,6 +6,7 @@
  */
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,7 +14,9 @@
 #include <unistd.h>
 
 #include "background.h"
+#include "background_choice.h"
 #include "give.h"
+#include "jpeg_ok.h"
 #include "ofa.h"
 #include "osd_fonts.h"
 
@@ -28,7 +31,7 @@ int EwFntLoadGlyph(void *f, unsigned short code, void *memory);
 static int bad, all_checks;
 #define CHECK(x) do { all_checks++; if (!(x)) { bad++; printf("line %d: %s\n", __LINE__, #x); } } while (0)
 #define DJIS "/system/etc/extern_bitmap/background_disconnect.jpg"
-static char dir[200];
+static char dir[200], home_default[64];     /* the background when nobody has chosen one, from mod.json */
 
 static void put(const char *name, const char *text) {
     char p[400];
@@ -46,14 +49,23 @@ static int cfg_get(const char *mod, const char *key, char *out, int n) {       /
     while (f && !found && fgets(line, sizeof line, f)) if (!strncmp(line, key, len) && line[len] == '=') { found = 1; line[strcspn(line, "\n")] = 0; snprintf(out, (size_t)n, "%s", line + len + 1); }
     if (f) fclose(f);
     if (!found && mod) return -1;
-    if (!found) snprintf(out, (size_t)n, "%s", !strcmp(key, "background") ? "Plain" : "dji");
+    if (!found) snprintf(out, (size_t)n, "%s", !strcmp(key, "background") ? home_default : "dji");
     return (int)strlen(out);
 }
 static int path(int kind, const char *mod, char *out, int n) {
     if (kind == TG_PATH_KIND_CONFIG) return snprintf(out, (size_t)n, "%s/home.conf", dir);
     return snprintf(out, (size_t)n, "%s/%s-%s", dir, kind == TG_PATH_KIND_DATA ? "data" : "files", mod ? mod : "home");
 }
-static void logs(char level, const char *mod, const char *fmt, ...) { (void)level; (void)mod; (void)fmt; }
+static int font_lines;          /* of the log, about the letters of the flight OSD */
+static void logs(char level, const char *mod, const char *fmt, ...) {
+    char line[700];
+    va_list ap;
+    (void)level; (void)mod;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    font_lines += strstr(line, "DJI's atlases stay") || strstr(line, "OSD font");
+}
 static int ui_post(void (*fn)(void *), void *arg) { fn(arg); return 0; }
 static const tg_display_api display = { .ui_post = ui_post };
 static const void *service(const char *name, int version) { (void)version; return strcmp(name, TG_SERVICE_DISPLAY) ? NULL : &display; }
@@ -73,7 +85,7 @@ static void choose(const char *conf) { put("home.conf", conf); background_change
 
 /* A copy of one of Home's pictures as the user's own, with `n` bytes at `at` changed, and cut to `len` (0: whole) */
 static void put_picture(const char *name, const char *asset, long at, const char *bytes, size_t n, size_t len) {
-    static char b[300000];
+    static char b[600000];
     char p[400];
     snprintf(p, sizeof p, "%s/files-home/assets/%s.jpg", dir, asset);
     FILE *f = fopen(p, "r");
@@ -149,12 +161,48 @@ static void own_picture_checks(void) {
     refused("it is damaged", 40000, "\xff\xda\x01", 3, 0);
 }
 
+/* mod.json's options, one after the other: all of ours in that order, then the user's own. DJI's decoder can take each of them */
+static void choice_checks(const char *assets) {
+    static char all[100000];
+    char p[400];
+    snprintf(p, sizeof p, "%s/../mod.json", assets);
+    FILE *f = fopen(p, "r");
+    if (!f || !fread(all, 1, sizeof all - 1, f) || fclose(f) != 0) { perror(p); exit(2); }
+    const char *at = strstr(all, "\"background\": {\n      \"type\": \"enum\""), *def = at ? strstr(at, "\"default\": \"") : NULL;
+    if (!def || sscanf(def, "\"default\": \"%63[^\"]", home_default) != 1 || !(at = strstr(at, "\"options\": ["))) { printf("%s: no background\n", p); exit(2); }
+    at += strlen("\"options\": [");
+    int n = 0;
+    for (char name[64]; sscanf(at, " \"%63[^\"]\"", name) == 1; n++) {
+        const int c = bg_decide(name, 1);
+        CHECK(c == (n < BG_OURS_COUNT ? n : BG_MINE));
+        if (c >= 0) {
+            snprintf(p, sizeof p, "%s/%s.jpg", assets, BG_OURS[c].slug);
+            const char *why = jpeg_why(p);
+            if (why) printf("%s: %s\n", p, why);
+            CHECK(!why);
+        }
+        at += strcspn(at, ",]");
+        if (*at++ == ']') { n++; break; }
+    }
+    CHECK(n == BG_OURS_COUNT + 1);
+    static const char *const UNKNOWN[] = { "", "DJI picture", "tinkerglass", "Contours", "plain" };
+    for (size_t i = 0; i < sizeof UNKNOWN / sizeof *UNKNOWN; i++) CHECK(bg_decide(UNKNOWN[i], 1) == bg_decide(home_default, 0));
+    CHECK(bg_decide("My picture", 0) == BG_PLAIN);
+}
+
 static void background_checks(void) {
-    CHECK(gets_like("plain"));                          /* ours: Home's default */
+    CHECK(gets_like("last-light"));                     /* nobody has chosen: what Home shows then */
+    for (int i = 0; i < BG_OURS_COUNT; i++) {
+        char line[100];
+        snprintf(line, sizeof line, "background=%s\n", BG_OURS[i].name);
+        choose(line);
+        CHECK(gets_like(BG_OURS[i].slug) && says("background=ok\n"));
+    }
+    choose(""); reloads = 0;
     put("background.conf", "picture=Aurora\n"); background_changed();
     CHECK(gets_like("aurora") && reloads == 1);         /* chosen before Home had it */
     put("background.conf", "picture=DJI picture\n"); background_changed();
-    CHECK(gets_like("plain") && reloads == 2);          /* no choice any more */
+    CHECK(gets_like("last-light") && reloads == 2);     /* no choice any more: Home shows its default */
     choose("background=Stars\n");
     CHECK(gets_like("stars") && reloads == 3);
     background_changed();
@@ -173,7 +221,7 @@ static void background_checks(void) {
     take_away(MINE); take_away(THEN);
     CHECK(gets_like("plain"));                          /* gone, before anybody said so */
     choose("background=Contours\n"); background_changed();
-    CHECK(gets_like("plain"));                          /* Home has it no more */
+    CHECK(gets_like("last-light"));                     /* Home has it no more */
     choose("background=Aurora\n");
     take_away("files-home/assets/aurora.jpg");
     CHECK(gets_like("plain"));
@@ -208,8 +256,18 @@ static void osd_checks(void) {
     CHECK(!djis("MxDisplayPortBFHDFont") && !djis("MxDisplayPortBFAutoFont") && djis("MxDisplayPortINAVHDFont") && views == before + 1);
     choose("bf_font=dji\ninav_font=inav\n");
     CHECK(djis("MxDisplayPortBFHDFont") && !djis("MxDisplayPortINAVHDFont") && !djis("MxDisplayPortINAVAutoFont"));
+    font_lines = 0;
     choose("bf_font=uploaded\n");
     CHECK(djis("MxDisplayPortBFHDFont"));                 /* there is none */
+    CHECK(font_lines == 2);                               /* why, and that it is DJI's */
+    for (int i = 0; i < 20; i++) osd_fonts_changed();     /* any setting of Home's: the goggles' log had both lines each second */
+    CHECK(font_lines == 2);
+    choose("bf_font=bold\n");
+    CHECK(font_lines == 4);
+    osd_fonts_changed();
+    CHECK(font_lines == 4);
+    choose("bf_font=uploaded\n");                         /* chosen again: said again */
+    CHECK(font_lines == 6 && djis("MxDisplayPortBFHDFont"));
     put("data-osd_fonts/osd_fonts-bf.dpf", "DPF1 but broken, and long enough to have a header, which is 72 bytes ................"); osd_fonts_changed();
     CHECK(djis("MxDisplayPortBFHDFont"));
     char cmd[700];
@@ -275,6 +333,7 @@ int main(int argc, char **argv) {
     if (argc < 4) return 2;
     snprintf(dir, sizeof dir, "%s", argv[1]);
     host.cfg_get = cfg_get; host.path = path; host.log = logs; host.service_get = service;
+    choice_checks(argv[2]);
     char cmd[900];
     snprintf(cmd, sizeof cmd, "cd '%s' && mkdir data-home data-background data-osd_fonts files-home files-background files-osd_fonts && cp -R '%s' files-home/assets && ln -s '%s' files-background/background.so && ln -s '%s' files-osd_fonts/osd_fonts.so", dir, argv[2], argv[3], argv[3]);
     if (system(cmd) != 0) return 2;

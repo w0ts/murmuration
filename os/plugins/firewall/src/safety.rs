@@ -8,7 +8,7 @@ use tg_receivers::{Dji, Radio, Receivers};
 
 const ARMED: &str = "Drone armed";
 const CONNECTED: &str = "DJI drone connected, may be armed";
-const LOST: &str = "DJI drone lost, may be flying";
+const LOST: &str = "DJI drone lost while armed";
 const UNKNOWN: &str = "Drone status unknown";
 
 /// `Err`: why not, for the user.
@@ -35,9 +35,8 @@ pub fn is_safe(home: &Path, proc: &Path) -> Result<(), &'static str> {
         (_, Some(1), _) => Err(ARMED),
         // "not armed" is not proven while it is connected
         (Some(1), ..) => Err(CONNECTED),
-        (Some(0), Some(0 | -1), Some(0)) => Ok(()),
-        (Some(0), Some(0 | -1), Some(1..)) if dji.answered => Ok(()),
-        (Some(0), Some(0 | -1), Some(1..)) => Err(LOST),
+        (Some(0), Some(0 | -1), Some(0..)) if dji.may_be_flying() => Err(LOST),
+        (Some(0), Some(0 | -1), Some(0..)) => Ok(()),
         _ => Err(UNKNOWN),
     }
 }
@@ -126,10 +125,13 @@ mod tests {
         for (rest, says) in [
             ("linked=0\narmed=0\nlost=0", Ok(())),
             ("linked=0\narmed=-1\nlost=0", Ok(())),
-            ("linked=0\narmed=0\nlost=2", Ok(())),
-            ("linked=0\narmed=-1\nlost=2", Ok(())),
-            ("linked=0\narmed=0\nlost=3", Err(LOST)),
-            ("linked=0\narmed=-1\nlost=1", Err(LOST)),
+            ("linked=0\narmed=0\nlost=2\naloft=2", Ok(())),
+            ("linked=0\narmed=-1\nlost=2\naloft=2", Ok(())),
+            ("linked=0\narmed=0\nlost=3\naloft=3", Err(LOST)),
+            ("linked=0\narmed=-1\nlost=1\naloft=1", Err(LOST)),
+            // nobody knows of its motors: that locks nothing
+            ("linked=0\narmed=-1\nlost=1\naloft=0", Ok(())),
+            ("linked=0\narmed=-1\nlost=1", Ok(())),
             ("linked=0\narmed=1\nlost=0", Err(ARMED)),
             ("linked=0\narmed=1\nlost=2", Err(ARMED)),
             ("linked=1\narmed=1\nlost=0", Err(ARMED)),

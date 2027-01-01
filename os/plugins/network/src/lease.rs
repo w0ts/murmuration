@@ -20,7 +20,7 @@ const AGAIN: Duration = Duration::from_secs(10);
 const NO_ADDRESS: &str = "No IP address";
 
 /// Since power-on, with the time asleep: a lease runs on meanwhile.
-fn now() -> Duration {
+pub fn now() -> Duration {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let clock = ClockId::Boottime;
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -141,6 +141,11 @@ impl Lease {
             ask_again: LONGEST,
             named: true,
         }
+    }
+
+    /// Whether [`Self::keep`] has something to do.
+    pub fn is_due(&self) -> bool {
+        now() >= self.ask_again || now() >= self.since + self.time
     }
 
     /// Asks for the same address again when half of the time is over, and again until all of it is.

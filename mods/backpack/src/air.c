@@ -64,10 +64,12 @@ int air_dji_clear(const char **why) {
     (void)tg_dji_weigh(text, tg_dji_now_ms());      /* an old word may warn, never clear */
     if (!boot_id(boot, sizeof boot) || strcmp(value(text, "boot", said, sizeof said), boot)) return 0;
     const long pid = number(text, "pid"), linked = number(text, "linked"), armed = number(text, "armed"), lost = number(text, "lost");
+    const int surely = number(text, "aloft") > 0;      /* it was armed when its link went, and nobody has answered for it */
     if (pid <= 1 || (kill((pid_t)pid, 0) && errno == ESRCH)) return 0;
     if (armed == 1) *why = "DJI drone armed";
     else if (linked == 1) *why = "DJI drone connected";
-    else if (linked == 0 && lost > 0) *why = "DJI drone lost";
+    else if (linked == 0 && lost > 0 && surely) *why = "DJI drone lost while armed";
+    else if (linked == 0 && lost > 0) return 1;
     else if (linked == 0 && lost == 0 && armed == 0) return 1;
     return 0;
 }

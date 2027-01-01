@@ -85,6 +85,7 @@ pub fn read(first_file: &Path, last_file: &Path) -> Movie {
         w: a.w.into(),
         h: a.h.into(),
         sound: false,
+        data: false,
         rate: i32::try_from(rate).unwrap_or(i32::MAX),
         ms: i64::try_from(us / 1000).unwrap_or(i64::MAX),
         codec: "lossless".into(),
@@ -100,9 +101,19 @@ mod tests {
     fn names() {
         let parts = ["OFDM_0006.cells", "OFDM_0006_2.cells", "OFDM_6_20.cells"].map(part);
         assert_eq!(parts, [Some(1), Some(2), Some(20)]);
-        for no in
-            ["OFDM_.cells", "OFDM_x.cells", "OFDM_1_1.cells", "OFDM_1_21.cells", "OFDM_1_02.cells", "OFDM_1.cells.new", "OFDM_1.mp4", "OFDM_1_2_3.cells", ""]
-        {
+        for no in [
+            "OFDM_.cells",
+            "OFDM_x.cells",
+            "OFDM_1_1.cells",
+            "OFDM_1_21.cells",
+            "OFDM_1_02.cells",
+            "OFDM_1.cells.new",
+            "OFDM_1.mp4",
+            "OFDM_1_2_3.cells",
+            "OFDM_1_x.cells",
+            "DJI_0001.cells",
+            "",
+        ] {
             assert_eq!(part(no), None, "{no}");
         }
     }
@@ -128,6 +139,18 @@ mod tests {
         assert_eq!(file(&[a.clone(), b.clone()]), (State::Good, 960, 720, 60, 2000));
         assert_eq!(file(&[hole.clone(), a.clone(), b.clone(), hole.clone(), vec![1; 9]]), (State::Good, 960, 720, 60, 2000));
         assert_eq!(file(&[picture(0, 5 << 32, 0), b.clone()]).3, 60);
+        // the last picture is only half there: the one before it counts
+        let half = picture(240, (5 << 32) + 4_000_000, 0)[..ALIGN as usize].to_vec();
+        assert_eq!(file(&[a.clone(), b.clone(), half]).4, 2000);
+        assert_eq!(file(&[a[..100].to_vec()]).0, State::Broken);
+        // in two files
+        root.put("1", &a, 1);
+        root.put("2", &b, 1);
+        let of = |first: &str, last: &str| read(&root.path(first), &root.path(last));
+        assert_eq!((of("1", "2").state, of("1", "2").ms), (State::Good, 2000));
+        for (first, last) in [("2", "1"), ("none", "2"), ("1", "none"), ("1", ".")] {
+            assert_eq!(of(first, last).state, State::Broken, "{first} to {last}");
+        }
         for broken in [&[a.clone()][..], &[b, a], &[hole], &[]] {
             assert_eq!(file(broken).0, State::Broken);
         }

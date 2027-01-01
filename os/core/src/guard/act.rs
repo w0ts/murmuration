@@ -20,8 +20,11 @@ const MARK: &str = tg_plugin::wire::MARK;
 
 /// It outlives the guard: `way_back()` puts it into a session of its own.
 pub fn give_back(places: &Places, r: &Known) -> io::Result<Child> {
+    // a receiver that is a module on /data: its program and its asset from the same folder
+    let of_module = module_file(places, r.program).filter(|p| p.try_exists().unwrap_or(false));
+    let is_module = of_module.is_some();
     let mods = places.root.join(CURRENT).join("mods");
-    let program = mods.join(r.program);
+    let program = of_module.unwrap_or_else(|| mods.join(r.program));
     if !program.try_exists()? {
         return Err(io::Error::new(
             ErrorKind::NotFound,
@@ -34,7 +37,8 @@ pub fn give_back(places: &Places, r: &Known) -> io::Result<Child> {
     let mut command = Command::new(std::env::current_exe()?);
     command.arg(WAY_BACK).arg(program).args(r.words);
     if let Some(asset) = r.asset {
-        command.arg(mods.join(asset));
+        let file = module_file(places, asset).filter(|_| is_module);
+        command.arg(file.unwrap_or_else(|| mods.join(asset)));
     }
     let of_tinkerglass = std::env::vars_os()
         .map(|(k, _)| k)
@@ -49,6 +53,28 @@ pub fn give_back(places: &Places, r: &Known) -> io::Result<Child> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
+}
+
+/// `<name>/<rest>` in the folder of the module `name`, while that runs: a line `module <name> <version> runs` in `run/modules`, which
+/// tgd writes (`tgc_installed` in tinkerglass' `tgc.c`, the same conditions).
+fn module_file(places: &Places, file: &str) -> Option<PathBuf> {
+    let (name, rest) = file.split_once('/')?;
+    let text = fs::read_to_string(places.data.join("run/modules")).ok()?;
+    let version = text.lines().find_map(|line| {
+        let words: Vec<_> = line.split_ascii_whitespace().collect();
+        match words[..] {
+            ["module", n, version, "runs"] if n == name && is_token(version) => Some(version),
+            _ => None,
+        }
+    })?;
+    let folder = places.data.join("modules").join(name).join(version);
+    Some(folder.join(rest))
+}
+
+/// No way out of the folder.
+fn is_token(word: &str) -> bool {
+    let fine = |c: char| c.is_ascii_alphanumeric() || "._-+".contains(c);
+    !word.starts_with('.') && word.len() < 80 && word.chars().all(fine)
 }
 
 /// In the new process. Comes back only with an error.

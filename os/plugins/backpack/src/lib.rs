@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use tg_air::Radio;
 use tg_plugin::{Core, Info, Plugin, Result, Setting};
+use tg_receivers::modules::installed;
 
 use facts::Facts;
 use home::Home;
@@ -35,12 +36,14 @@ const NOW: &str = "Change at once";
 const AT_ONCE: &str = "At once: accidental change cuts flight video";
 const NEVER: &str = "Do nothing";
 
-const PROGRAM: &str = "vendor/tinkerglass/current/mods/backpack/bin/backpack";
+const PROGRAM: &str = "mods/backpack/bin/backpack";
 const BOOT: &str = "proc/sys/kernel/random/boot_id";
 /// Network waits for our first word. At power-on nobody knows for a while what DJI's link has.
 const SETTLES: Duration = Duration::from_secs(15);
 const ENDS_NOW: Duration = Duration::from_secs(2);
 const JUST_TYPED: Duration = Duration::from_secs(60);
+/// The core restarts Network by itself only so often, and this wish came too soon.
+const REFUSED: &str = "Automatic Network restart: once in 10 min";
 /// In the log, to be counted.
 const RESTARTS: &str = "Network restarts after ELRS Backpack";
 const NOT_KNOWN_YET: &str = "DJI link not known";
@@ -78,6 +81,8 @@ pub struct Backpack<P = Goggles> {
     retyped: Option<Instant>,
     asked_again: Option<Instant>,
     seen: Option<Shown>,
+    /// That the word on arming cannot be passed on is in the log once.
+    arm_failed: bool,
     place: PhantomData<P>,
 }
 
@@ -85,7 +90,7 @@ pub struct Backpack<P = Goggles> {
 fn files<P: Place>(own: &Path) -> Files {
     let home = own.ancestors().nth(2).unwrap_or(own);
     Files {
-        program: P::root(own).join(PROGRAM),
+        program: installed(&P::root(own), PROGRAM),
         run: own.into(),
         data: home.join("data/backpack"),
     }
@@ -144,11 +149,28 @@ impl<P: Place> Backpack<P> {
         }
         let due = self
             .wishes
-            .due(now, allowed(core), || Radio::look(&self.root));
+            .due(now, allowed(core), self.facts.is_armed(now), || {
+                Radio::look(&self.root)
+            });
         self.pass_on(core, due, now);
         if let Some(said) = self.home.answer(now) {
             self.told(core, said);
         }
+    }
+
+    /// Without a phrase nothing is heard of an aircraft.
+    fn say_armed(&mut self, core: &mut Core) {
+        let done = if core.setting(PHRASE).trim().is_empty() {
+            self.home.arm_ends()
+        } else {
+            self.home.arm(self.facts.arm)
+        };
+        if let Err(e) = &done {
+            if !self.arm_failed {
+                core.log(&format!("Arm state not passed on: {e}"));
+            }
+        }
+        self.arm_failed = done.is_err();
     }
 
     /// Whether it was asked for: not while anything is in the air or a receiver runs.
@@ -200,7 +222,13 @@ impl<P: Place> Backpack<P> {
             return;
         }
         let has_phrase = !core.setting(PHRASE).trim().is_empty();
-        let new = shown::shown(&self.facts, has_phrase, &self.answer, Instant::now());
+        let mut new = shown::shown(&self.facts, has_phrase, &self.answer, Instant::now());
+        if self.facts.listens {
+            self.asked_again = None;
+        } else if self.asked_again.is_some() && self.facts.said.is_behind_network() {
+            // still here: the core has refused
+            new.page.note = REFUSED.into();
+        }
         if !self.settled || self.seen.as_ref() == Some(&new) {
             return;
         }
@@ -219,7 +247,9 @@ impl<P: Place> Plugin for Backpack<P> {
         Info::new("ELRS Backpack", "ExpressLRS radio link, alongside Wi-Fi")
             .setting(Setting::secret(PHRASE, "Bind phrase").help("Same as ELRS radio"))
             .setting(
-                Setting::switch(HEAD, "Head tracking", true).help("Controlled by radio switch"),
+                Setting::switch(HEAD, "Head tracking", true)
+                    .help("Controlled by radio switch")
+                    .unsure("off"),
             )
             .setting(channel.help(AT_ONCE))
             .setting(Setting::switch(RECORD, "Recording from radio", true))
@@ -252,12 +282,14 @@ impl<P: Place> Plugin for Backpack<P> {
             retyped: None,
             asked_again: None,
             seen: None,
+            arm_failed: false,
             place: PhantomData,
         })
     }
 
     fn tick(&mut self, core: &mut Core) {
         self.listen(core);
+        self.say_armed(core);
         self.show(core);
     }
 
@@ -282,7 +314,10 @@ impl<P: Place> Plugin for Backpack<P> {
         }
     }
 
-    fn end(self) -> Result<()> {
+    fn end(mut self) -> Result<()> {
+        if let Err(e) = self.home.arm_ends() {
+            eprintln!("the word on arming: {e}");
+        }
         self.program.end().map_err(|why| {
             eprintln!("{why}");
             RESTART.into()

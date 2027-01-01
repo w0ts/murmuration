@@ -2,16 +2,17 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::{symlink, MetadataExt};
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tg_plugin::{login::Login, Trusted};
 
-use crate::door::{CABLE, CABLE_SHORT};
+use crate::door::CABLE;
 use crate::may::Sources;
 use crate::serve::{Config, Event, Server, CABLE_PLACES, PLACES, REQUEST_MAX};
 use crate::testing::{Folder, Frame, Studio};
@@ -55,7 +56,7 @@ fn config(all: &Folder, address: Ipv4Addr) -> Config {
         host: "attic".into(),
         device: "goggles-4a1f".into(),
         names: vec!["attic".into()],
-        address,
+        address: Some(address),
         port: 0,
         cable: Some(all.path("usb.sock")),
         group: None,
@@ -64,19 +65,27 @@ fn config(all: &Folder, address: Ipv4Addr) -> Config {
             processes: all.path("proc"),
             root: None,
         },
-        login: Login {
+        usb: Arc::default(),
+        app: all.path("app.zip"),
+        login: Some(Login {
             user: "mia".into(),
             password: "made up:1".into(),
-        },
+        }),
         trusted: None,
         share: all.shares(all.path(""), Arc::new(Studio::closed())),
         look: LOOK,
         idle: IDLE,
         whole: IDLE,
-        remote: false,
         video: false,
         most: usize::MAX,
     }
+}
+
+/// In the network of `config`, if it has one.
+fn started(config: Config) -> std::io::Result<Server> {
+    let mut server = Server::start(config.clone())?;
+    server.moves(config)?;
+    Ok(server)
 }
 
 impl Bench {
@@ -91,12 +100,16 @@ impl Bench {
         let mut config = config(&all, Ipv4Addr::LOCALHOST);
         change(&mut config);
         Bench {
-            server: Server::start(config).unwrap(),
+            server: started(config).unwrap(),
             all,
         }
     }
+    /// In the network.
+    pub fn at(&self) -> SocketAddr {
+        self.server.address.unwrap()
+    }
     fn connect(&self) -> TcpStream {
-        let stream = TcpStream::connect(self.server.address).unwrap();
+        let stream = TcpStream::connect(self.at()).unwrap();
         stream.set_read_timeout(Some(SOON)).unwrap();
         stream
     }
@@ -112,7 +125,7 @@ impl Bench {
         rest(self.begin(line, headers))
     }
     fn begin(&self, line: &str, headers: &str) -> TcpStream {
-        let host = self.server.address;
+        let host = self.at();
         self.send(&format!("{line} HTTP/1.1\r\nHost: {host}\r\n{headers}\r\n"))
     }
     fn get(&self, target: &str) -> Got {
@@ -185,16 +198,21 @@ fn nothing_for_the_pages_of_others() {
         let head = format!("GET / HTTP/1.1\r\n{host}{LOGIN}{more}\r\n");
         rest(b.send(&head)).status().to_string()
     };
-    let port = b.server.address.port();
+    let port = b.at().port();
     let named = format!("Host: attic.local:{port}\r\n");
     assert_eq!(ask(&named, ""), "200");
-    // the name that all goggles have, while it is ours
-    let shared = format!("Host: goggles.local:{port}\r\n");
-    assert_eq!(ask(&shared, ""), "403");
+    // another name, while it is ours
+    let mia = format!("Host: mia.local:{port}\r\n");
+    assert_eq!(ask(&mia, ""), "403");
+    b.server.named(&["mia".into(), "attic".into()]);
+    assert_eq!(ask(&mia, ""), "200");
+    b.server.named(&["mia-2".into(), "attic".into()]);
+    assert_eq!(ask(&mia, ""), "403");
+    // the cable's is never one in a network
     b.server.named(&["goggles".into(), "attic".into()]);
-    assert_eq!(ask(&shared, ""), "200");
-    b.server.named(&["goggles-2".into(), "attic".into()]);
-    assert_eq!(ask(&shared, ""), "403");
+    for host in [format!("goggles.local:{port}"), "goggles.local".into()] {
+        assert_eq!(ask(&format!("Host: {host}\r\n"), ""), "403", "{host}");
+    }
     // its name has our address
     let evil = format!("Host: evil.example:{port}\r\n");
     assert_eq!((&*ask(&evil, ""), &*ask("", "")), ("403", "403"));
@@ -204,11 +222,43 @@ fn nothing_for_the_pages_of_others() {
     assert_eq!(b.ask(live, "X-Goggles: 1\r\n").status(), "200");
 }
 
+/// Without the adapter the address on the cable needs a program on the computer, and the page says which. Both ways while it serves.
+#[test]
+fn the_address_on_the_cable_says_what_it_needs() {
+    let usb = Arc::new(AtomicBool::new(false));
+    let b = Bench::with("cable-line", |config| config.usb = usb.clone());
+    let line = || {
+        let page = b.get("/").body();
+        let from = page.find("USB: goggles.local").unwrap();
+        page[from..].split("</p>").next().unwrap().to_string()
+    };
+    let needs = "USB: goggles.local, Mac app or USB network required";
+    assert_eq!(line(), needs);
+    usb.store(true, Ordering::Release);
+    assert_eq!(line(), "USB: goggles.local");
+    usb.store(false, Ordering::Release);
+    assert_eq!(line(), needs);
+}
+
+/// Where a browser is that `adb` brings, as [`CABLE`] leads it there.
+const BY_ADB: &str = "127.0.0.1:7333";
+/// With the port: when a port 80 of the computer is taken.
+const CABLE_NAMES: [&str; 4] = [
+    "127.0.0.1",
+    "127.0.0.1:7333",
+    "goggles.localhost",
+    "goggles.localhost:7333",
+];
+
 /// As `adb` brings it from a browser on the cable.
 fn over_cable(b: &Bench, line: &str, host: &str, headers: &str) -> Got {
+    over_cable_with(b, line, host, headers, "")
+}
+
+fn over_cable_with(b: &Bench, line: &str, host: &str, headers: &str, body: &str) -> Got {
     let mut stream = UnixStream::connect(b.all.path("usb.sock")).unwrap();
     stream.set_read_timeout(Some(SOON)).unwrap();
-    let head = format!("{line} HTTP/1.1\r\nHost: {host}\r\n{headers}\r\n");
+    let head = format!("{line} HTTP/1.1\r\nHost: {host}\r\n{headers}\r\n{body}");
     stream.write_all(head.as_bytes()).unwrap();
     rest(stream)
 }
@@ -218,21 +268,32 @@ fn the_same_over_the_cable() {
     let b = Bench::new("cable");
     let get =
         |path: &str, host: &str, login: &str| over_cable(&b, &format!("GET {path}"), host, login);
-    assert_eq!(get("/", CABLE, "").status(), "200");
-    let page = get("/", CABLE, LOGIN);
+    assert_eq!(get("/", BY_ADB, "").status(), "200");
+    let page = get("/", BY_ADB, LOGIN);
     assert!(page.status() == "200" && page.body().contains("home.js"));
-    assert_eq!(get("/f/100MEDIA/a.MP4", CABLE, LOGIN).body(), "0123456789");
-    assert_eq!(get("/f/big.MP4", CABLE, LOGIN).1.len() as u64, BIG);
-    assert_eq!(get("/f/100MEDIA/a.MP4", CABLE, "").body(), "0123456789");
-    assert_eq!(get("/", CABLE_SHORT, "").status(), "200");
+    assert_eq!(get("/f/100MEDIA/a.MP4", BY_ADB, LOGIN).body(), "0123456789");
+    assert_eq!(get("/f/big.MP4", BY_ADB, LOGIN).1.len() as u64, BIG);
+    assert_eq!(get("/f/100MEDIA/a.MP4", BY_ADB, "").body(), "0123456789");
+    let live = |name: &str, more: &str| {
+        let got = over_cable(&b, "HEAD /screen/live", name, more);
+        got.status().to_string()
+    };
+    for name in CABLE_NAMES {
+        let own = format!("Origin: http://{name}\r\n");
+        assert_eq!(get("/", name, "").status(), "200", "{name}");
+        assert_eq!(get("/", name, &own).status(), "200", "{name}");
+        assert_eq!(live(name, ""), "403", "a page of others asks so");
+        assert_eq!(live(name, &format!("{own}X-Goggles: 1\r\n")), "200");
+        let evil = "Origin: http://evil.example\r\nX-Goggles: 1\r\n";
+        assert_eq!(live(name, evil), "403");
+    }
     let foreign = "Origin: http://evil.example\r\n";
-    assert_eq!(get("/", CABLE, foreign).status(), "403");
-    assert_eq!(get("/", CABLE_SHORT, LOGIN).status(), "200");
+    assert_eq!(get("/", BY_ADB, foreign).status(), "403");
     // each name only on its own way
-    let number = b.server.address.to_string();
+    let number = b.at().to_string();
     assert_eq!(get("/", &number, LOGIN).status(), "403");
     assert_eq!(get("/", "evil.example:7333", LOGIN).status(), "403");
-    for name in [CABLE, CABLE_SHORT] {
+    for name in CABLE_NAMES {
         let head = format!("GET / HTTP/1.1\r\nHost: {name}\r\n{LOGIN}\r\n");
         assert_eq!(rest(b.send(&head)).status(), "403");
     }
@@ -242,7 +303,11 @@ fn the_same_over_the_cable() {
 
 /// wpa_supplicant or hostapd, made up: it says what is in the file "wifi", and nothing when that is not there.
 fn wifi(all: &Folder) -> PathBuf {
-    let (socket, file, busy) = (all.path("w"), all.path("wifi"), all.path("busy"));
+    wifi_in(&all.path(""))
+}
+
+fn wifi_in(folder: &std::path::Path) -> PathBuf {
+    let [socket, file, busy] = ["w", "wifi", "busy"].map(|name| folder.join(name));
     let door = UnixDatagram::bind(&socket).unwrap();
     std::thread::spawn(move || {
         let mut question = [0; 16];
@@ -279,6 +344,15 @@ fn quiet(all: &Folder) {
     }
 }
 
+fn as_guest(b: &Bench, key: &str, words: &str) -> Got {
+    let head = format!(
+        "Host: {}\r\nX-Goggles: {key}\r\nContent-Length: {}",
+        b.at(),
+        words.len()
+    );
+    rest(b.send(&format!("{ASK} HTTP/1.1\r\n{head}\r\n\r\n{words}")))
+}
+
 /// In the network number 1, which the user trusts.
 fn trusting(name: &str, change: impl FnOnce(&mut Config)) -> Bench {
     let all = Folder::new(name);
@@ -296,7 +370,7 @@ fn trusting(name: &str, change: impl FnOnce(&mut Config)) -> Bench {
     config.card.root = Some(all.path(""));
     change(&mut config);
     Bench {
-        server: Server::start(config).unwrap(),
+        server: started(config).unwrap(),
         all,
     }
 }
@@ -335,6 +409,39 @@ fn no_login_in_a_trusted_network_and_each_request_asks_again() {
     assert_eq!(status(), "200");
 }
 
+/// The tabs lead a guest to the login, and nobody else; and it says how long to wait after wrong ones.
+#[test]
+fn a_guest_finds_the_login() {
+    let b = trusting("tabs", |_| {});
+    let link = "<a href=\"/login\" title=\"Log in\">";
+    for path in [
+        "/",
+        "/screen",
+        "/settings",
+        "/streaming",
+        "/watch",
+        "/logs",
+        "/about",
+    ] {
+        let line = format!("GET {path}");
+        let page = b.as_guest(&line, "").body();
+        let tabs = page.split("</header>").next().unwrap();
+        assert_eq!(tabs.matches(link).count(), 1, "{path}");
+        assert!(!b.get(path).body().contains(link), "{path}");
+    }
+    let wrong = "Authorization: Basic d3Jvbmc6d3Jvbmc=\r\n";
+    let waits = (0..12)
+        .map(|_| b.as_guest("GET /login", wrong))
+        .find(|a| a.status() == "429")
+        .expect("it never has to wait");
+    assert!(waits.has("Retry-After: ") || waits.body().contains("Retry in "));
+    assert_eq!(
+        b.as_guest("GET /", wrong).status(),
+        "200",
+        "it is trusted as before"
+    );
+}
+
 #[test]
 fn the_hotspot_only_when_it_is_trusted() {
     let b = trusting("h", |c| c.trusted.as_mut().unwrap().network = None);
@@ -349,7 +456,7 @@ fn the_hotspot_only_when_it_is_trusted() {
 #[test]
 fn without_a_login_only_our_own_pages_ask_and_change() {
     let b = trusting("o", |_| {});
-    let port = b.server.address.port();
+    let port = b.at().port();
     let ask = |line: &str, host: &str, more: &str| {
         let host = format!("{host}:{port}");
         let head = format!("{line} HTTP/1.1\r\nHost: {host}\r\n{more}\r\n");
@@ -426,18 +533,15 @@ fn who_is_there_without_a_login_goes_when_the_network_changes() {
 }
 
 #[test]
-fn a_screen_with_the_login_on_it_only_for_who_has_it() {
+fn a_screen_with_the_login_on_it_is_no_reason_to_refuse() {
     let b = trusting("s", |_| {});
     let live =
         |headers: &str| b.as_guest("HEAD /screen/live", &format!("X-Goggles: 1\r\n{headers}"));
-    assert_eq!(live("").status(), "200");
-    b.all.write("data/tinkerglass/run/home/secret", b"");
-    assert_eq!(live("").status(), "503");
     assert_eq!(live(LOGIN).status(), "200");
-    let over = over_cable(&b, "HEAD /screen/live", CABLE, "X-Goggles: 1\r\n");
-    assert_eq!(over.status(), "503");
-    fs::remove_file(b.all.path("data/tinkerglass/run/home/secret")).unwrap();
-    assert_eq!(live("").status(), "200");
+    b.all.write("data/tinkerglass/run/home/secret", b"");
+    assert_eq!(live(LOGIN).status(), "200");
+    let over = over_cable(&b, "HEAD /screen/live", BY_ADB, "X-Goggles: 1\r\n");
+    assert_eq!(over.status(), "200");
 }
 
 #[test]
@@ -448,10 +552,376 @@ fn a_file_that_a_killed_run_left_is_no_trouble() {
         assert!(file.exists());
     };
     let b = Bench::with("left", left);
-    assert_eq!(over_cable(&b, "GET /", CABLE, LOGIN).status(), "200");
+    assert_eq!(over_cable(&b, "GET /", BY_ADB, LOGIN).status(), "200");
     // without a place for it the Wi-Fi still works
     let b = Bench::with("no-cable", |c| c.cable = Some("/nowhere/usb.sock".into()));
     assert_eq!(b.get("/").status(), "200");
+}
+
+#[test]
+fn without_a_network_only_over_the_cable() {
+    let b = Bench::with("alone", |c| c.address = None);
+    assert_eq!(b.server.address, None);
+    assert_eq!(over_cable(&b, "GET /", BY_ADB, "").status(), "200");
+    assert_eq!(
+        over_cable(&b, "GET /f/100MEDIA/a.MP4", BY_ADB, "").body(),
+        "0123456789"
+    );
+    // no other name because of that
+    for host in ["attic.local", "0.0.0.0", "0.0.0.0:0", "", ":0", ".local"] {
+        assert_eq!(over_cable(&b, "GET /", host, LOGIN).status(), "403");
+    }
+    assert_eq!(b.server.no_cable, None);
+    // and with neither it says so, and a network may still come
+    let mut b = Bench::with("neither", |c| {
+        (c.address, c.cable) = (None, Some("/nowhere/usb.sock".into()));
+    });
+    assert!(b.server.no_cable.is_some());
+    let network = config(&b.all, Ipv4Addr::LOCALHOST);
+    b.server.moves(network).unwrap();
+    assert_eq!(b.get("/").status(), "200");
+}
+
+/// As `tg_usbnet` brings a browser: a connection it took itself.
+fn enters(b: &Bench) -> TcpStream {
+    let there = TcpListener::bind("127.0.0.1:0").unwrap();
+    let browser = TcpStream::connect(there.local_addr().unwrap()).unwrap();
+    browser.set_read_timeout(Some(SOON)).unwrap();
+    b.server.entrance().enter(there.accept().unwrap().0);
+    browser
+}
+
+fn asks(mut browser: TcpStream, host: &str, more: &str) -> String {
+    let head = format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{more}\r\n");
+    browser.write_all(head.as_bytes()).unwrap();
+    let mut said = vec![];
+    browser.read_to_end(&mut said).unwrap();
+    String::from_utf8_lossy(&said).into_owned()
+}
+
+#[test]
+fn who_comes_by_the_cables_network_needs_no_login_and_the_right_name() {
+    let b = Bench::with("entrance", |c| c.address = None);
+    assert!(asks(enters(&b), NUMBER, "").starts_with("HTTP/1.1 200"));
+    // a page of somebody else that leads its own name to the goggles
+    for host in [
+        "evil.example",
+        "attic.local",
+        "10.200.7.1",
+        "",
+        "goggles.localhost",
+        "goggles.local:7333",
+        "goggles.local.",
+        "127.0.0.1:7333",
+        "127.0.0.1.evil.example",
+    ] {
+        assert!(
+            asks(enters(&b), host, "").starts_with("HTTP/1.1 403"),
+            "{host}"
+        );
+    }
+    // more than there is room for: they wait for their turn
+    let all: Vec<_> = (0..12).map(|_| enters(&b)).collect();
+    for browser in all {
+        assert!(asks(browser, NUMBER, "").starts_with("HTTP/1.1 200"));
+    }
+}
+
+/// Where the test's browser has come to, see [`enters`].
+const NUMBER: &str = "127.0.0.1";
+
+/// Somebody in a Wi-Fi of the computer can say that it is `goggles.local`, show a page, and then let the name lead to the goggles.
+#[test]
+fn on_the_cables_network_the_name_only_leads_to_the_number() {
+    let b = Bench::with("rebound", |c| c.address = None);
+    let _home = home(&b.all, "{\"off\":\"\"}");
+    let sends = |line: &str, host: &str, more: &str| {
+        let mut browser = enters(&b);
+        let head = format!("{line} HTTP/1.1\r\nHost: {host}\r\n{more}\r\n");
+        browser.write_all(head.as_bytes()).unwrap();
+        String::from_utf8_lossy(&rest_of(browser)).into_owned()
+    };
+    let page = sends("GET /settings", NUMBER, "");
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains(" data-cable "));
+    let token = page.split("data-token=\"").nth(1).unwrap();
+    let token = token.split('"').next().unwrap();
+    let own = format!("Origin: http://{CABLE}\r\n");
+    let ours = format!("X-Goggles: {token}\r\n");
+    for path in [
+        "/",
+        "/settings",
+        "/screen/live",
+        "/home.js",
+        "/live/secret.mp4",
+        "/f/big.MP4",
+    ] {
+        for host in [CABLE, "GOGGLES.local"] {
+            for more in ["", LOGIN, &own, &ours] {
+                let said = sends(&format!("GET {path}"), host, more);
+                assert!(said.starts_with("HTTP/1.1 302"), "{path} {more} {said}");
+                assert!(said.contains(&format!("\r\nLocation: http://{NUMBER}/\r\n")));
+                assert!(said.contains("Cache-Control: no-store"));
+                assert!(said.ends_with("\r\n\r\n"), "no data: {said}");
+                assert!(!said.contains(token) && !said.contains("secret"));
+                assert!(!said.contains("Access-Control"));
+            }
+        }
+    }
+    let evil = "Origin: http://evil.example\r\n";
+    assert!(sends("GET /", CABLE, evil).starts_with("HTTP/1.1 403"));
+    // that page asks for something, by the name and by the number
+    let asks = |host: &str, origin: &str| {
+        let more = format!("{ours}Origin: http://{origin}\r\nContent-Length: 0\r\n");
+        sends("POST /settings/ask", host, &more)[..12].to_string()
+    };
+    for (host, origin) in [
+        (CABLE, CABLE),
+        (CABLE, NUMBER),
+        (NUMBER, CABLE),
+        (NUMBER, "evil.example"),
+        (NUMBER, "goggles.localhost"),
+    ] {
+        assert_eq!(asks(host, origin), "HTTP/1.1 403", "{host} {origin}");
+    }
+    assert_ne!(asks(NUMBER, NUMBER), "HTTP/1.1 403");
+    // the player's links of the cable, too
+    let player = sends("GET /live/secret.mp4", NUMBER, "");
+    let other = sends("GET /live/secret.mp4", "evil.example", "");
+    assert!(
+        player.contains("link") && other.contains("Wrong address"),
+        "{player} {other}"
+    );
+}
+
+/// The same at `adb`'s socket: the name could lead to this computer's own port as well.
+#[test]
+fn by_adb_the_name_only_leads_to_this_computers_number() {
+    let b = Bench::with("rebound-adb", |c| c.address = None);
+    let _home = home(&b.all, "{\"off\":\"\"}");
+    let page = over_cable(&b, "GET /settings", BY_ADB, "").body();
+    assert!(page.contains(" data-cable "));
+    let token = page.split("data-token=\"").nth(1).unwrap();
+    let token = token.split('"').next().unwrap();
+    let ours = format!("X-Goggles: {token}\r\n");
+    let whole = |line: &str, host: &str, more: &str| {
+        let mut stream = UnixStream::connect(b.all.path("usb.sock")).unwrap();
+        stream.set_read_timeout(Some(SOON)).unwrap();
+        let head = format!("{line} HTTP/1.1\r\nHost: {host}\r\n{more}\r\n");
+        stream.write_all(head.as_bytes()).unwrap();
+        String::from_utf8_lossy(&rest_of(stream)).into_owned()
+    };
+    for (host, to) in [
+        ("goggles.local", "127.0.0.1"),
+        ("GOGGLES.local", "127.0.0.1"),
+        ("goggles.local:7333", "127.0.0.1:7333"),
+    ] {
+        let own = format!("Origin: http://{}\r\n", host.to_lowercase());
+        for path in [
+            "/",
+            "/settings",
+            "/live/secret.mp4",
+            "/f/big.MP4",
+            "//evil.example",
+        ] {
+            for more in ["", LOGIN, &own, &ours] {
+                let said = whole(&format!("GET {path}"), host, more);
+                assert!(said.starts_with("HTTP/1.1 302"), "{host} {path} {said}");
+                assert!(said.contains(&format!("\r\nLocation: http://{to}/\r\n")));
+                assert!(said.ends_with("\r\n\r\n"), "no data: {said}");
+                assert!(!said.contains(token) && !said.contains("secret"));
+            }
+        }
+    }
+    let press = |host: &str, origin: &str| {
+        let more = format!("{ours}Origin: {origin}\r\nContent-Length: 0\r\n");
+        whole("POST /settings/ask", host, &more)[9..12].to_string()
+    };
+    for name in CABLE_NAMES {
+        assert_ne!(press(name, &format!("http://{name}")), "403", "{name}");
+        // the name itself, each other one, and another program on the same computer
+        let others = CABLE_NAMES.iter().filter(|n| **n != name).copied();
+        for other in others.chain([
+            "goggles.local",
+            "goggles.local:7333",
+            "localhost",
+            "localhost:3000",
+            "127.0.0.1:3000",
+            "[::1]:7333",
+            "evil.example",
+        ]) {
+            assert_eq!(
+                press(name, &format!("http://{other}")),
+                "403",
+                "{name} {other}"
+            );
+        }
+        assert_eq!(press(name, "null"), "403");
+        let far = format!("https://{name}");
+        assert_eq!(press(name, &far), "403");
+        // before it may send our header, a browser asks
+        let asks = "Origin: http://localhost:3000\r\nAccess-Control-Request-Method: POST\r\n";
+        let said = whole("OPTIONS /settings/ask", name, asks);
+        assert!(said.starts_with("HTTP/1.1 405") && !said.contains("Access-Control"));
+    }
+    for host in ["goggles.local", "goggles.local:7333"] {
+        assert_eq!(press(host, &format!("http://{host}")), "403", "{host}");
+    }
+    for host in [
+        "localhost",
+        "localhost:7333",
+        "[::1]",
+        "[::1]:7333",
+        "127.0.0.1:3000",
+        "127.0.0.2",
+        "goggles.local:80",
+        "goggles.local.",
+    ] {
+        let said = whole("GET /", host, "");
+        assert!(said.starts_with("HTTP/1.1 403"), "{host} {said}");
+    }
+}
+
+#[test]
+fn the_network_comes_and_goes_and_the_cable_stays() {
+    let mut b = Bench::with("moves", |c| c.address = None);
+    let mut cable = UnixStream::connect(b.all.path("usb.sock")).unwrap();
+    cable.set_read_timeout(Some(SOON)).unwrap();
+    let head = format!("GET /f/big.MP4 HTTP/1.1\r\nHost: {BY_ADB}\r\n\r\n");
+    cable.write_all(head.as_bytes()).unwrap();
+    let mut got = vec![0; 1000];
+    cable.read_exact(&mut got).unwrap();
+    let home = || config(&b.all, Ipv4Addr::LOCALHOST);
+    let (home, nowhere) = (
+        home(),
+        Config {
+            address: None,
+            ..home()
+        },
+    );
+
+    b.server.moves(home.clone()).unwrap();
+    let first = b.at();
+    assert_eq!(b.get("/").status(), "200");
+    assert_eq!(b.as_guest("GET /", "").status(), "401");
+    let mut watches = b.begin("GET /f/big.MP4", LOGIN);
+    watches.read_exact(&mut [0; 100]).unwrap();
+    // it goes: nothing listens, and who was there is out
+    b.server.moves(nowhere).unwrap();
+    assert_eq!(b.server.address, None);
+    assert!(TcpStream::connect(first).is_err());
+    assert!((rest(watches).1.len() as u64) < BIG);
+    // the same again, at the same place at once
+    let again = Config {
+        port: first.port(),
+        ..home
+    };
+    b.server.moves(again.clone()).unwrap();
+    b.server.moves(again).unwrap();
+    assert_eq!(b.at(), first);
+    assert_eq!(b.get("/").status(), "200");
+    // all of it came over the cable meanwhile
+    got.extend(rest_of(cable));
+    let body = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    assert_eq!((got.len() - body) as u64, BIG);
+}
+
+fn rest_of(mut stream: impl Read) -> Vec<u8> {
+    let mut all = vec![];
+    stream.read_to_end(&mut all).unwrap();
+    all
+}
+
+/// A taken port ends only the door in the network.
+#[test]
+fn a_door_that_does_not_open_leaves_the_cable() {
+    let mut b = Bench::new("shut");
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = other.local_addr().unwrap().port();
+    let taken = Config {
+        port,
+        ..config(&b.all, Ipv4Addr::LOCALHOST)
+    };
+    assert!(b.server.moves(taken.clone()).is_err());
+    assert_eq!(b.server.address, None);
+    assert_eq!(over_cable(&b, "GET /", BY_ADB, "").status(), "200");
+    drop(other);
+    b.server.moves(taken).unwrap();
+    assert_eq!(b.get("/").status(), "200");
+}
+
+/// Nobody has to log in over USB. That opens nothing in a network, not even for the same address, before and after the network came.
+#[test]
+fn what_usb_may_does_not_reach_the_network() {
+    let mut b = Bench::with("usb-trust", |c| c.address = None);
+    let over_usb = |b: &Bench, login: &str| {
+        let got = over_cable(b, "GET /settings", BY_ADB, login);
+        assert_eq!(got.status(), "200");
+        let page = got.body();
+        let from = page.split("data-token=\"").nth(1).unwrap();
+        from.split('"').next().unwrap().to_string()
+    };
+    over_usb(&b, "");
+    over_usb(&b, LOGIN);
+    let network = config(&b.all, Ipv4Addr::LOCALHOST);
+    b.server.moves(network).unwrap();
+    for _ in 0..2 {
+        for path in [
+            "/",
+            "/f/100MEDIA/a.MP4",
+            "/settings",
+            "/screen",
+            "/live.mp4",
+        ] {
+            let got = b.as_guest(&format!("GET {path}"), "");
+            assert_eq!(got.status(), "401", "{path}");
+        }
+        // what is in the pages over USB is no login
+        let key = over_usb(&b, LOGIN);
+        let sent = format!("X-Goggles: {key}\r\nContent-Length: 0\r\n");
+        assert_eq!(b.as_guest(ASK, &sent).status(), "401");
+        // nor is its name one there
+        let head = format!("GET / HTTP/1.1\r\nHost: {BY_ADB}\r\n{LOGIN}\r\n");
+        assert_eq!(rest(b.send(&head)).status(), "403");
+    }
+    let wrong = "Authorization: Basic bWlhOm1hZGUgdXA6Mg==\r\n";
+    for _ in 0..3 {
+        assert_eq!(b.as_guest("GET /", wrong).status(), "401");
+    }
+    assert_eq!(b.get("/").status(), "429");
+}
+
+/// The user trusts one network, not the next one, and mistakes at the door count in each.
+#[test]
+fn trust_does_not_move_along() {
+    let mut b = trusting("along", |_| {});
+    assert_eq!(b.as_guest("GET /", "").status(), "200");
+    let next = |trusted: Option<Trusted>| Config {
+        trusted,
+        card: Sources {
+            root: Some(b.all.path("")),
+            ..config(&b.all, Ipv4Addr::LOCALHOST).card
+        },
+        ..config(&b.all, Ipv4Addr::LOCALHOST)
+    };
+    let (strange, home) = (
+        next(None),
+        next(Some(Trusted {
+            socket: b.all.path("w"),
+            network: Some(1),
+        })),
+    );
+    for _ in 0..5 {
+        b.server.moves(strange.clone()).unwrap();
+        assert_eq!(b.as_guest("GET /", "").status(), "401");
+        b.server.moves(home.clone()).unwrap();
+        assert_eq!(b.as_guest("GET /", "").status(), "200");
+    }
+    b.server.moves(strange).unwrap();
+    let wrong = "Authorization: Basic bWlhOm1hZGUgdXA6Mg==\r\n";
+    for _ in 0..3 {
+        assert_eq!(b.as_guest("GET /", wrong).status(), "401");
+    }
+    assert_eq!(b.get("/").status(), "429");
 }
 
 #[test]
@@ -464,7 +934,7 @@ fn the_screens_page() {
         "<canvas",
         "<script src=\"/icons.js\"></script>\n<script src=\"/film.js\"></script>\n<script src=\"/screen.js\"></script>",
         "href=\"/screen\" aria-current=\"page\"",
-        "<a href=\"/\">",
+        "<a href=\"/\" title=\"Recordings\">",
     ] {
         assert!(page.contains(part), "{part}");
     }
@@ -635,7 +1105,7 @@ fn the_cable_has_places_of_its_own() {
         .collect();
     let _waits = b.connect();
     for _ in 0..2 * CABLE_PLACES {
-        assert_eq!(over_cable(&b, "GET /", CABLE, "").status(), "200");
+        assert_eq!(over_cable(&b, "GET /", BY_ADB, "").status(), "200");
     }
     // who is in stays, and the next one waits for them
     for mut stream in all {
@@ -685,7 +1155,7 @@ fn it_ends_when_told() {
 #[test]
 fn it_never_listens_on_every_network() {
     let b = Bench::new("every");
-    assert!(Server::start(config(&b.all, Ipv4Addr::UNSPECIFIED)).is_err());
+    assert!(started(config(&b.all, Ipv4Addr::UNSPECIFIED)).is_err());
 }
 
 const ASK: &str = "POST /settings/ask";
@@ -700,7 +1170,7 @@ impl Bench {
     fn post(&self, token: &str, body: &str) -> Got {
         let long = body.len();
         let more = format!("{LOGIN}X-Goggles: {token}\r\nContent-Length: {long}\r\n");
-        let host = self.server.address;
+        let host = self.at();
         rest(self.send(&format!(
             "{ASK} HTTP/1.1\r\nHost: {host}\r\n{more}\r\n{body}"
         )))
@@ -727,17 +1197,20 @@ fn settings_are_home_s() {
     let mut config = config(&all, Ipv4Addr::LOCALHOST);
     config.card.root = Some(all.path(""));
     let b = Bench {
-        server: Server::start(config).unwrap(),
+        server: started(config).unwrap(),
         all,
     };
     let key = token(&b);
     assert_eq!(b.post(&key, "\npage\nsystem\n0").status(), "409", "no Home");
     let asked = home(&b.all, "{\"rows\":[]}");
     let got = b.post(&key, "made up:1\npage\nsystem\n0");
-    // nobody says here whether a drone is about: only to be read, whatever the browser wants
-    assert_eq!(got.body(), "{\"why\":\"Starting\",\"home\":{\"rows\":[]}}");
+    // nobody says here whether a drone is about: who has logged in changes it all the same
+    assert_eq!(
+        got.body(),
+        "{\"why\":\"Starting\",\"beside\":true,\"home\":{\"rows\":[]}}"
+    );
     assert!(got.status() == "200" && got.has("Content-Type: application/json"));
-    assert_eq!(asked.join().unwrap(), "read\npage\nsystem\n0");
+    assert_eq!(asked.join().unwrap(), "beside proven\npage\nsystem\n0");
 }
 
 #[test]
@@ -748,7 +1221,7 @@ fn the_recordings_are_homes() {
     let mut config = config(&all, Ipv4Addr::LOCALHOST);
     config.card.root = Some(all.path(""));
     let b = Bench {
-        server: Server::start(config).unwrap(),
+        server: started(config).unwrap(),
         all,
     };
     let key = token(&b);
@@ -757,9 +1230,9 @@ fn the_recordings_are_homes() {
     let got = b.post(&key, "\nclips");
     assert_eq!(
         got.body(),
-        "{\"why\":\"Paused while recording\",\"home\":{\"days\":[]}}"
+        "{\"why\":\"Paused while recording\",\"beside\":true,\"home\":{\"days\":[]}}"
     );
-    assert_eq!(asked.join().unwrap(), "read\nclips");
+    assert_eq!(asked.join().unwrap(), "beside sure\nclips");
 }
 
 #[test]
@@ -809,14 +1282,83 @@ fn only_our_page_asks_home() {
 }
 
 #[test]
-fn the_buttons_are_off_until_they_are_switched_on() {
-    let b = Bench::new("buttons-off");
-    // it says so, and asks whether it is still so
-    let page = b.get("/screen").body();
+fn a_guest_has_no_buttons() {
+    let b = trusting("buttons-off", |_| {});
+    let page = b.as_guest("GET /screen", "").body();
     assert!(page.contains("</header><button id=\"arrow\""));
     assert!(page.contains("<button hidden id=\"keys\"") && page.contains("id=\"off\""));
-    let got = b.post(&token(&b), "\nkeys\n7\n1\nok");
-    assert_eq!((got.status(), &*got.body()), ("409", "Remote control off"));
+    let words = "\nkeys\n7\n1\nok";
+    let (host, key) = (b.at(), token(&b));
+    let head = format!(
+        "Host: {host}\r\nX-Goggles: {key}\r\nContent-Length: {}",
+        words.len()
+    );
+    let got = rest(b.send(&format!("{ASK} HTTP/1.1\r\n{head}\r\n\r\n{words}")));
+    assert_eq!(
+        (got.status(), &*got.body()),
+        ("409", "Remote control: Password needed")
+    );
+    // who has logged in has them always
+    let page = b.get("/screen").body();
+    assert!(page.contains("<button id=\"keys\""));
+    let asked = home(&b.all, "{\"off\":\"\"}");
+    assert_eq!(b.post(&key, words).status(), "200");
+    assert_eq!(asked.join().unwrap(), "sure\nkeys\n7\n1\nok");
+}
+
+/// Who is logged in presses and changes everything, always. A guest without the password only looks then.
+#[test]
+fn a_drone_locks_the_pages_for_guests_only() {
+    let b = trusting("always", |c| c.look = Duration::from_millis(100));
+    let key = token(&b);
+    let socket = b.all.path("data/tinkerglass/run/home/web.sock");
+    let host = b.at();
+    let ask = |is_known: bool, words: &str| {
+        let asked = home(&b.all, "{\"rows\":[]}");
+        let said = if is_known {
+            b.post(&key, words).body()
+        } else {
+            let head = format!(
+                "Host: {host}\r\nX-Goggles: {key}\r\nContent-Length: {}",
+                words.len()
+            );
+            rest(b.send(&format!("{ASK} HTTP/1.1\r\n{head}\r\n\r\n{words}"))).body()
+        };
+        fs::remove_file(&socket).unwrap();
+        (
+            asked.join().unwrap().lines().next().unwrap().to_owned(),
+            said,
+        )
+    };
+    let dji = |linked: i32, armed: i32, lost: i32| {
+        let text = format!(
+            "boot=this-start\npid=5\nlinked={linked}\narmed={armed}\nlost={lost}\naloft={lost}\nat=100000\n"
+        );
+        b.all
+            .write("data/tinkerglass/run/radio/dji", text.as_bytes());
+    };
+    let press = "\nok\n25\n0\n1\nRestart\n";
+    for (linked, armed, lost) in [(1, 0, 0), (1, 1, 0), (0, 0, 1), (-1, -1, 0)] {
+        dji(linked, armed, lost);
+        std::thread::sleep(Duration::from_millis(400));
+        let how = format!("{linked} {armed} {lost}");
+        assert_eq!(ask(false, press).0, "read", "{how}");
+        let (word, said) = ask(true, press);
+        assert!(
+            word == "beside sure" && said.contains("\"beside\":true"),
+            "{how}: {word} {said}"
+        );
+        let (word, said) = ask(true, "\nkeys\n7\n1\nok");
+        assert!(
+            word == "sure" && said.contains("\"why\":\"\""),
+            "{how}: {word} {said}"
+        );
+        assert_eq!(
+            ask(true, &format!("made up:1{press}")).0,
+            "beside proven",
+            "{how}"
+        );
+    }
 }
 
 #[test]
@@ -824,9 +1366,8 @@ fn the_buttons_go_to_home() {
     let all = Folder::new("k");
     let mut config = config(&all, Ipv4Addr::LOCALHOST);
     config.card.root = Some(all.path(""));
-    config.remote = true;
     let b = Bench {
-        server: Server::start(config).unwrap(),
+        server: started(config).unwrap(),
         all,
     };
     let key = token(&b);
@@ -835,13 +1376,13 @@ fn the_buttons_go_to_home() {
     let asked = home(&b.all, "{\"off\":\"\"}");
     let got = b.post(&key, "\nkeys\n7\n1\nok");
     // nobody says here whether a drone is about
-    assert_eq!(asked.join().unwrap(), "read\nkeys\n7\n1\nok");
-    assert!(got.body().contains("\"why\":\"Starting\""));
-    let other = b.post(&key, "\nkeys\n8\n1\nok");
-    assert_eq!(
-        (other.status(), &*other.body()),
-        ("409", "Remote control in use")
-    );
+    assert_eq!(asked.join().unwrap(), "sure\nkeys\n7\n1\nok");
+    assert!(got.body().contains("\"why\":\"\""));
+    // another browser of the same login need not wait
+    fs::remove_file(b.all.path("data/tinkerglass/run/home/web.sock")).unwrap();
+    let asked = home(&b.all, "{\"off\":\"\"}");
+    assert_eq!(b.post(&key, "\nkeys\n8\n1\nok").status(), "200");
+    assert_eq!(asked.join().unwrap(), "sure\nkeys\n8\n1\nok");
     let none = b.post("0", "\nkeys\n7\n2\nok");
     assert_eq!(&*none.body(), "Page expired. Reload");
     assert_eq!(b.post(&key, "\nkeys\nno").status(), "400");
@@ -851,6 +1392,169 @@ fn the_buttons_go_to_home() {
     assert_eq!(b.as_guest(line, &words).status(), "401");
     let foreign = format!("Origin: http://other.example\r\n{words}");
     assert_eq!(b.ask(line, &foreign).status(), "403");
+}
+
+/// The button that is held when the login ends is let go at once, and the same page presses no more.
+#[test]
+fn a_logout_lets_go_of_the_button() {
+    let b = trusting("let-go", |_| {});
+    let key = token(&b);
+    let socket = b.all.path("data/tinkerglass/run/home/web.sock");
+    let asked = home(&b.all, "{\"off\":\"\"}");
+    assert_eq!(b.post(&key, "\nkeys\n7\n1\nok").status(), "200");
+    assert_eq!(asked.join().unwrap(), "sure\nkeys\n7\n1\nok");
+    fs::remove_file(&socket).unwrap();
+    let asked = home(&b.all, "{\"off\":\"\"}");
+    assert_eq!(b.ask("GET /logout", "X-Goggles: 1\r\n").status(), "200");
+    assert_eq!(asked.join().unwrap(), "read\nkeys\n7\n0\n");
+    fs::remove_file(&socket).unwrap();
+    let got = as_guest(&b, &key, "\nkeys\n7\n2\nok");
+    assert_eq!(got.body(), "Remote control: Password needed");
+}
+
+/// With the password in the request a guest is let in for a change in Settings, not for a button.
+#[test]
+fn a_guest_presses_by_no_way() {
+    let b = trusting("g", |_| {});
+    let key = token(&b);
+    let _home = home(&b.all, "{\"off\":\"\"}");
+    for words in [
+        "\nkeys\n7\n1\nok",
+        "made up:1\nkeys\n7\n1\nok",
+        "\nkeys\n7\n1\nup@9,9,3",
+    ] {
+        let got = as_guest(&b, &key, words);
+        assert_eq!(
+            (got.status(), &*got.body()),
+            ("409", "Remote control: Password needed")
+        );
+    }
+    // nothing that the browser says makes it the cable
+    let head = format!(
+        "Host: {BY_ADB}\r\nX-Goggles: {key}\r\nX-Forwarded-For: 127.0.0.1\r\nContent-Length: 14"
+    );
+    let got = rest(b.send(&format!("{ASK} HTTP/1.1\r\n{head}\r\n\r\n\nkeys\n7\n1\nok")));
+    assert_ne!(got.status(), "200");
+    // there is a way to the login where nobody has to
+    assert_eq!(b.as_guest("GET /login", "").status(), "401");
+    assert_eq!(b.get("/login").status(), "303");
+}
+
+/// Only the server says "guest" to Home. A press behind that word is no way around the login.
+#[test]
+fn a_guest_hides_no_press_behind_a_word() {
+    let b = trusting("hidden", |_| {});
+    let key = token(&b);
+    let _home = home(&b.all, "{\"off\":\"\"}");
+    for words in [
+        "\nguest\nkeys\n7\n1\nok",
+        "\nguest\nguest\nkeys\n7\n1\nok",
+        "made up:1\nguest\nkeys\n7\n1\nok",
+    ] {
+        assert_eq!(as_guest(&b, &key, words).status(), "400", "{words:?}");
+    }
+}
+
+/// Over the cable there is no password: as before.
+#[test]
+fn the_cable_presses_without_a_password() {
+    let b = trusting("cable-keys", |c| c.login = None);
+    let page = over_cable(&b, "GET /screen", BY_ADB, "").body();
+    assert!(page.contains("<button id=\"keys\""));
+    let key = page
+        .split("data-token=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    let words = "\nkeys\n7\n1\nok";
+    let asked = home(&b.all, "{\"off\":\"\"}");
+    let head = format!("X-Goggles: {key}\r\nContent-Length: {}\r\n", words.len());
+    let got = over_cable_with(&b, ASK, BY_ADB, &head, words);
+    assert_eq!(got.status(), "200");
+    assert_eq!(asked.join().unwrap(), "sure\nkeys\n7\n1\nok");
+}
+
+/// Who has logged in is not asked for the password again; Home wants it with a change of the password itself.
+#[test]
+fn home_hears_who_asks_for_a_change() {
+    let b = trusting("who", |_| {});
+    let key = token(&b);
+    let socket = b.all.path("data/tinkerglass/run/home/web.sock");
+    let heard = |post: &dyn Fn(&str), words: &str| {
+        let asked = home(&b.all, "{\"rows\":[]}");
+        post(words);
+        fs::remove_file(&socket).unwrap();
+        asked.join().unwrap().lines().next().unwrap().to_owned()
+    };
+    let host = b.at();
+    let guest = |words: &str| {
+        let head = format!(
+            "Host: {host}\r\nX-Goggles: {key}\r\nContent-Length: {}",
+            words.len()
+        );
+        rest(b.send(&format!("{ASK} HTTP/1.1\r\n{head}\r\n\r\n{words}")));
+    };
+    let known = |words: &str| drop(b.post(&key, words));
+    let press = "ok\n25\n0\n1\nRestart\n";
+    assert_eq!(heard(&guest, &format!("\n{press}")), "change");
+    assert_eq!(heard(&known, &format!("\n{press}")), "sure");
+    for with in [&guest as &dyn Fn(&str), &known] {
+        assert_eq!(heard(with, &format!("made up:1\n{press}")), "proven");
+    }
+}
+
+/// The look at the goggles takes half a second here: the last one counts for a press.
+#[test]
+fn a_press_does_not_wait_for_another_look() {
+    let all = Folder::new("q");
+    let silent = all.path("s");
+    fs::create_dir_all(silent.join(plugin_share::ID)).unwrap();
+    let socket = silent.join(plugin_share::ID).join(plugin_share::SOCKET);
+    let _never_answers = UnixListener::bind(socket).unwrap();
+    let mut config = config(&all, Ipv4Addr::LOCALHOST);
+    config.card.root = Some(all.path(""));
+    config.share = plugin_share::client::Share::beside(&silent.join("airdrop"));
+    config.look = Duration::from_secs(2);
+    let b = Bench {
+        server: started(config).unwrap(),
+        all,
+    };
+    let key = token(&b);
+    let ask = |what: &str| {
+        let asked = home(&b.all, "{\"off\":\"\"}");
+        let begun = Instant::now();
+        assert_eq!(b.post(&key, what).status(), "200");
+        let took = begun.elapsed();
+        asked.join().unwrap();
+        fs::remove_file(b.all.path("data/tinkerglass/run/home/web.sock")).unwrap();
+        took
+    };
+    let half = Duration::from_millis(250);
+    assert!(ask("\npage\nsystem\n0") > half, "anything else waits");
+    assert!(ask("\nkeys\n7\n1\nok") < half);
+    assert!(ask("\nkeys\n7\n2\n\n1 ok") < half);
+    assert_eq!(b.post("0", "\nkeys\n7\n3\nok").status(), "409");
+}
+
+/// While nobody is there it looks seldom: a drone may have come since.
+#[test]
+fn a_press_after_a_rest_waits_for_a_new_look() {
+    let b = trusting("q2", |c| c.look = Duration::from_millis(500));
+    let key = token(&b);
+    let press = |n: u32| {
+        let asked = home(&b.all, "{\"off\":\"\"}");
+        b.post(&key, &format!("\nkeys\n7\n{n}\nok"));
+        fs::remove_file(b.all.path("data/tinkerglass/run/home/web.sock")).unwrap();
+        asked.join().unwrap()
+    };
+    assert_eq!(press(1), "sure\nkeys\n7\n1\nok");
+    std::thread::sleep(Duration::from_millis(2200));
+    let linked = b"boot=this-start\npid=5\nlinked=1\narmed=0\nlost=0\nat=100000\n";
+    b.all.write("data/tinkerglass/run/radio/dji", linked);
+    assert_eq!(press(2), "sure\nkeys\n7\n2\nok");
 }
 
 #[test]
@@ -897,7 +1601,7 @@ fn record(stream: &mut TcpStream) -> (u8, Vec<u8>) {
 
 /// What comes behind the headers of `path`.
 fn watch(b: &Bench, path: &str) -> TcpStream {
-    let port = b.server.address.port();
+    let port = b.at().port();
     let mut stream = b.send(&format!(
         "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{LOGIN}X-Goggles: 1\r\n\r\n"
     ));
@@ -920,7 +1624,7 @@ fn the_video_goes_to_who_can_play_it() {
     config.share = all.shares(all.path(""), studio.clone());
     config.card.root = Some(all.path(""));
     let b = Bench {
-        server: Server::start(config).unwrap(),
+        server: started(config).unwrap(),
         all,
     };
     let mut plays = watch(&b, "/screen/film");
@@ -981,7 +1685,19 @@ fn the_video_goes_to_who_can_play_it() {
     assert_eq!(video(&mut plays), (1, b"\0\0\0\x01\x67new".to_vec()));
 }
 
+#[path = "app_tests.rs"]
+mod app;
+#[path = "guest_tests.rs"]
+mod guest;
 #[path = "link_tests.rs"]
 mod link;
+#[path = "password_tests.rs"]
+mod password;
+#[path = "photo_tests.rs"]
+mod photo;
+#[path = "private_tests.rs"]
+mod private;
+#[path = "public_tests.rs"]
+mod public;
 #[path = "visit_tests.rs"]
 mod visit;

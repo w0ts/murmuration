@@ -1,12 +1,13 @@
 /*
  * dji_ours.h: DJI's own link as one more receiver of ours (dji_ours.c). What its values look like in Home's strip, when one of
- * DJI's own signs may be hidden, and what a wish for the brightness or the defogging fan has to look like.
+ * DJI's own signs may be hidden, and what a wish for the brightness, the enhanced display or the defogging fan has to look like.
  *
  *   run/radio/signs     what the strip shows, the same file as every receiver writes: source=dji link= kbps= latency= aircraft= at=
  *                       After a link that had settled is gone, for OURS_LOST_MS: source=dji lost=<since> at=
  *   run/radio/strip     Home's: up=1, and which signs are in the strip (bitrate, link, battery), at=
- *   run/radio/dji_wish  Home's: boot= seq= until= and one of brightness=0..6, defog=0|1
- *   run/radio/dji_has   ours: boot= seq=<the last wish that was looked at> brightness= defog=
+ *   run/radio/dji_wish  Home's: boot= seq= until= and one of brightness=0..6, enhanced=0|1, defog=0|1
+ *   run/radio/dji_has   ours: boot= seq=<the last wish that was looked at> brightness= enhanced= defog=
+ *                       Below 0: DJI does not say it
  *
  * Header-only so a host test can drive it. SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -89,7 +90,7 @@ static inline int ours_shown(const char *strip, const ours_values *v, int64_t no
            (ours_number(strip, "battery", 0) == 1 ? OURS_BATTERY : 0);
 }
 
-typedef enum { OURS_NOTHING, OURS_BRIGHTNESS, OURS_DEFOG } ours_what;
+typedef enum { OURS_NOTHING, OURS_BRIGHTNESS, OURS_ENHANCED, OURS_DEFOG } ours_what;
 typedef struct { ours_what what; int value; unsigned seq; } ours_wish;
 
 /* seq 0: nothing that can be read, or not of this boot. Too late or no such value: the number alone, so it is answered */
@@ -100,9 +101,18 @@ static inline ours_wish ours_wish_parse(const char *text, const char *boot, int6
     if (!boot[0] || !radio_field(text, "boot", b, sizeof b) || strcmp(b, boot) || seq <= 0 || seq > INT32_MAX) return w;
     w.seq = (unsigned)seq;
     if (now >= until || until - now > OURS_WISH_MS) return w;
-    const int64_t level = ours_number(text, "brightness", -1), fan = ours_number(text, "defog", -1);
-    if (level >= 0 && level < OURS_LEVELS && fan == -1) { w.what = OURS_BRIGHTNESS; w.value = (int)level; }
-    if ((fan == 0 || fan == 1) && level == -1) { w.what = OURS_DEFOG; w.value = (int)fan; }
+    static const struct { const char *key; ours_what what; int values; } KEYS[] = {
+        { "brightness", OURS_BRIGHTNESS, OURS_LEVELS }, { "enhanced", OURS_ENHANCED, 2 }, { "defog", OURS_DEFOG, 2 },
+    };
+    int named = 0;
+    for (size_t i = 0; i < sizeof KEYS / sizeof *KEYS; i++) {
+        char v[24];
+        if (!radio_field(text, KEYS[i].key, v, sizeof v)) continue;
+        const int64_t value = ours_number(text, KEYS[i].key, -1);
+        named++;
+        if (value >= 0 && value < KEYS[i].values) { w.what = KEYS[i].what; w.value = (int)value; }
+    }
+    if (named != 1) { w.what = OURS_NOTHING; w.value = 0; }         /* two at once: neither */
     return w;
 }
 

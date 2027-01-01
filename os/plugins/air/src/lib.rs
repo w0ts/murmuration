@@ -4,9 +4,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use tg_receivers::{dji_text, Radio as Who, Receivers};
+use tg_receivers::{dji_text, modules::installed, Radio as Who, Receivers};
 
-const HOME: &str = "vendor/tinkerglass/current/mods/home";
+const HOME: &str = "mods/home";
 const DATA: &str = "data/tinkerglass";
 const FLYING: &str = "run/radio/flying";
 const BOOT: &str = "proc/sys/kernel/random/boot_id";
@@ -31,7 +31,7 @@ pub enum Question {
     Unknown,
     /// DJI's link has one. It is not said to be armed, which proves nothing. The number of losses before this connection.
     Connected(i64),
-    /// DJI's link lost one that may still be in the air. The number of this loss. Home ends it (`DJI_GONE_MS` in dji_say.h).
+    /// DJI's link lost one that was surely armed. The number of this loss. Home ends it (`DJI_GONE_MS` in dji_say.h).
     Lost(i64),
     /// This receiver runs. It says when an aircraft is armed, but not every aircraft tells.
     Receiver(&'static str),
@@ -43,7 +43,7 @@ impl Question {
         match self {
             Question::Unknown => "DJI drone status unknown".into(),
             Question::Connected(_) => "DJI drone connected, may be armed".into(),
-            Question::Lost(_) => "DJI drone lost, may be flying".into(),
+            Question::Lost(_) => "DJI drone lost while armed".into(),
             Question::Receiver(name) => format!("{name} is running, drone may be armed"),
         }
     }
@@ -76,7 +76,7 @@ impl Air {
             return Air::Armed;
         }
         // without Home nobody writes the files above
-        if boot.is_empty() || !is_there(&root.join(HOME)) {
+        if boot.is_empty() || !is_there(&installed(root, HOME)) {
             return Air::Ask(Question::Unknown);
         }
         let dji = dji(root, &data, boot);
@@ -103,9 +103,10 @@ pub enum Radio {
     Receiver {
         /// Home's name for it.
         id: &'static str,
-        /// It says that its aircraft is armed. Without this nobody knows: not every aircraft tells.
-        armed: bool,
-        /// DJI's link lost one before. Whether the user answered that, Home knows.
+        /// It says that a DJI aircraft on DJI's own link is armed, or was a moment ago (its file `flying`). Never about the drone whose
+        /// picture it shows: that one only ELRS Backpack or a digital link knows.
+        dji_armed: bool,
+        /// DJI's link lost an armed one before. Whether the user answered that, Home knows.
         lost: bool,
     },
 }
@@ -116,7 +117,7 @@ impl Radio {
         let data = root.join(DATA);
         let boot = fs::read_to_string(root.join(BOOT)).unwrap_or_default();
         let boot = boot.trim();
-        let unknown = boot.is_empty() || !is_there(&root.join(HOME));
+        let unknown = boot.is_empty() || !is_there(&installed(root, HOME));
         let dji = if is_there(&data.join(FLYING)) {
             Air::Armed
         } else if unknown {
@@ -142,7 +143,7 @@ impl Radio {
         match one.as_built_in() {
             Some((_, id)) => Radio::Receiver {
                 id,
-                armed: Receivers::is_armed(&one, &data),
+                dji_armed: Receivers::is_armed(&one, &data),
                 lost,
             },
             None => Radio::Dji(format!("{} is running", one.name)),
@@ -181,6 +182,8 @@ fn dji(root: &Path, data: &Path, boot: &str) -> Air {
             _ => Air::Ask(Question::Unknown),
         },
         (0, _, 0) => Air::Clear,
+        // any other loss locks nothing
+        (0, _, 1..) if number("aloft") <= 0 => Air::Clear,
         (0, _, lost @ 1..) => Air::Ask(Question::Lost(lost)),
         _ => Air::Ask(Question::Unknown),
     }
@@ -206,7 +209,7 @@ mod tests {
             it.put(BOOT, "this-start\n");
             it.put("proc/5/stat", "");
             it.put("proc/uptime", "100.00 1.00\n");
-            it.put(&format!("{HOME}/mod.json"), "");
+            it.put(&format!("vendor/tinkerglass/current/{HOME}/mod.json"), "");
             it.dji("linked=0\narmed=0\nlost=0");
             it
         }
@@ -268,8 +271,12 @@ mod tests {
             ("linked=1\narmed=1\nlost=0", Air::Armed),
             ("linked=0\narmed=1\nlost=2", Air::Armed),
             ("linked=1\narmed=-1\nlost=0\nlosses=4", linked),
-            ("linked=0\narmed=-1\nlost=2", Air::Ask(Question::Lost(2))),
-            ("linked=0\narmed=0\nlost=2", Air::Ask(Question::Lost(2))),
+            ("linked=0\narmed=-1\nlost=2\naloft=2", Air::Ask(Question::Lost(2))),
+            ("linked=0\narmed=0\nlost=2\naloft=2", Air::Ask(Question::Lost(2))),
+            // nobody knows of its motors
+            ("linked=0\narmed=-1\nlost=1\naloft=0\nlosses=1\nunit=0\nowes=1\ntype=126\naircraft=Mini 4 Pro", Air::Clear),
+            ("linked=0\narmed=-1\nlost=2", Air::Clear),
+            ("linked=-1\narmed=-1\nlost=2\naloft=0", unknown),
             ("linked=-1\narmed=-1\nlost=0", unknown),
             ("linked=0", unknown),
             ("", unknown),
@@ -289,7 +296,13 @@ mod tests {
     #[test]
     fn without_home_nobody_knows() {
         let g = Goggles::new("home");
-        fs::remove_dir_all(g.0.join(HOME)).unwrap();
+        fs::remove_dir_all(installed(&g.0, HOME)).unwrap();
+        assert_eq!(g.air(), Air::Ask(Question::Unknown));
+        // as a module, and then as one that was left out
+        g.data("modules/home/v1-ab/list", "");
+        g.data("run/modules", "module home v1-ab runs\n");
+        assert_eq!(g.air(), Air::Clear);
+        g.data("run/modules", "module home v1-ab damaged: x\n");
         assert_eq!(g.air(), Air::Ask(Question::Unknown));
     }
 
@@ -301,9 +314,9 @@ mod tests {
             let folder = one.folder;
             let radio = g.data(&format!("{folder}/radio"), "this-start\n");
             assert_eq!(g.air(), Air::Ask(Question::Receiver(name)));
-            let is = |armed| Radio::Receiver {
+            let is = |dji_armed| Radio::Receiver {
                 id,
-                armed,
+                dji_armed,
                 lost: false,
             };
             assert_eq!(Radio::look(&g.0), is(false));
@@ -359,13 +372,13 @@ mod tests {
     #[test]
     fn a_loss_before_a_receiver_ran_is_told_and_does_not_refuse() {
         let g = Goggles::new("lost");
-        g.dji("linked=0\narmed=-1\nlost=3");
+        g.dji("linked=0\narmed=-1\nlost=3\naloft=3");
         let refused = Radio::look(&g.0);
-        assert!(matches!(refused, Radio::Dji(w) if w.contains("may be flying")));
+        assert!(matches!(refused, Radio::Dji(w) if w.contains("lost while armed")));
         g.data("data/analog/radio", "this-start\n");
         let analog = Radio::Receiver {
             id: "analog",
-            armed: false,
+            dji_armed: false,
             lost: true,
         };
         assert_eq!(Radio::look(&g.0), analog);
@@ -383,7 +396,7 @@ mod tests {
         assert!(g.air().allows(yes), "DJI has its number only now");
         g.dji("linked=1\narmed=1\nlost=0\nlosses=2");
         assert!(!g.air().allows(yes), "armed");
-        g.dji("linked=0\narmed=-1\nlost=3\nlosses=3");
+        g.dji("linked=0\narmed=-1\nlost=3\naloft=3\nlosses=3");
         assert!(!g.air().allows(yes), "lost");
         let next = "linked=1\narmed=0\nlost=0\nlosses=3";
         g.dji(next);
@@ -395,7 +408,7 @@ mod tests {
     #[test]
     fn a_lost_one_is_clear_when_home_says_that_it_is_gone() {
         let g = Goggles::new("gone");
-        g.dji("linked=0\narmed=-1\nlost=3\nlosses=3\nunit=1\nowes=0");
+        g.dji("linked=0\narmed=-1\nlost=3\naloft=3\nlosses=3\nunit=1\nowes=0");
         assert_eq!(g.air(), Air::Ask(Question::Lost(3)));
         g.dji("linked=0\narmed=0\nlost=0\nlosses=3\nunit=1\nowes=0");
         assert_eq!((g.air(), Radio::look(&g.0)), (Air::Clear, Radio::Free));

@@ -291,8 +291,8 @@ static size_t build_tx_on_spi_ex(uint8_t chain_mask, uint8_t gain_code, const ar
     out_words[n++] = 0x0780u;                  /* RFIC SPI bus framing header */
     out_words[n++] = rfic_word(0x7cu, 0x00u);  /* Bank 0: 5G TX chain blocks 0x10.. (ch0) / 0x38.. (ch1) */
     if (fe && fe->rx_off) {                    /* 5G RX chains of the transmitting RFIC off during TX */
-        if (cm & 1u) out_words[n++] = rfic_word(0x20u, 0x00u);
-        if (cm & 2u) out_words[n++] = rfic_word(0x28u, 0x00u);
+        if ((cm & 1u) || fe->rx_off > 1u) out_words[n++] = rfic_word(0x20u, 0x00u);
+        if ((cm & 2u) || fe->rx_off > 1u) out_words[n++] = rfic_word(0x28u, 0x00u);
     }
     if (cm & 1u) {
         out_words[n++] = rfic_word(0x17u, gain_code); /* 5G TX ch0 gain (stock L1C 0x12b28) */
@@ -355,14 +355,14 @@ int ar8030_s2_build_rfc_tx_prog_ex(uint8_t spi_port, uint8_t chain_mask,
 
     memset(out, 0, sizeof *out);
     (void)tx_lpf_code;
-    uint16_t spi_on[12], spi_rx[12];
-    size_t n_on = build_tx_on_spi_ex(cm, gain_code, fe, spi_on, 12u);
+    uint16_t spi_on[16], spi_rx[16];
+    size_t n_on = build_tx_on_spi_ex(cm, gain_code, fe, spi_on, 16u);
     if (n_on < 2u) return -4;
 
-    size_t n_rx = ar8030_s2_build_tx_off_spi(spi_rx, 12u);
+    size_t n_rx = ar8030_s2_build_tx_off_spi(spi_rx, 16u);
     if (n_rx >= 4u && fe && fe->rx_off) {      /* stock RX restore (s2-docs 07 TX timeline) */
-        if (cm & 1u) { spi_rx[n_rx++] = rfic_word(0x20u, 0x01u); spi_rx[n_rx++] = rfic_word(0x21u, 0x7du); spi_rx[n_rx++] = rfic_word(0x21u, 0x7cu); }
-        if (cm & 2u) { spi_rx[n_rx++] = rfic_word(0x28u, 0x01u); spi_rx[n_rx++] = rfic_word(0x29u, 0x7du); spi_rx[n_rx++] = rfic_word(0x29u, 0x7cu); }
+        if ((cm & 1u) || fe->rx_off > 1u) { spi_rx[n_rx++] = rfic_word(0x20u, 0x01u); spi_rx[n_rx++] = rfic_word(0x21u, 0x7du); spi_rx[n_rx++] = rfic_word(0x21u, 0x7cu); }
+        if ((cm & 2u) || fe->rx_off > 1u) { spi_rx[n_rx++] = rfic_word(0x28u, 0x01u); spi_rx[n_rx++] = rfic_word(0x29u, 0x7du); spi_rx[n_rx++] = rfic_word(0x29u, 0x7cu); }
     }
     if (n_rx < 4u || n_on + n_rx > AR8030_S2_RFC_MAX_SPI_WORDS) return -5;
 
@@ -389,7 +389,8 @@ int ar8030_s2_build_rfc_tx_prog_ex(uint8_t spi_port, uint8_t chain_mask,
      *   4. Split 16-bit hardware wait = burst_ticks (<= 2.000 ms @ 122.88 MHz) + TXDFE/2 stop strobe
      *   5. Unconditional RFIC TX-off SPI burst (both 5G TX chains off BEFORE FEM leaves TX!)
      *   6. +4.5 us FEM PA OFF -> +2.0 us SPDT cold-switch back -> FEM RX LNA restore
-     * With rx_mute: ant 0/1 off between 3 and 4, on again after 6. */
+     * With rx_mute: ant 0/1 off between 3 and 4, on again after 6.
+     * With tx_off_first (the N3, which has bank 1 only): 5, its SPI settle wait, then the receive pins. */
     uint32_t tx_mask_sh = ((uint32_t)cm) << (18u + AR8030_S2_TXDFE_5G_LANE);
     uint16_t d = 0u;
     out->desc_words[d++] = 0x383c0028u;
@@ -402,7 +403,8 @@ int ar8030_s2_build_rfc_tx_prog_ex(uint8_t spi_port, uint8_t chain_mask,
     out->desc_words[d++] = rfc_spi_cmd(spi_port, (uint16_t)n_on, off_spi_on);
     int has_fem1 = (fe && fe->fem_bank1_en) ? 1 : 0;
     int has_fem2 = (fe && fe->fem_bank2_en) ? 1 : 0;
-    uint8_t fem1_off = (uint8_t)(has_fem1 ? (fe->fem_bank1_rx & ~0x1cu) : 0u);
+    uint8_t tx_fem_mask = (uint8_t)(((cm & 1u) ? 0x1cu : 0u) | ((cm & 2u) ? 0xe0u : 0u));
+    uint8_t fem1_off = (uint8_t)(has_fem1 ? (fe->fem_bank1_rx & ~tx_fem_mask) : 0u);
     if (has_fem1 && has_fem2) {
         /* Cold-switch: drop FEM#0 LNA/PA -> wait 2.0 us -> switch SPDT -> wait 4.1 us -> PA ON. */
         out->desc_words[d++] = 0x29000001u | ((uint32_t)fem1_off << 16);
@@ -423,12 +425,17 @@ int ar8030_s2_build_rfc_tx_prog_ex(uint8_t spi_port, uint8_t chain_mask,
         rem -= 0xffffu;
     }
     if (rem == 0u) rem = 1u;
+    const int off_first = fe && fe->tx_off_first;
     uint16_t post_fem_words = (uint16_t)((has_fem1 && has_fem2) ? 3u : ((has_fem1 || has_fem2) ? 1u : 0u));
-    if (d + 7u + post_fem_words + (mute ? 2u : 0u) > AR8030_S2_RFC_MAX_DESC_WORDS) return -6;
+    if (d + 7u + post_fem_words + (mute ? 2u : 0u) + (off_first ? 1u : 0u) > AR8030_S2_RFC_MAX_DESC_WORDS) return -6;
     out->desc_words[d++] = 0x38800000u | tx_mask_sh | rem; /* remainder on the TX gate (stock FUN_7301bdde) */
     out->desc_words[d++] = 0x300001eau | tx_mask_sh;
     out->desc_words[d++] = rfc_spi_cmd(spi_port, (uint16_t)n_rx, off_spi_rx); /* RFIC TX off FIRST */
-    if (has_fem1 && has_fem2) {
+    if (off_first) { /* the pins move only once the chip has stopped transmitting */
+        out->desc_words[d++] = AR8030_S2_RFC_SPI_WORD_TICKS * (uint32_t)n_rx;
+        if (has_fem1) out->desc_words[d++] = 0x29000001u | ((uint32_t)fe->fem_bank1_rx << 16);
+        if (has_fem2) out->desc_words[d++] = 0x2a000001u | ((uint32_t)fe->fem_bank2_rx << 16);
+    } else if (has_fem1 && has_fem2) {
         /* +4.5 us after TX-off: drop PA -> +2.0 us cold-switch SPDT back -> restore FEM RX. */
         out->desc_words[d++] = 0x29000229u | ((uint32_t)fem1_off << 16);
         out->desc_words[d++] = 0x2a0000fau | ((uint32_t)fe->fem_bank2_rx << 16);
@@ -439,7 +446,7 @@ int ar8030_s2_build_rfc_tx_prog_ex(uint8_t spi_port, uint8_t chain_mask,
         out->desc_words[d++] = 0x2a0000fau | ((uint32_t)fe->fem_bank2_rx << 16);
     }
     if (mute) {
-        out->desc_words[d++] = AR8030_S2_RFC_SPI_WORD_TICKS * (uint32_t)n_rx;
+        if (!off_first) out->desc_words[d++] = AR8030_S2_RFC_SPI_WORD_TICKS * (uint32_t)n_rx;
         out->desc_words[d++] = rfc_spi_cmd(AR8030_S2_RX_5G_SPI_PORT, 8u, off_unmute);
     }
     out->desc_words[d++] = 0x0000000au;
@@ -585,6 +592,17 @@ int ar8030_s2_build_txdfe_desc(uint32_t shareram_addr, uint32_t n_samples,
     desc_out[16] = 0x0080u | (0x0fu << 16) |
                    (1u << 9) | (1u << 11) | (1u << 12) | (1u << 13) | (1u << 14) |
                    (1u << 27) | (1u << 28) | (1u << 29) | (1u << 31);
+#if TG_S2DSP_BOARD_N3
+    /* The N3 keeps the words it has been run with. Those stages are bypassed above; the Goggles 3's words below have
+     * not been tried on an N3 (docs/n3.md). */
+    desc_out[17] = 0x0008u | (1u << 31);
+    desc_out[19] = (1u << 28);
+    desc_out[21] = 0x01ffu | (10u << 10) | (0x000fu << 15);
+    desc_out[22] = (0x01ffu << 10) | (1u << 31);
+    desc_out[24] = (0x03ffu << 10) | (10u << 22);
+    desc_out[25] = (0x01ffu << 20);
+    desc_out[26] = 0x0800u | (3u << 28);
+#else
     /* Stock DPD/CFR-bypass defaults + neutral 1-tap IQMC/DC fields (patched in L1C txdfe2_submit_ring). */
     desc_out[17] = 0x98000000u;
     desc_out[19] = 0x1fba0000u;
@@ -594,6 +612,7 @@ int ar8030_s2_build_txdfe_desc(uint32_t shareram_addr, uint32_t n_samples,
     desc_out[24] = 0x028ffc00u;
     desc_out[25] = 0x0007fc00u; /* I-path center tap 0x1ff @ bits[19:10] */
     desc_out[26] = 0x0800u | (3u << 28); /* neutral Q-path amplitude 0x800, mode=3 (bypass) */
+#endif
     desc_out[28] = (1u << 24) | (1u << 25) | (1u << 29) | 0x00800800u; /* report_en=0 (FUN_000181a4) */
     desc_out[29] = 0x0030u;
     desc_out[30] = 0x000cu;

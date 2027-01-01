@@ -153,6 +153,7 @@ void rescue_describe(rescue_info *i, const char *why) {
     i->why = why;
     i->held = !strcmp(why, RESCUE_WHY_BACK) && fast_held();
     find_previous(i);
+    i->modules = modules_stored();
     cut_here("rescue-described");
     statef(p, sizeof p, TG_FILE_LAST_CRASH);
     const char *s = !strcmp(why, RESCUE_WHY_FAILED) && tgc_read(p, line, sizeof line) > 0 ? strstr(line, "suspect=") : NULL;
@@ -197,11 +198,12 @@ static int start_menu(rescue *r, const rescue_info *info) {
     snprintf(path, sizeof path, "%s/%s", r->real, TG_FILE_RESCUE);
     if (pipe2(fds, O_CLOEXEC) < 0) return -1;
     fcntl(fds[0], F_SETFL, O_NONBLOCK);
-    char *argv[10] = { "tinkerglass_rescue", "--why", (char *)info->why };
+    char *argv[12] = { "tinkerglass_rescue", "--why", (char *)info->why };
     int n = 3;
     if (info->previous[0]) { argv[n++] = info->proven ? "--previous" : "--earlier"; argv[n++] = (char *)info->previous; }
     if (info->suspect[0]) { argv[n++] = "--suspect"; argv[n++] = (char *)info->suspect; }
     if (info->held) { argv[n++] = "--held"; argv[n++] = "1"; }
+    if (info->modules) { argv[n++] = "--modules"; argv[n++] = "1"; }
     r->menu = fork();
     if (r->menu == 0) {
         signal(SIGTERM, SIG_DFL);
@@ -233,7 +235,7 @@ static int read_menu(rescue *r, const rescue_info *info) {
             if (b[i] == RESCUE_SHOWN) { r->shown = 1; cut_here("rescue-shown"); }
             else if (b[i] == RESCUE_PRESSED) r->pressed = 1;
             else if (b[i] == RESCUE_PREVIOUS && !info->previous[0]) tgc_log('W', "tgd", "rescue: there is no earlier version");
-            else if (b[i] != RESCUE_ALIVE && !r->choice && strchr("avdx", b[i])) r->choice = b[i];
+            else if (b[i] != RESCUE_ALIVE && !r->choice && strchr("avdxb", b[i])) r->choice = b[i];
         }
     }
     return n == 0 || (errno != EAGAIN && errno != EINTR) ? -1 : 0;
@@ -321,9 +323,12 @@ static int fail(rescue *r) {
 }
 
 /* The state the next boot finds: one try, then rescue again; once another version is current
- * (`switched`) it starts afresh. The start count first: cut off anywhere, the next start is counted. */
-static int save_choice(int switched) {
+ * (`switched`) it starts afresh. The start count before rescue's: cut off anywhere, the next start is counted.
+ * The modules' first of all: with only that saved, the next start does what was chosen, or is rescue again. */
+static int save_choice(int switched, int alone) {
     int a = attempts_now(), left = TG_LIMIT_BOOT_ATTEMPTS_MAX - 1;
+    if ((alone ? modules_alone() : modules_again()) < 0) return -1;
+    cut_here("choice-modules");
     if (store_count(TG_FILE_ATTEMPTS, switched ? 0 : a < left ? a : left) < 0) return -1;
     cut_here("choice-attempts");
     if (rescue_clear() < 0) return -1;
@@ -334,15 +339,15 @@ static int save_choice(int switched) {
 /* Restart; the menu stays on the screen meanwhile. DJI's UI if no restart comes. */
 static int restart(rescue *r) {
     if (r->rehearse) {
-        tgc_log('I', "tgd", "rescue: tried by hand: \"%s\" is not carried out", r->choice == RESCUE_AGAIN ? "Try again" : "Go back");
+        tgc_log('I', "tgd", "rescue: tried by hand: \"%s\" is not carried out", r->choice == RESCUE_AGAIN ? "Try again" : r->choice == RESCUE_ALONE ? "Start without modules" : "Go back");
         to_stock(r, "rescue: tried by hand");
         return 0;
     }
-    if (save_choice(r->choice == RESCUE_PREVIOUS) < 0) {
+    if (save_choice(r->choice == RESCUE_PREVIOUS, r->choice == RESCUE_ALONE) < 0) {
         snprintf(r->why, sizeof r->why, "cannot save the choice");
         return fail(r);
     }
-    set_last_boot(r->choice == RESCUE_AGAIN ? "rescue: try again" : "rescue: earlier version");
+    set_last_boot(r->choice == RESCUE_AGAIN ? "rescue: try again" : r->choice == RESCUE_ALONE ? "rescue: without modules" : "rescue: earlier version");
     if (tgd_power_reboot() == 0)
         for (int64_t end = tgc_mono_ms() + REBOOT_MS; !g_term && tgc_mono_ms() < end;) tgc_sleep_ms(100);
     if (g_term) { end_menu(r); return 0; }      /* the UI takes the shutdown like DJI's own */
@@ -354,7 +359,7 @@ static int restart(rescue *r) {
 /* The choice is saved before anything is switched: whatever happens to this session, the next boot
  * has one try with what is current then, and rescue after that. -1 with r->why. */
 static int start_rollback(rescue *r, const char *to) {
-    if (save_choice(0) < 0) {
+    if (save_choice(0, 0) < 0) {
         snprintf(r->why, sizeof r->why, "cannot save the choice");
         return -1;
     }
@@ -466,6 +471,7 @@ int rescue_run(const char *preload, int expected, const char *real, const rescue
         }
         switch (r.choice) {
         case RESCUE_AGAIN:
+        case RESCUE_ALONE:
             return restart(&r);
         case RESCUE_PREVIOUS:
             if (r.rehearse) return restart(&r);
@@ -533,4 +539,22 @@ void rescue_word(pid_t ui, int64_t since, int expected, const char *real) {
             said = 1;
         }
     }
+}
+
+void module_word(const char *real, const char *part, const char *why, int instead) {
+    char p[TGC_PATH_MAX], want[256], path[PATH_MAX];
+    runf(p, sizeof p, TG_FILE_RADIO_WANT);
+    if (tgc_read(p, want, sizeof want) > 0 && !strstr(want, "source=none\n")) return;    /* over a picture nobody needs it */
+    snprintf(path, sizeof path, "%s/%s", real, TG_FILE_RESCUE);
+    pid_t pid = fork();
+    if (pid < 0) tgc_log('W', "tgd", "module %s: it could not be said: %s", part, strerror(errno));
+    if (pid) { if (pid > 0) left_running(pid); return; }
+    signal(SIGTERM, SIG_DFL);
+    unsetenv("LD_PRELOAD");
+    int nul = open("/dev/null", O_RDWR);        /* nobody waits for its reports */
+    if (nul < 0) _exit(127);
+    for (int fd = 0; fd <= RESCUE_FD; fd++) if (fd != nul) dup2(nul, fd);
+    fcntl(RESCUE_FD, F_SETFD, 0);
+    execl(path, "tinkerglass_rescue", "--why", RESCUE_WHY_MODULE, "--part", part, "--reason", why, "--instead", instead ? "1" : "0", (char *)NULL);
+    _exit(127);
 }

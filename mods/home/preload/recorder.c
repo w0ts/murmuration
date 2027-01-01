@@ -43,6 +43,7 @@
 #include "recorder.h"
 #include "recorder_move.h"
 #include "recorder_in.h"
+#include "recorder_lock.h"
 
 #define EXPORT __attribute__((visibility("default")))
 #define FILE_WHY  RADIO_ROOT "/" RADIO_RECORD_WHY_FILE
@@ -621,6 +622,7 @@ static void *worker(void *arg) {
     if (H->service_register(RECORDER_ASK_SERVICE, RECORDER_ASK_VERSION, &ASK) != 0) TG_LOG(H, TG_WARN, "recording: HDZero cannot leave it to Home");
     if (H->service_register(RECORDER_SERVICE, RECORDER_VERSION, &API) != 0) TG_LOG(H, TG_WARN, "recording: not offered: each receiver has its own");
     for (;;) {
+        fpvos_says(picture);
         round_step(clock_ms(CLOCK_MONOTONIC));
         pthread_mutex_lock(&g_mu);
         if (!In.presses) nap();

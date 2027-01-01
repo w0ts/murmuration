@@ -12,9 +12,10 @@ import { localBuildRelease } from "../../core/src/mod/plan.ts";
 import { writeModRelease } from "../../core/src/mod/release.ts";
 import { build } from "./build.ts";
 import { act, dev, int, ROOT } from "./registry.ts";
+import { txRule } from "./txlock.ts";
 
 interface Part { dir: string; id: string; make?: string; tryWithout?: string | string[] }
-interface RawPart { dir: string; make?: string; try_without?: string | string[]; only_with?: string }
+interface RawPart { dir: string; make?: string; try_without?: string | string[]; only_with?: string; unless?: string }
 interface Parts { name: string; version: string; services: Part & { env: Record<string, string> }; parts: Part[] }
 type Log = (s: string) => void;
 
@@ -24,32 +25,36 @@ const oneLine = (file: string, form: RegExp): string => {
   return text;
 };
 
-/** What parts.json, NAME and VERSION say. `home`: the project's root. A part with `only_with` is left out unless `env` has that. */
+/** What parts.json, NAME and VERSION say. `home`: the project's root. A part with `only_with` is left out unless `env` has that, and so is
+ * a service that is named there: its word is empty then, as build.sh takes every other one as on. */
 export function readParts(home: string, env: NodeJS.ProcessEnv = process.env): Parts {
   const at = join(home, "os/package"), raw = JSON.parse(readFileSync(join(at, "parts.json"), "utf8")) as {
-    services: { dir: string; env?: Record<string, string> }; parts: RawPart[];
+    services: { dir: string; env?: Record<string, string>; only_with?: string[]; try_without?: string[] }; parts: RawPart[];
   };
   const part = (p: RawPart): Part => {
     const dir = join(home, p.dir), file = join(dir, "mod.json");
     if (!existsSync(file)) throw new Error(`parts.json: ${p.dir} has no mod.json`);
     return { dir, id: (JSON.parse(readFileSync(file, "utf8")) as { id: string }).id, ...(p.make ? { make: p.make } : {}), ...(p.try_without ? { tryWithout: p.try_without } : {}) };
   };
-  const services = part(raw.services), parts = raw.parts.filter((p) => !p.only_with || env[p.only_with] === "1").map(part);
+  const switched = Object.fromEntries((raw.services.only_with ?? []).map((word) => [word, env[word] === "1" ? "1" : ""]));
+  const services = part({ dir: raw.services.dir, ...(raw.services.try_without ? { try_without: raw.services.try_without } : {}) }), parts = raw.parts.filter((p) => (!p.only_with || env[p.only_with] === "1") && !(p.unless && env[p.unless] === "0")).map(part);
   const ids = [services, ...parts].map((p) => p.id), twice = ids.find((id, i) => ids.indexOf(id) !== i);
   if (twice) throw new Error(`parts.json: ${twice} is there twice`);
   return {
     name: oneLine(join(at, "NAME"), /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/),
     version: oneLine(join(at, "VERSION"), /^\d+\.\d+\.\d+(-[a-z0-9][a-z0-9.-]{0,23})?$/),
-    services: { ...services, env: raw.services.env ?? {} }, parts,
+    services: { ...services, env: { ...raw.services.env, ...switched } }, parts,
   };
 }
 
 export const fileName = (name: string, version: string) => `${name.toLowerCase().replaceAll(/[ ._]+/g, "-")}-${version}.zip`;
 
-/** The assets a try leaves out: those named in parts.json, or by the part's own list (.txt) or script (light.py), the one place for it. */
-function triedWithout(part: Part, bundle: Bundle): string[] {
+/** The assets a try leaves out: those named in parts.json, or by the part's own list (.txt) or script (light.py), the one place for it.
+ * A name with a ? behind it may be missing: it comes from another computer. */
+export function triedWithout(part: Part, bundle: Bundle): string[] {
   if (!part.tryWithout) return [];
-  if (Array.isArray(part.tryWithout)) return part.tryWithout.map((name) => `mods/${part.id}/assets/${name}`);
+  if (Array.isArray(part.tryWithout)) return part.tryWithout.map((name) => ({ path: `mods/${part.id}/assets/${name.replace(/\?$/, "")}`, mayMiss: name.endsWith("?") }))
+    .filter((x) => !x.mayMiss || bundle.files.has(x.path)).map((x) => x.path);
   const own = join(part.dir, part.tryWithout);
   if (own.endsWith(".txt"))
     return readFileSync(own, "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map((l) => `mods/${part.id}/${l}`);
@@ -96,6 +101,13 @@ function licences(home: string, work: string): Record<string, Uint8Array> {
   return textsIn(to);
 }
 
+/** What may not be on the goggles, or not together, does not become a package. */
+function checkParts(files: Bundle["files"], log: Log): void {
+  checkTogether(files);
+  const why = txRule(files, log, { isBuild: true });
+  if (why) throw new Error(why);
+}
+
 const buildParts = async (dirs: string[], version: string, work: string, { jobs, log }: PackOpts): Promise<Bundle> => {
   const out = join(work, "build"), r = await build(ROOT, { parts: dirs, bare: true, version, out, jobs, log });
   for (const w of r.warnings) log(`warning: ${w}`);
@@ -107,7 +119,7 @@ export interface PackOpts { home: string; out: string; only?: string; from?: str
 async function packWhole(o: PackOpts, p: Parts, work: string): Promise<Whole> {
   const services = o.builtServices ? p.services.dir : buildServices(p, work, o.log);
   const all = [p.services, ...p.parts], bundle = await packIcons(await buildParts([services, ...await Promise.all(p.parts.map((x) => folderOf(x, work, o.log)))], p.version, work, o));
-  checkTogether(bundle.files);
+  checkParts(bundle.files, o.log);
   return { bundle, texts: licences(o.home, work),
     meta: { schema: 1, name: p.name, version: p.version, exchanged: [], try_without: all.flatMap((x) => triedWithout(x, bundle)) } };
 }
@@ -119,7 +131,7 @@ async function packOne(o: PackOpts, p: Parts, work: string): Promise<Whole> {
   const dir = part.id === p.services.id && !o.builtServices ? buildServices(p, work, o.log) : await folderOf(part, work, o.log);
   const fresh = await packIcons(await buildParts([dir], before.meta.version, work, o));
   const after = await exchangePart(before, fresh, part.id, triedWithout(part, fresh));
-  checkTogether(after.bundle.files);
+  checkParts(after.bundle.files, o.log);
   return after;
 }
 
@@ -149,7 +161,7 @@ export async function packParts(o: PackOpts, ids: string[]): Promise<string[]> {
   try {
     const dirs = await Promise.all(wanted.map((x) => (x === p.services ? buildServices(p, work, o.log) : folderOf(x, work, o.log))));
     const bundle = await buildParts(dirs, p.version, work, o);
-    checkTogether(bundle.files);
+    checkParts(bundle.files, o.log);
     const made = await Promise.all(partsOf(bundle).map(async (m) => {
       const { mod } = await localBuildRelease(bundle, m), id = m.manifest.id;
       return { file: join(o.out, `${id === p.services.id ? "services" : id}.zip`), zip: writeModRelease(mod.meta, mod.files, mod.panel, mod.images) };

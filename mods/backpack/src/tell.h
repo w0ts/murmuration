@@ -5,13 +5,16 @@
  *   listens 0|1    heard <n>  others <n>  calls <n>     frames since it listens
  *   wifi <MHz>                          another Wi-Fi beside this one, 0 none
  *   head off|waits|sends|silent
+ *   sends 0|1                           0: it only listens (run.c, may_send)
  *   link on|off|unknown                 whether the radio has an aircraft
+ *   arm none|<0|1> <n> <ms>             the flight controller's word, how many came so far, and when this one did, by now_ms (clock.h):
+ *                                      the line may wait in the pipe, and is no younger for it
  *   channel <MHz> <name or -> <0|1>     1: it may be the radio's memory, not a press now
  *   record <0|1> <delay in s> <0|1> */
 #ifndef BACKPACK_TELL_H
 #define BACKPACK_TELL_H
 
-typedef enum { FACT_STATUS, FACT_LISTENS, FACT_HEARD, FACT_OTHERS, FACT_CALLS, FACT_WIFI, FACT_HEAD, FACT_LINK, FACTS } fact_t;
+typedef enum { FACT_STATUS, FACT_LISTENS, FACT_HEARD, FACT_OTHERS, FACT_CALLS, FACT_WIFI, FACT_HEAD, FACT_LINK, FACT_ARM, FACT_SENDS, FACTS } fact_t;
 
 void tell_on(void);         /* standard output takes them from here on */
 int tells(void);

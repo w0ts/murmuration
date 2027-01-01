@@ -142,7 +142,7 @@ export function discoverMods(root: string): { dir: string; manifest: Manifest }[
   const dirs = globSync("device/core/*/mod.json", { cwd: root }).sort();
   return dirs.map((p) => {
     const file = join(root, p);
-    const manifest = validateManifest(JSON.parse(readFileSync(file, "utf8")), p);
+    const manifest = validateManifest(JSON.parse(readFileSync(file, "utf8")), p, targetPlatform());
     if (!isCore(manifest.id)) throw new Error(`${p}: device/core only permits core modules`);
     return { dir: dirname(file), manifest };
   });
@@ -203,7 +203,7 @@ export function selectBuildMods(
   const readMods = (dirs: string[], kind: string) => {
     const ids = new Set<string>();
     return dirs.map((dir) => {
-      const manifest = validateManifest(JSON.parse(readFileSync(join(dir, "mod.json"), "utf8")), dir);
+      const manifest = validateManifest(JSON.parse(readFileSync(join(dir, "mod.json"), "utf8")), dir, targetPlatform());
       if (manifest.schema !== 3) throw new Error(`${dir}: ${kind} mods require manifest schema 3`);
       if (ids.has(manifest.id)) throw new Error(`duplicate ${kind} mod id ${manifest.id}`);
       ids.add(manifest.id);
@@ -256,7 +256,7 @@ export function checkPreloadExports(path: string, dynSyms: string): void {
 /** tgd's sources: the flat layout's build (TG_FLAT in the contract header) has no installer of its
  *  own and no switch to permissive. */
 export const tgdSources = (root: string, flat: boolean): string[] =>
-  ["boot", "cores", "index", "plat", "radioback", "rescue", "session", "state", "tgd", "tree", "usb", ...(flat ? [] : ["install", "runram", "selinux"])].map((f) => join(root, `device/runtime/tgd/${f}.c`));
+  ["boot", "cores", "index", "plat", "radioback", "rescue", "session", "state", "tgd", "tree", "usb", ...(flat ? [] : ["install", "modules", "runram", "selinux"])].map((f) => join(root, `device/runtime/tgd/${f}.c`));
 
 /** A position-independent aarch64 ELF program, which is what the goggles run. */
 export const isDeviceProgram = (b: Buffer): boolean =>
@@ -276,7 +276,24 @@ export function checkFlatBootRc(rc: string, cfg: FlatInstallConfig): void {
   if (missing.length) throw new Error(`device/runtime/boot/boot.flat.rc does not match contract: missing ${missing.map((m) => JSON.stringify(m.trim())).join(", ")}`);
 }
 
+/** What the base offers modules */
+const BASE_API = 1;
+
+/** Not in the base: the module `core` brings them, and the whole core.display (tgd/modules.h) */
+const NOT_IN_BASE = ["core.menu", "core.settings", "core.hub"];
+
+/** The base's core.display: without what only Home and the receivers ask for (display.c, TG_BASE_SCREEN), and so without settings */
+function smallScreen(m: Manifest): Manifest {
+  const { config: _config, ...rest } = m, unit = m.build?.preload;
+  if (!unit) throw new Error("core.display has no library");
+  const src = unit.src.filter((f) => f !== "djinote.c");
+  return { ...rest, build: { ...m.build, preload: { ...unit, src, cflags: [...(unit.cflags ?? []), "-DTG_BASE_SCREEN"] } } } as Manifest;
+}
+
 type BuildOpts = {
+  /** the core alone, which takes modules on /data. "whole": with the menu, the console, the hub and the whole core.display in it, so that
+   *  the module `core` is not needed */
+  base?: boolean | "whole";
   /** the goggles to build for (default: the target platform) */
   platform?: string;
   out?: string;
@@ -362,7 +379,9 @@ function writeWhole(path: string, data: string | Uint8Array) {
 
 async function buildIn(root: string, out: string, work: string, opts: BuildOpts): Promise<BuildResult> {
   const log = opts.log ?? (() => {});
-  const mods = selectBuildMods(root, opts);
+  const chosen = selectBuildMods(root, opts);
+  const mods = opts.base !== true ? chosen : chosen.filter(({ manifest: m }) => !NOT_IN_BASE.includes(m.id))
+    .map((mod) => mod.manifest.id === "core.display" ? { ...mod, manifest: smallScreen(mod.manifest) } : mod);
   // Generated contract headers and platform protobuf code must be current.
   const contract = contractHeaders(root, out, mods, log);
   const proto = protoStatus(root);
@@ -458,6 +477,12 @@ async function buildIn(root: string, out: string, work: string, opts: BuildOpts)
   if (flat) {
     // what boot.flat.rc starts tgd with (docs/architecture.md, "Two layouts, two backends")
     compile("lib", "lib/bootstrap.so", [join(root, "device/runtime/boot/bootstrap.c")]);
+  }
+  /* the base for modules on /data (device/runtime/tgd/modules.h): what it offers, and that Home runs this product, so that a
+   * receiver without it does nothing (radio_obey.h) */
+  if (opts.base) for (const [rel, text] of Object.entries({ api: `offers start ${BASE_API} ${BASE_API}\n`, by_home: "Home runs this product\n" })) {
+    writeFileSync(join(stage, rel), text);
+    files.set(rel, { local: join(stage, rel), mode: "0644", label: "file" });
   }
   const rcRel = device.files.boot_rc;
   const rcSrc = join(root, flat ? "device/runtime/boot/boot.flat.rc" : "device/runtime/boot/boot.rc");
@@ -614,11 +639,13 @@ async function buildIn(root: string, out: string, work: string, opts: BuildOpts)
  *  with its optional prebuilt panel and the files made for its assets/ outside the checkout. */
 export async function packMod(root: string, dir: string, panelDir?: string, log?: (s: string) => void, only?: string, generatedAssets?: string): Promise<{ zips: string[]; warnings: string[] }> {
   const modDir = resolve(dir);
-  const manifest = validateManifest(JSON.parse(readFileSync(join(modDir, "mod.json"), "utf8")), modDir);
+  const source = readFileSync(join(modDir, "mod.json"), "utf8");
+  const manifest = validateManifest(JSON.parse(source), modDir, only ?? targetPlatform());
   if (manifest.schema !== 3) throw new Error("standalone mods require manifest schema 3");
   if (!!manifest.web?.panel !== !!panelDir) throw new Error("provide --panel=<built panel directory> exactly when the manifest declares a panel");
 
-  const targets = platformManifests(manifest, only);
+  const targets = platformManifests(manifest, only).flatMap(({ platform }) =>
+    platformManifests(validateManifest(JSON.parse(source), modDir, platform), platform));   // `requires` differs by platform
   const panel = new Map<string, Uint8Array>();
   const panelFiles: PanelFile[] = [];
   if (panelDir) {

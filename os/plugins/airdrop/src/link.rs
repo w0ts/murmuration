@@ -1,16 +1,21 @@
-//! The whole view for who has not logged in, when the user allows it: by the link for players, or for everybody. And as a file, which
-//! players such as VLC and OBS open. The sharing service has the settings (`plugins/share`), and is asked each time.
+//! The pictures for who has not logged in, when the user allows it: by the link for players, or for everybody. The goggles view has all
+//! menus in it: only the login and the cable open it, by any way. And as a file, which players such as VLC and OBS open. The sharing service has the settings (`plugins/share`), and is asked each time.
 
+use plugin_share::bench::is_lock;
 use plugin_share::rules::Mode;
 use plugin_share::{LINKS, LIVE as LIVE_FILE, LIVE_FEED, PLAYS};
 
 use super::*;
-use crate::page::{OPEN_FILM, VIDEO};
+use crate::page::VIDEO;
+use crate::public;
+use crate::rates;
 
 /// Who watches the video at once, in browsers and players together.
 pub const VIEWERS: usize = 10;
 /// So many looks it may be more, or no video may come.
 pub(super) const PATIENT: u32 = 5;
+/// Of the goggles view, to a guest of a trusted network.
+pub const NEEDED: &str = "Password needed";
 
 /// How somebody got what it gets.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -18,7 +23,9 @@ pub(super) enum Comes {
     #[default]
     Unknown,
     Login,
-    /// Over the cable or in a trusted network. It never sees a login.
+    /// Whoever has the cable may do everything already.
+    Cable,
+    /// A guest: in a trusted network, without a login.
     Trust,
     /// Everybody may see what is open to everybody, and only that.
     Open,
@@ -29,16 +36,30 @@ pub(super) enum Comes {
 impl Comes {
     /// Everything is open to it.
     pub(super) fn is_in(self) -> bool {
-        matches!(self, Comes::Login | Comes::Trust)
+        matches!(self, Comes::Login | Comes::Cable | Comes::Trust)
+    }
+
+    /// The goggles view, small or as video, is open to it.
+    pub(super) fn has_view(self) -> bool {
+        matches!(self, Comes::Login | Comes::Cable)
+    }
+
+    /// Why there is no video. Which receiver runs, whose drone is there and what is on the screen is only for who is in.
+    pub(super) fn told(self, why: &str) -> String {
+        if self.is_in() { why } else { NONE }.into()
     }
 }
 
 impl Serving {
     pub(super) fn is_open(&self) -> bool {
-        let rights = &self.around.rights;
-        Picture::ALL
-            .iter()
-            .any(|p| rights.of(*p).mode == Mode::Open)
+        !self.open().is_empty()
+    }
+
+    /// The pictures that everybody may see. The view is never one of them, whatever a setting says.
+    fn open(&self) -> Vec<Picture> {
+        let is_open =
+            |p: &Picture| *p != Picture::View && self.around.rights.of(*p).mode == Mode::Open;
+        Picture::ALL.into_iter().filter(is_open).collect()
     }
 
     /// The word of a player's link. `None`: another path.
@@ -55,24 +76,30 @@ impl Serving {
             .map(|(_, picture)| picture)
     }
 
-    /// It needs no login, and opens nothing but the video.
+    /// It opens nothing but the video. The feed's needs no login. The view's does, but over the cable: a player asks its user for it.
     pub(super) fn by_link(&mut self, request: &Request, client: &mut Client) -> Does {
         let Some(word) = Self::word(request) else {
             return Does::Take(answer::bad(&Parsed::Bad));
         };
-        let rights = &self.around.rights;
-        if Picture::ALL.iter().all(|p| rights.of(*p).mode == Mode::Off) {
-            return Does::Take(answer::busy(request.head, &self.why_none(Picture::View)));
-        }
-        let opens = rights.opens(word);
+        // also with nothing switched on: the answer tells nobody that
+        let opens = self.around.rights.opens(word);
         let entry = self.door.by_link(
             request,
-            client.over_cable,
+            client.way,
             client.peer,
             Instant::now(),
             opens.is_some(),
         );
         match (entry, opens) {
+            (Entry::In, Some(Picture::View)) if !client.over_cable => {
+                let entry = self.door.ask(request, client.peer, false, Instant::now());
+                self.log_wrong(&entry, client);
+                if entry != Entry::In {
+                    return Does::Take(self.outside(request, &entry));
+                }
+                client.comes = Comes::Login;
+                self.play(request, client, Picture::View)
+            }
             (Entry::In, Some(picture)) => {
                 client.comes = Comes::Link(picture, self.around.rights.of(picture).link);
                 self.play(request, client, picture)
@@ -92,25 +119,28 @@ impl Serving {
 
     /// Somebody without a login, while everybody may see a picture. `None`: it is nothing of that.
     pub(super) fn openly(&mut self, request: &Request, client: &mut Client) -> Option<Does> {
-        if !self.is_open() {
-            return None;
-        }
-        let path = &request.path[..];
-        if path == VIDEO.as_bytes() && self.config.video {
+        let open = self.open();
+        // that one has a setting of its own
+        if open.is_empty() || request.path == VIDEO.as_bytes() {
             return None;
         }
         if let Some(picture) = Self::file(request) {
-            if self.around.rights.of(picture).mode != Mode::Open {
+            if !open.contains(&picture) {
                 return None;
             }
             client.comes = Comes::Open;
             return Some(self.play(request, client, picture));
         }
-        if path == OPEN_FILM.as_bytes() && request.is_ours {
+        if let Some((picture, true)) = public::watched(&request.path) {
+            if !open.contains(&picture) || !request.is_ours {
+                return None;
+            }
             client.comes = Comes::Open;
-            return Some(self.live(request, client, true, None));
+            return Some(self.live(request, client, true, Some(picture)));
         }
-        answer::open_visitor(request).map(Does::Take)
+        let is_there = |p: &Picture| self.around.rights.of(*p).is_there();
+        let offered: Vec<_> = open.iter().copied().filter(is_there).collect();
+        answer::everybody(request, &open, &offered, self.config.video).map(Does::Take)
     }
 
     /// Whether this one may see it now. The sharing service has looked whether there is a receiver or a drone.
@@ -118,37 +148,42 @@ impl Serving {
         let right = self.around.rights.of(picture);
         right.is_there()
             && match comes {
-                Comes::Login | Comes::Trust => true,
+                Comes::Login | Comes::Cable => true,
+                Comes::Trust => picture != Picture::View,
                 Comes::Open => right.mode == Mode::Open,
                 Comes::Link(of, number) => of == picture && number == right.link,
                 Comes::Unknown => false,
             }
     }
 
-    /// The best video that a page may have now. `wants`: only this one. While login data is on the screen the feed goes on, which has none.
+    /// The best video that a page may have now. `wants`: only this one.
     pub(super) fn pick(&self, comes: Comes, wants: Option<Picture>) -> Option<Picture> {
         let all = Picture::ALL.into_iter();
         let mut all = all.filter(|p| wants.is_none_or(|wants| wants == *p));
-        let is_hidden = self.around.is_secret && comes != Comes::Login;
-        all.find(|p| self.may_see(comes, *p) && !(is_hidden && *p == Picture::View))
+        all.find(|p| self.may_see(comes, *p))
     }
 
-    /// Small pictures of the panel: for who is in as before there was a video, also beside a receiver.
+    /// Small pictures of the panel: the view, too. As before there was a video, also beside a receiver and with a drone about: who has
+    /// logged in, or is on the cable, sees where he presses.
     pub(super) fn may_small(&self, comes: Comes, wants: Option<Picture>) -> bool {
         let is_shown = self.around.rights.view.mode != Mode::Off;
-        match self.around.may {
-            _ if wants == Some(Picture::Feed) => false,
-            May::Not(_) => false,
-            _ if comes.is_in() => is_shown,
-            _ => comes == Comes::Open && self.may_see(comes, Picture::View),
-        }
+        wants != Some(Picture::Feed) && comes.has_view() && is_shown
     }
 
     /// The video as a file without an end, or why not.
     pub(super) fn play(&mut self, request: &Request, client: &Client, picture: Picture) -> Does {
         let head = request.head;
+        if picture == Picture::View && client.comes == Comes::Trust {
+            return Does::Take(self.outside(request, &Entry::Ask));
+        }
         if !self.around.rights.of(picture).is_there() {
-            return Does::Take(answer::busy(head, &self.why_none(picture)));
+            return Does::Take(answer::busy(
+                head,
+                &client.comes.told(&self.why_none(picture)),
+            ));
+        }
+        if self.was_ended(client, true, picture) {
+            return Does::Take(answer::busy(head, ENDED));
         }
         if let Some(why) = self.is_full(client, head, Some(picture)) {
             return Does::Take(answer::busy(head, &why));
@@ -158,10 +193,14 @@ impl Serving {
         }
         self.film_for(picture);
         if self.films[picture as usize].is_none() {
-            return Does::Take(answer::busy(head, self.film_why(picture)));
+            return Does::Take(answer::busy(
+                head,
+                &client.comes.told(self.film_why(picture)),
+            ));
         }
         self.is_live(client);
         let mut viewer = Viewer::player(answer::file_head().bytes);
+        viewer.sees_all = client.sees_all();
         viewer.sees(Some(picture));
         Does::Watch(viewer)
     }
@@ -182,12 +221,21 @@ impl Serving {
     pub(super) fn why_no_video(&self, comes: Comes, wants: Option<Picture>) -> String {
         let is_on = |p: &Picture| match self.around.rights.of(*p).mode {
             Mode::Off => false,
+            _ if *p == Picture::View && !comes.has_view() => false,
             Mode::Password => comes != Comes::Open,
             Mode::Open => true,
         };
         // the feed's own program knows more: that it only begins, or that the receiver has to begin anew
         let first = wants.or_else(|| Picture::ALL.into_iter().rfind(is_on));
-        self.why_none(first.unwrap_or(Picture::View))
+        let first = first.unwrap_or(Picture::View);
+        let is_shown = self.around.rights.view.mode != Mode::Off;
+        let is_view = first == Picture::View;
+        // a browser that plays no video could only have small pictures, of the view
+        let is_small = wants.is_none() && self.around.rights.of(first).is_there();
+        if is_shown && !comes.has_view() && (is_view || is_small) {
+            return NEEDED.into();
+        }
+        self.why_none(first)
     }
 
     /// Who is in takes the place of somebody who is not. `only_asks`: that one stays for now.
@@ -197,7 +245,9 @@ impl Serving {
         only_asks: bool,
         picture: Option<Picture>,
     ) -> Option<String> {
-        let is_much = self.is_much(picture.filter(|_| !client.over_cable));
+        let is_much = self
+            .shares(picture.filter(|_| !client.over_cable))
+            .is_none();
         if self.watchers() < VIEWERS && !is_much {
             return None;
         }
@@ -228,7 +278,6 @@ impl Serving {
 
     /// Who may not watch any more goes: another setting, another link, a drone. Beside a receiver a page goes on with what is left.
     pub(super) fn mind_rights(&mut self) {
-        let is_secret = self.around.is_secret;
         for i in 0..ALL_PLACES {
             let Some(Client {
                 does: Does::Watch(viewer),
@@ -240,7 +289,6 @@ impl Serving {
             };
             let comes = *comes;
             if viewer.is_player() {
-                // login data is on the screen: a page says so, a player gets nothing meanwhile
                 if !viewer.video.is_some_and(|p| self.may_see(comes, p)) {
                     self.clients[i] = None;
                 }
@@ -249,29 +297,37 @@ impl Serving {
             let (plays, wants) = (viewer.plays, viewer.wants);
             let video = self.pick(comes, wants).filter(|_| plays);
             let may_small = self.may_small(comes, wants);
-            let is_hidden = is_secret && comes != Comes::Login && video != Some(Picture::Feed);
-            if is_hidden || video.is_none() && !may_small {
+            if video.is_none() && !may_small {
                 // its page asks again, and gets the reason
                 self.clients[i] = None;
                 continue;
             }
-            let note = if plays && video.is_none() && comes.is_in() {
-                self.why_no_video(comes, wants)
-            } else {
-                String::new()
-            };
+            let mut note = String::new();
+            if plays && video.is_none() && comes.is_in() {
+                note = self.why_no_video(comes, wants);
+            }
+            // the page just shows the small ones: the log and the settings on the goggles say why
+            if is_lock(&note) {
+                self.log_no_film(std::mem::take(&mut note));
+            }
             if let Some(Does::Watch(viewer)) = self.clients[i].as_mut().map(|c| &mut c.does) {
                 viewer.sees(video);
-                (viewer.may_small, viewer.note) =
-                    (may_small && (!is_secret || comes == Comes::Login), note);
+                (viewer.may_small, viewer.note) = (may_small, note);
             }
         }
     }
 
-    /// When one more or a richer picture is too much for the Wi-Fi all would stand still now and then: after a while one goes.
+    /// When one more or a richer picture is too much for the Wi-Fi the last ones get less, see [`rates`]. When not even that is there for
+    /// all, one goes after a while.
     pub(super) fn mind_rate(&mut self) {
-        if !self.is_much(None) {
+        let shares = self.shares(None);
+        if let Some(shares) = &shares {
             self.too_much = None;
+            for (at, fits) in shares {
+                if let Some(Does::Watch(viewer)) = self.clients[*at].as_mut().map(|c| &mut c.does) {
+                    viewer.fits = *fits;
+                }
+            }
             return;
         }
         let since = *self.too_much.get_or_insert_with(Instant::now);
@@ -289,25 +345,38 @@ impl Serving {
         }
     }
 
-    /// Bytes a second for all who watch over the network.
+    /// Bytes a second that all who watch over the network need at least: so much less than now it can become for a TV.
     pub(super) fn uses(&self) -> usize {
         let far = self.clients.iter().flatten().filter(|c| is_far(c));
-        far.map(|c| self.rate(video(c))).sum()
+        far.map(|c| self.rate(video(c)).1).sum()
     }
 
-    fn rate(&self, picture: Option<Picture>) -> usize {
+    /// Of the picture, and of its key pictures alone.
+    fn rate(&self, picture: Option<Picture>) -> (usize, usize) {
         let film = picture.and_then(|p| self.films[p as usize].as_ref());
-        film.map_or(0, Film::rate)
+        film.map_or((0, 0), |film| (film.rate(), film.least()))
     }
 
-    /// Whether that, and one `more` of this picture, is too much. The sharing service says what is left beside a TV, and beside a
-    /// receiver.
-    fn is_much(&self, more: Option<Picture>) -> bool {
+    /// How many pictures of each group each viewer over the network gets, by its place. Who is in comes first, then who came first; one
+    /// `more` of this picture comes last. `None`: too much. The sharing service says what is left beside a TV, and beside a receiver.
+    fn shares(&self, more: Option<Picture>) -> Option<Vec<(usize, Option<usize>)>> {
+        let clients = self.clients.iter().enumerate();
+        let far = clients.filter_map(|(at, c)| Some((at, c.as_ref().filter(|c| is_far(c))?)));
+        let mut far: Vec<_> = far.collect();
+        far.sort_by_key(|(_, c)| (!c.comes.is_in(), c.number));
         let room = self.around.rights.room;
-        let far = self.clients.iter().flatten().filter(|c| is_far(c)).count();
         // for one alone nothing is too much, with nothing beside it
-        let is_alone = far + usize::from(more.is_some()) < 2 && room >= self.config.most;
-        !is_alone && self.uses() + self.rate(more) > room.min(self.config.most)
+        if far.len() + usize::from(more.is_some()) < 2 && room >= self.config.most {
+            return Some(far.iter().map(|(at, _)| (*at, None)).collect());
+        }
+        let wants = far.iter().map(|(_, c)| video(c)).chain(more.map(Some));
+        let wants: Vec<_> = wants.map(|picture| self.rate(picture)).collect();
+        let all = rates::split(room.min(self.config.most), &wants)?;
+        let fits = |(at, c): &(usize, &Client), may: &usize| {
+            let film = video(c).and_then(|p| self.films[p as usize].as_ref());
+            (*at, film.and_then(|film| film.fits(*may)))
+        };
+        Some(far.iter().zip(&all).map(|(c, may)| fits(c, may)).collect())
     }
 }
 

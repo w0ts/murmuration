@@ -53,6 +53,7 @@
     "shows a reception HUD of antennas, signal bars and channel over the analog picture, through core.display's overlay card"
   ],
   "assets": [
+    "assets/NOTICE",
     "assets/icon.rgba",
     "assets/tile.rgba"
   ],
@@ -251,12 +252,26 @@
       "live": true,
       "help": "Less noise, slightly softer. Four antennas only"
     },
+    "cross_colour": {
+      "type": "bool",
+      "label": "Cross-colour filter",
+      "default": false,
+      "live": true,
+      "help": "OSD edges. NTSC only"
+    },
     "weak_recovery": {
       "type": "bool",
       "label": "Weak signal recovery",
       "default": false,
       "live": true,
       "help": "Cleaner at range limit. Four antennas, 20 MHz"
+    },
+    "burst_filter": {
+      "type": "bool",
+      "label": "Burst filter",
+      "default": false,
+      "live": true,
+      "help": "Less rolling from interference on weak signal"
     },
     "steady_black": {
       "type": "bool",
@@ -292,6 +307,45 @@
       "default": true,
       "live": true,
       "help": "Averages static areas between frames"
+    },
+    "noise_level": {
+      "type": "enum",
+      "label": "Noise reduction level",
+      "default": "Medium",
+      "options": [
+        "Low",
+        "Medium",
+        "High"
+      ],
+      "live": true
+    },
+    "sharpness": {
+      "type": "int",
+      "label": "Sharpness",
+      "default": 2,
+      "min": 0,
+      "max": 4,
+      "step": 1,
+      "live": true,
+      "help": "2: unchanged"
+    },
+    "grain_filter": {
+      "type": "bool",
+      "label": "Grain filter",
+      "default": false,
+      "live": true,
+      "help": "Weak signal only"
+    },
+    "grain_level": {
+      "type": "enum",
+      "label": "Grain filter level",
+      "default": "Medium",
+      "options": [
+        "Low",
+        "Medium",
+        "High"
+      ],
+      "live": true
     },
     "search_on_open": {
       "type": "bool",

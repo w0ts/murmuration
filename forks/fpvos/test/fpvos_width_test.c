@@ -81,7 +81,7 @@ static void run(link *l, double seconds) {
         const int mcs = k_fpvos_rate[l->is].mcs, stat = k_fpvos_rate[l->is].stat;
         const double n = l->s.mhz == 40 ? 23.6 : 17.7, o = over(l);
         const int ten = mcs == 10 && l->s.mhz >= 20;
-        const double took = ten ? ten_at(o + k_from[l->is] + 0.7) : passes_at(l->is, o), time = l->s.mhz == 40 ? 30.0 / 24.0 : 60.0 / 24.0;
+        const double took = ten ? ten_at(o + k_from[l->is] + 0.7) : passes_at(l->is, o), time = l->s.mhz == 40 ? 75.0 / 24.0 : 100.0 / 24.0;
         const double weak = ten && l->no10 ? 1.0 : ten ? (took > time ? 1.0 : took > 0.9 * time ? 0.1 : 0.0) : o < 0.0 ? 1.0 : o < 0.3 ? 0.1 : 0.0;
         const double aged = l->s.mhz <= 10 && l->is > 1 ? l->ages * (l->is - 1) : 0.0, lost = weak > aged ? weak : aged;
         {
@@ -105,7 +105,7 @@ static void run(link *l, double seconds) {
         l->s.mcs = l->r.received >= 0 ? k_fpvos_rate[l->r.received].mcs : -99;
         /* the modem, some 10 ms after it got too weak: it has asked for the next lower rate before this look */
         if (l->fell) (void)fpvos_rate_fell(&l->r, l->fell, l->now), l->fell = 0;
-        if (l->watch > 0 && l->is == l->watch && (lost > 0.5 || took > (ten ? (l->s.mhz == 40 ? 1.0 : 1.5) : 3.0))) l->fell = l->watch, l->falls++, ask_rate(l, l->watch - 1), l->watch = -1;
+        if (l->watch > 0 && l->is == l->watch && (lost > 0.5 || took > (ten ? (l->s.mhz == 40 ? 1.75 : 2.0) : 3.0))) l->fell = l->watch, l->falls++, ask_rate(l, l->watch - 1), l->watch = -1;
         /* join_width() */
         if (fpvos_width_step(&l->w, l->now, &l->s)) {
             const int first = fpvos_rate_index(l->w.mcs), most = l->r.max;
@@ -117,6 +117,7 @@ static void run(link *l, double seconds) {
                 ask_rate(l, l->r.target);
             }
         }
+        l->r.at40 = l->w.step && l->w.at[l->w.step] == 40;
         fpvos_rate_width(&l->r, l->now, l->w.step && !l->w.waits ? (uint32_t)(l->w.at[l->w.step] == 40 ? 4 : l->w.at[l->w.step] / 5) : 1u, l->s.passes);
         if (l->w.waits) {
             fpvos_rate_hold(&l->r, l->now, l->n, l->bad);
@@ -159,6 +160,11 @@ int main(void) {
     start(&l, 40, 0, "auto", 45.0);
     run(&l, 60.0);
     assert(l.s.mhz == 40 && mcs(&l) == 10 && l.tens == 1 && l.tens20 == 0 && l.lost10 == 0.0);
+    /* Low latency caps 40 MHz at MCS 8 */
+    start(&l, 40, 0, "auto", 45.0);
+    l.r.profile = FPVOS_PROFILE_LOW;
+    run(&l, 60.0);
+    assert(l.s.mhz == 40 && mcs(&l) == 8 && l.tens == 0);
     /* whatever the signal: few trials, and each costs little */
     int most = 0;
     double cost = 0.0;
@@ -169,18 +175,23 @@ int main(void) {
         if (l.lost10 > cost) cost = l.lost10;
         assert(l.moves <= 2 + 2 * 6 && l.lost10 <= 6.0 * l.tens);
     }
-    /* as in flight: MCS 8 takes 2 passes a half burst and more, at 20 MHz as well. Not tried once */
-    for (int width = 20; width <= 40; width += 20) for (double o = 0.5; o < 9.8; o += 0.25) {
+    /* in flight with MCS 8 taking >5 passes/half (>0.31/pair): MCS 10 is not tried; at nearby signal (~2.6 passes/half) it climbs and holds */
+    for (int width = 20; width <= 40; width += 20) for (double o = 0.5; o < 9.3; o += 0.25) {
         start(&l, width, 0, "auto", k_from[5] + (width == 40 ? 9.0 : 6.0) + o);
         run(&l, 300.0);
         assert(l.tens == 0);
     }
-    /* it never holds, though MCS 8 takes no passes at all: 30 s without it, then 120 ... */
+    for (int width = 20; width <= 40; width += 20) {
+        start(&l, width, 0, "auto", k_from[5] + (width == 40 ? 9.0 : 6.0) + 9.8);
+        run(&l, 30.0);
+        assert(l.s.mhz == width && mcs(&l) == 10 && l.tens == 1 && l.lost10 == 0.0);
+    }
+    /* it never holds, though MCS 8 takes no passes at all: 12 s without it, then 24, 48, 96, 120 ... */
     start(&l, 40, 0, "auto", 45.0);
     l.no10 = 1;
     run(&l, 300.0);
     printf("MCS 10 on a wide link: at most %d times in 5 minutes at any signal, %.0f half bursts lost; %d and %.0f if it never holds\n", most, cost, l.tens, l.lost10);
-    assert(l.s.mhz == 40 && mcs(&l) == 8 && l.moves == 2 && l.tens == 3);
+    assert(l.s.mhz == 40 && mcs(&l) == 8 && l.moves == 2 && l.tens == 5);
     /* It fades slowly and comes back: the rate goes first, 20 MHz stay down to where 5 have MCS 3, and hardly a half burst fails */
     start(&l, 40, 0, "auto", 30.0);
     run(&l, 15.0);
@@ -197,7 +208,7 @@ int main(void) {
     assert(100u * (l.s.bad - bad) <= l.s.halves - all);
     for (; l.db < 30.0; l.db += 0.1) run(&l, 0.2);
     run(&l, 10.0);
-    assert(l.s.mhz == 40 && mcs(&l) == 8 && l.moves <= 6);
+    assert(l.s.mhz == 40 && mcs(&l) == 10 && l.moves <= 6);
     /* It drops at once by 6 to 12 dB, wherever in a look: still 20 MHz, right again within 0.6 s, and back at MCS 8 3 s after it is */
     for (double by = 6.0; by <= 12.0; by += 2.0) {
         for (int i = 0; i < 8; i++) {
@@ -228,27 +239,27 @@ int main(void) {
     }
     /* A dip at 40 MHz, wherever in a look, too deep for MCS 8 and not for MCS 6: it stays, and MCS 8 is back within 1.2 s */
     for (int ms = 50; ms <= 250; ms += 50) for (int i = 0; i < 8; i++) {
-        start(&l, 40, 0, "auto", 30.0);
+        start(&l, 40, 0, "auto", 29.0);
         run(&l, 14.0 + 0.05 * i);
         assert(l.s.mhz == 40 && mcs(&l) == 8);
         l.moves = 0;
         for (int k = 0; k < 6; k++) { /* one every 7 s: each is the first */
             l.db = 19.7;
             run(&l, 0.001 * ms);
-            l.db = 30.0;
+            l.db = 29.0;
             run(&l, 1.2);
             assert(l.s.mhz == 40 && mcs(&l) == 8 && l.moves == 0);
             run(&l, 5.0 + 0.05 * (i + 3 * k));
         }
     }
     /* One a second: given up at the third at the latest, and 40 MHz come back once it is quiet */
-    start(&l, 40, 0, "auto", 30.0);
+    start(&l, 40, 0, "auto", 29.0);
     run(&l, 14.0);
     l.moves = 0;
     for (int k = 0; k < 3; k++) {
         l.db = 19.7;
         run(&l, 0.15);
-        l.db = 30.0;
+        l.db = 29.0;
         run(&l, 0.85);
     }
     assert(l.moves >= 1 && l.w.step == 1);

@@ -3,11 +3,10 @@
  *
  *   an armed O4 aircraft   run/fpvos/flying exists while there is one, and the session does not take the radio
  *   a session was killed   run/fpvos/radio without its lock: starts `fpvos_view stock`, which puts DJI's firmware back
+ *   a session hangs        ended when the User wants DJI's radio back (fpvos_unhang.h)
  *
- *   the home screen        starts and ends the session where it is installed (radio_obey.h); another channel is the
- *                          session's own business. What it was told of the picture goes with a killed one (fpvos_home.h)
- *
- *   DJI's UI               told whether a session runs (stock_osd.c, record.c); no camera view meanwhile (camera_view.c)
+ *   DJI's UI               told whether a session runs (stock_osd.c, record.c)
+ *   DJI's camera view      opens only once the receiver has given the plane (camera_view.c)
  *
  * After entry.c of the Analog mod and of OpenOFDM.
  *
@@ -23,32 +22,29 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <time.h>
 #include <unistd.h>
 
 #include "camera_guard.h"
-#include "fpvos_home.h"
-#include "radio_listener.h"
+#include "fpvos_by_home.h"
+#include "fpvos_paths.h"
 #include "fpvos_session.h"
-#include "radio_between.h"
 #include "osd.h"
-#include "radio_unhang.h"
-#include "radio_pause.h"
-#include "radio_rec.h"
 #include "tg_fpvos_contract.h"
-#include "tg_request.h"
 #include "tg_status.h"
+#include "fpvos_left_behind.h"
+#include "fpvos_unhang.h"
 
 #define ROUND_MS     250
-#define HUNG_ROUNDS  (5000 / ROUND_MS)  /* a receiver whose session was killed has not run for 5 s: it hangs */
-#define LEFT_ROUNDS  (60000 / ROUND_MS) /* or it runs, and has not ended by itself: it puts DJI's firmware back meanwhile */
-#define HUNG_ASK_MS  900
-#define HUNG_KILL_MS 2000
 #define RETRY_ROUNDS 120 /* 30 s: a restore takes up to about 25 s */
 #define TRIES        3
+#define HANGS_ROUNDS (20000 / ROUND_MS) /* also while the radio is loaded: a single wait for its USB takes up to 15 s */
+#define DEAD_ROUNDS  (16000 / ROUND_MS) /* a receiver without its session, and not one of its threads runs: longer than that wait, it may be putting DJI's
+                                         * firmware back */
+#define WAKES_ROUNDS (2000 / ROUND_MS)  /* from SIGTERM to SIGKILL */
+#define OPEN_ROUNDS  40  /* 10 s for DJI's UI to start telling; then warn that arming is not seen */
 
 static const tg_host *H;
-static char g_run[200], g_bin[300];
+static char g_run[200], g_root[208], g_bin[300], g_lock[256]; /* g_run: fpvOS' own, g_root: that of all */
 
 static int file(char *out, size_t cap, const char *name) {
     const int n = snprintf(out, cap, "%s/%s", g_run, name);
@@ -63,6 +59,8 @@ static int read_text(const char *path, char *out, size_t cap) {
     out[n > 0 ? n : 0] = 0;
     return n > 0 ? 0 : -1;
 }
+
+static int session_runs(void) { return fpvos_session_held(g_lock); }
 
 /* As the menu starts a program: not our child, in its own session, without our preloads. Only exec-safe calls after
  * the fork: this process has many threads. */
@@ -87,87 +85,79 @@ static void run_stock(void) {
     if (pid > 0) waitpid(pid, NULL, 0);
 }
 
-static int64_t now_ms(void) {
+/* A session was killed. 1: the radio is kept, somebody may start another one. A home screen that decides says itself what is wanted: only a whole request
+ * for another receiver, or for none, gives the radio back at once. Else it has as long as with the other receivers, also while it is away. `asked`: its
+ * last whole request. Without one: who says "again" in run/fpvos/front (fpvos_front.h) */
+#define BY_HOME_KEEP_MS 45000 /* longer than that home screen waits for a start */
+static int kept(const fpvos_front *other, int asked, int64_t *since, int64_t now_ms) {
+    if (!fpvos_by_home()) return fpvos_front_keeps(other, since, now_ms);
+    if (asked == FPVOS_ASKED_OTHER || asked == FPVOS_ASKED_LOOK) return 0;
+    if (!*since) *since = now_ms;
+    return now_ms - *since < BY_HOME_KEEP_MS;
+}
+
+static void restore_step(const char *radio, const char *lock, const fpvos_front *other) {
+    static int wait, tries, flew, asked = FPVOS_ASKED_NOT_WHOLE;
+    static int64_t since;
+    static struct timespec of; /* the session's note that `wait`, `tries` and `flew` are for */
     struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
-/* A session was killed, and its receiver hangs: that one has the lock too, and nobody left to end it. After this it is a crash
- * like any other (restore_step(), and the home screen). While the session lives, that ends it itself (child_wait()) */
-static void hung_step(int on) {
-    static radio_hung h;
-    static int left;
-    char path[256];
-    const long pid = on && file(path, sizeof path, LEFTOVER_FILE) == 0 ? radio_noted(path) : 0;
-    if (!pid || !radio_orphan(pid)) {
-        h = (radio_hung){ .pid = 0 };
-        left = 0;
-        return;
-    }
-    if (radio_hung_rounds(&h, pid) < HUNG_ROUNDS && ++left < LEFT_ROUNDS) return;
-    h = (radio_hung){ .pid = 0 };
-    left = 0;
-    if (leftover_end(path, HUNG_ASK_MS, HUNG_KILL_MS, NULL) == LEFTOVER_STAYS) TG_LOG(H, TG_ERROR, "the receiver of a killed session hangs and cannot be ended");
-    else TG_LOG(H, TG_WARN, "the receiver of a killed session hung: ended");
-}
-
-static void unhang(radio_unhang *u, long pid, int may, const char *who) {
-    const int did = radio_unhang_step(u, pid, may, RADIO_HANGS_MS, ROUND_MS, NULL);
-    if (!did) return;
-    TG_LOG(H, TG_ERROR, "%s hangs: %s", who, did == RADIO_UNHANG_ASKED ? "asked to end" : did == RADIO_UNHANG_KILLED ? "killed"
-                                           : "it cannot be ended, only off and on helps");
-    if (did == RADIO_UNHANG_ASKED && radio_unhang_say(FPVOS_HOME_ME, "fpvOS hung and was ended") != 0) TG_LOG(H, TG_WARN, "the home screen cannot be told");
-}
-
-/* The home screen wants the radio back, and the receiver or its session hangs: ended (radio_unhang.h). After its receiver the session puts
- * DJI's firmware back, after the session restore_step() does. A receiver without a session is hung_step()'s */
-static void unhang_step(int on, const char *lock) {
-    static radio_unhang session, receiver;
-    char path[256];
-    const long child = on && file(path, sizeof path, LEFTOVER_FILE) == 0 ? radio_noted(path) : 0;
-    const int may = !radio_is_wanted(FPVOS_HOME_ME) && !stock_osd_flying();
-    unhang(&receiver, child && !radio_orphan(child) ? child : 0, may, "the receiver");
-    unhang(&session, on ? radio_unhang_holder(lock, "fpvos_view") : 0, may, "the session");
-}
-
-static void restore_step(const char *radio, const char *lock) {
-    static radio_gap gap, between;
-    static int wait, tries;
-    static struct timespec of;
-    char mark[64], boot[64];
     struct stat st;
-    if (stat(radio, &st) != 0) { gap.since = between.since = wait = tries = 0; return; }
+    char boot[64];
+    if (stat(radio, &st) != 0) { wait = tries = flew = 0; since = 0; return; }
     if (st.st_mtim.tv_sec != of.tv_sec || st.st_mtim.tv_nsec != of.tv_nsec) { /* of a new session: it has tries of its own, at once */
         of = st.st_mtim;
-        wait = tries = 0;
+        wait = tries = flew = 0;
+    }
+    if (fpvos_by_home()) { /* also while a session runs: after a crash it may not be there to read */
+        const int now = fpvos_home_asks(g_root);
+        if (now != FPVOS_ASKED_NOT_WHOLE) asked = now;
     }
     if (wait > 0) { wait--; return; }
-    if (fpvos_lock_held(lock)) { gap.since = between.since = 0; return; }
-    const int step = radio_between_step(&between, FPVOS_HOME_ME, stock_osd_flying(), now_ms());
-    if (step == RADIO_BETWEEN_KEEP) return; /* another receiver of ours comes next */
-    if (step == RADIO_BETWEEN_BACK) {
-        TG_LOG(H, TG_WARN, "no other receiver took the radio: putting DJI's radio firmware back");
-        run_stock();
-        wait = RETRY_ROUNDS;
-        return;
-    }
-    if (st.st_size == 0) { /* the battery came off before it was on flash: of an earlier start too */
-        (void)unlink(radio);
-        return;
-    }
-    if (read_text(radio, mark, sizeof mark) != 0 || read_text("/proc/sys/kernel/random/boot_id", boot, sizeof boot) != 0) return;
-    if (strcmp(mark, boot) != 0) { /* the goggles were restarted since, and with them the radio */
+    if (fpvos_lock_held(lock)) { since = 0; return; }
+    if (read_text("/proc/sys/kernel/random/boot_id", boot, sizeof boot) != 0) return;
+    const int holds = fpvos_note_holds(radio, boot);
+    if (holds < 0) return;
+    if (!holds) { /* the goggles were restarted since, and with them the radio */
         (void)unlink(radio);
         return;
     }
     if (tries >= TRIES) return;
-    const radio_want w = radio_wanted_now();
-    if (!radio_give_back(&gap, &w, FPVOS_HOME_ME, 0, 1, stock_osd_flying(), now_ms())) return; /* kept: the home screen asks once more */
+    /* An aircraft on DJI's link is armed: `stock` would refuse, and with the tries used up DJI's firmware would stay away after the landing. That ends by
+     * itself 10 s after the last word of that aircraft (stock_osd.c). Then it is given back at once, whoever Home asks for: that aircraft needs it */
+    if (stock_osd_flying()) { flew = 1; return; }
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    if (!tries && !flew && kept(other, asked, &since, (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000)) return;
     if (++tries == TRIES) TG_LOG(H, TG_ERROR, "last try to put DJI's radio firmware back; if O4 stays away restart the goggles");
     else TG_LOG(H, TG_WARN, "a session was killed: putting DJI's radio firmware back");
     run_stock();
     wait = RETRY_ROUNDS;
+}
+
+static int told_to_leave(const char *leave) {
+    if (!fpvos_by_home()) return access(leave, F_OK) == 0; /* a session that runs takes it away at once */
+    const int asked = fpvos_home_asks(g_root);
+    return asked == FPVOS_ASKED_OTHER || asked == FPVOS_ASKED_LOOK;
+}
+
+static void unhang(fpvos_hang *h, const fpvos_who *who, int hangs, int dead, const char *name) {
+    static const char *const did[] = { "", "told to end", "killed", "it cannot be ended, only off and on helps" };
+    const int step = fpvos_unhang_step(h, who, hangs, dead, WAKES_ROUNDS);
+    if (step) TG_LOG(H, step == FPVOS_UNHANG_STAYS ? TG_ERROR : TG_WARN, "%s hangs: %s", name, did[step]);
+}
+
+/* The User wants DJI's radio back, and the session hangs: it is ended, never unasked, for the picture may go on meanwhile. Its receiver ends by itself
+ * then, or is ended here: at once if not one of its threads runs, for then there is no picture either. While the session runs that one is the session's
+ * (child_wait()). Nothing of this while an aircraft on DJI's link is armed. Afterwards restore_step() goes on */
+static void unhang_step(int on, const char *lock, const char *leave) {
+    static fpvos_hang of_session, of_receiver;
+    static const fpvos_who nobody;
+    fpvos_who session = nobody, receiver = nobody;
+    fpvos_stat s;
+    if (on) (void)fpvos_who_read(lock, &session, &receiver);
+    const int may = !stock_osd_flying(), hangs = may && told_to_leave(leave) ? HANGS_ROUNDS : 0;
+    const int alone = !fpvos_who_is(&session, &s);
+    unhang(&of_session, &session, hangs, 0, "the session");
+    unhang(&of_receiver, alone ? &receiver : &nobody, hangs, may ? DEAD_ROUNDS : 0, "the receiver of a session that is gone");
 }
 
 static void flying_step(const char *path) {
@@ -184,111 +174,55 @@ static void flying_step(const char *path) {
     was = now;
 }
 
-/* "CH 15" is saved as the last channel, then started as the menu does it. We transmit: only channels of the list.
- * A look for the paired air unit (radio_want.h) only listens, and leaves the last channel as it is: service/fpvos_look.c.
- * NULL, or why it does not start. */
-static const char *want_start(const radio_want *w) {
-    char data[200], conf[256], channel[16], path[TG_REQUEST_PATH];
-    const int ch = fpvos_home_channel(w->channel), look = !strcmp(w->channel, RADIO_PROBE);
-    static const char no_room[] = "The goggles' storage cannot be written";
-    if (stock_osd_flying()) return "Not available: drone armed";
-    if (ch < 0 && !look) return "fpvOS does not have this channel";
-    static const char line[] = "fpvos --last\n";
-    if (look) return tg_request_put(TG_PATH_RUN "/" TG_FILE_LAUNCH, "fpvos", line, sizeof line - 1, path, sizeof path) == 0 ? NULL : no_room;
-    if (H->path(TG_PATH_KIND_DATA, NULL, data, sizeof data) <= 0) return no_room;
-    snprintf(conf, sizeof conf, "%s/" TG_FPVOS_CONF_FILE, data);
-    snprintf(channel, sizeof channel, "%d", ch);
-    const char *const kv[][2] = { { "channel", channel } };
-    if (radio_conf_set(conf, kv, 1) != 0) return no_room;
-    return tg_request_put(TG_PATH_RUN "/" TG_FILE_LAUNCH, "fpvos", line, sizeof line - 1, path, sizeof path) == 0 ? NULL : no_room;
-}
-
-/* Record in the home screen's bar over the picture, where the home screen has no recorder of its own (recorder.h) */
-static void home_record_step(int on) {
-    static radio_rec r;
-    if (radio_rec_step(&r, FPVOS_HOME_ME, on, record_runs())) record_toggle();
-}
-
-static void obey_step(int on) {
-    static radio_obey o;
-    const char *why;
-    char leave[256];
-    const radio_want w = radio_wanted_now();
-    int fd;
-    switch (radio_obey_step(&o, &w, FPVOS_HOME_ME, on, now_ms())) {
-    case RADIO_DO_START:
-        TG_LOG(H, TG_INFO, "the home screen chose fpvOS, %s", w.channel);
-        if (!(why = want_start(&w))) break;
-        TG_LOG(H, TG_WARN, "not started: %s", why);
-        if (radio_why_say(FPVOS_HOME_ME, why) != 0) TG_LOG(H, TG_WARN, "the home screen cannot be told why");
-        break;
-    case RADIO_DO_STOP:
-        TG_LOG(H, TG_INFO, "the home screen wants the radio back");
-        fd = file(leave, sizeof leave, TG_FPVOS_LEAVE_FILE) == 0 ? open(leave, O_WRONLY | O_CREAT | O_CLOEXEC, 0644) : -1;
-        if (fd >= 0) close(fd);
-        else if (file(leave, sizeof leave, TG_FPVOS_LOCK_FILE) != 0 || radio_end_holder(leave, "fpvos_view") != 0) /* no room for the file */
-            TG_LOG(H, TG_WARN, "the session cannot be told to end");
-        break;
-    default:
-        break;
-    }
-}
-
-/* While no session runs: nothing of an ended one is left for the home screen, and the console does not send the user to
- * Select Aircraft, where we have no row now. A failure stays there until the next session. */
-static void idle_step(const char *status) {
-    static const char text[] = "tone=grey\nvalue=Off\nshort=Off\npill=picture grey -\n";
-    static int failed;
-    fpvos_home_status_drop(TG_PATH_RUN);
-    radio_pause_gone(FPVOS_HOME_ME);
-    if (failed || access(status, F_OK) == 0) return;
-    if (tg_status_store(status, text) != 0) {
-        failed = 1;
-        TG_LOG(H, TG_WARN, "no status for the console");
-    }
-}
-
-static int session_runs(void) {
-    char lock[256];
-    return file(lock, sizeof lock, TG_FPVOS_LOCK_FILE) == 0 && radio_session_held(lock);
+/* That fpvos_session_held() is known here */
+static void listener_say(const char *path) {
+    char boot[64], next[264];
+    if (read_text("/proc/sys/kernel/random/boot_id", boot, sizeof boot) != 0) return;
+    boot[strcspn(boot, "\n")] = 0;
+    snprintf(next, sizeof next, "%s.tmp", path);
+    FILE *f = fopen(next, "we");
+    const int whole = f && fprintf(f, "boot=%s\npid=%d\n", boot, (int)getpid()) > 0;
+    if ((f && fclose(f) != 0) || !whole || rename(next, path) != 0) TG_LOG(H, TG_WARN, "%s cannot be written", path);
 }
 
 static void *guard_thread(void *arg) {
     (void)arg;
-    char radio[256], lock[256], flying[256], status[256];
+    char radio[256], lock[256], flying[256], status[256], front[256], leave[256];
     if (file(radio, sizeof radio, TG_FPVOS_RADIO_FILE) || file(lock, sizeof lock, TG_FPVOS_LOCK_FILE) ||
-        file(flying, sizeof flying, TG_FPVOS_FLYING_FILE) || file(status, sizeof status, TG_HOME_STATUS)) return NULL;
+        file(flying, sizeof flying, TG_FPVOS_FLYING_FILE) || file(status, sizeof status, TG_HOME_STATUS) ||
+        file(front, sizeof front, TG_FPVOS_FRONT_FILE) || file(leave, sizeof leave, TG_FPVOS_LEAVE_FILE)) return NULL;
     (void)unlink(flying);
     if (!fpvos_lock_held(lock)) (void)unlink(status); /* why an earlier session failed */
     char listener[256];
-    if (file(listener, sizeof listener, RADIO_LISTENER_FILE) != 0 || radio_listener_say(listener) != 0) TG_LOG(H, TG_WARN, "the search for drones cannot be told that we know it");
-    int ui = 0, told = 0;
-    const int managed = radio_managed();
+    if (!file(listener, sizeof listener, TG_FPVOS_LISTENER_FILE)) listener_say(listener);
+    int ui = 0, blind = 0, told = 0;
     for (;;) {
+        /* The OSD and the recorder can be off for a goggles (TG_OSD_UI_ENABLED). The look for an armed aircraft
+         * needs only functions by name and runs without them, as does the restore below. */
         if (!ui && stock_osd_start(H) == 0) {
             ui = 1;
-            record_start(H);
+            if (TG_OSD_UI_ENABLED) record_start(H);
         }
-        const int on = radio_session_held(lock);        /* restore_step() looks at the lock itself: a listener has it, too */
-        int homes = ui && on && record_home(1);         /* settled before a key can come, */
+        if (!ui && blind < OPEN_ROUNDS && ++blind == OPEN_ROUNDS)
+            TG_LOG(H, TG_WARN, "DJI's UI does not tell: an armed O4 aircraft will not stop a session");
+        const int on = fpvos_session_held(lock);
+        char said[512];
+        stock_osd_battery(on && read_text(status, said, sizeof said) == 0 && strstr(said, "\n" TG_FPVOS_HUD_BATTERY_LINE "\n") != NULL);
+        const fpvos_front asks = fpvos_front_read(front), other = on ? asks : (fpvos_front){ 0 };
+        stock_osd_front(&other);
+        record_front(other.recorder);
         stock_osd_session(on);
-        if (ui && !on) homes = record_home(0);          /* and let go after the last one */
-        if (ui) {
-            stock_osd_watch();
+        if (ui) stock_osd_watch();
+        if (ui && TG_OSD_UI_ENABLED) {
             record_step(on);
         }
-        if (stock_osd_ui_runs()) camera_view_ready();
-        camera_view_step(on);
+        camera_view_step();
         const int refused = on && camera_view_refused();
         if (refused && !told) stock_osd_say(STOCK_OSD_SAY_CAMERA, 0);
         told = refused;
         flying_step(flying);
-        if (managed) obey_step(on);
-        if (managed && ui && !homes) home_record_step(on);
-        if (managed && !on) idle_step(status);
-        if (managed) hung_step(on);
-        if (managed) unhang_step(on, lock);
-        restore_step(radio, lock);
+        unhang_step(on, lock, leave);
+        restore_step(radio, lock, &asks);
         usleep(ROUND_MS * 1000);
     }
     return NULL;
@@ -300,8 +234,9 @@ void guard_start(const tg_host *host) {
     pthread_t t;
     if (H->path(TG_PATH_KIND_RUN, NULL, g_run, sizeof g_run) <= 0 ||
         H->path(TG_PATH_KIND_FILES, NULL, files, sizeof files) <= 0) return;
-    snprintf(g_bin, sizeof g_bin, "%s/bin/fpvos_view", files);
-    camera_view_start(H, g_run, session_runs);
+    snprintf(g_root, sizeof g_root, "%s/..", g_run);
+    (void)fpvos_view_bin(g_bin, sizeof g_bin, files);
+    if (!file(g_lock, sizeof g_lock, TG_FPVOS_LOCK_FILE)) camera_view_start(H, g_run, session_runs);
     if (pthread_create(&t, NULL, guard_thread, NULL) == 0) pthread_detach(t);
     else TG_LOG(H, TG_ERROR, "no guard: a killed session would keep the radio until a restart");
 }

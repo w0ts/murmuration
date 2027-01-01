@@ -51,7 +51,7 @@ impl<'a> Row<'a> {
     pub fn color(self, color: u32) -> Self {
         Self { color: Some(color), ..self }
     }
-    pub fn off(self, why: &'a str) -> Self {
+    pub fn off(self, why: impl Into<Cow<'a, str>>) -> Self {
         Self { is_off: true, ..self.state(why) }
     }
     pub fn turns(self, turns: bool) -> Self {
@@ -73,13 +73,20 @@ pub struct Page<'a> {
     pub w: i32,
     pub top: i32,
     pub rows: Vec<Row<'a>>,
+    /// More of them will be there when another setting or the core is as they need it
+    pub waits: bool,
 }
 
 impl<'a> Page<'a> {
     pub(crate) const HINT: &'static str = "Back: return.";
 
     pub fn new(title: impl Into<Cow<'a, str>>, note: impl Into<Cow<'a, str>>) -> Self {
-        Self { title: title.into(), note: note.into(), hint: Self::HINT.into(), x: 330, w: 1260, top: 228, rows: Vec::new() }
+        Self { title: title.into(), note: note.into(), hint: Self::HINT.into(), x: 330, w: 1260, top: 228, rows: Vec::new(), waits: false }
+    }
+
+    /// It is a question, or waits for an answer: the next press on it may not be led to another row by somebody else
+    pub fn asks(&self) -> bool {
+        self.rows.iter().any(|r| r.label.as_deref() == Some("Cancel"))
     }
 }
 
@@ -305,7 +312,8 @@ mod tests {
         fn line_height(&mut self, _: Font) -> i32 {
             30
         }
-        fn paint(&mut self, _: i32, _: i32, _: i32, _: i32, _: &dyn Fn(i32, i32, u32) -> u32) {}
+        fn wipe(&mut self, _: [i32; 4]) {}
+        fn paint(&mut self, _: u64, _: [i32; 4], _: home_ui::Pixels) {}
     }
 
     fn at_the_foot(p: &Page, sel: Option<usize>, say: &str) -> Vec<String> {

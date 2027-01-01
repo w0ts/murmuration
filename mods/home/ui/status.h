@@ -1,5 +1,5 @@
 /*
- * status.h: what the running receiver says about its picture, run/radio/status (TODO.md, section 1).
+ * status.h: what the running receiver says about its picture, run/radio/status.
  *
  *   source=analog  channel=R5  mhz=5806  video=0|1  signal=0..4     a line each; the last one may be missing
  *   armed=0|1    its aircraft. Only from a receiver that knows, and only while it does

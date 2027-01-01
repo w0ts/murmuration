@@ -1,0 +1,60 @@
+tinkerglass-mod-fpvos
+Copyright (c) 2026 Benedikt Kleiner
+
+This project is licensed under the GNU Affero General Public License v3.0 or
+later (AGPL-3.0-or-later); see LICENSE. Parts ported from fpvOS are under the
+GNU General Public License v3.0 (GPL-3.0-only); see below.
+
+Based on tinkerglass-mod-template from tinkerglass-org/tinkerglass
+(AGPL-3.0-or-later).
+
+AR8030 PHY geometry, WiMAX IEEE 802.16e QC-LDPC decoder, H.265 0x80 record
+framing, and FE A5 OSD/command codecs are derived from apoorv1in/fpvDROID
+(GPL-2.0-or-later, used here under version 3: LICENSES/GPL-3.0-only.txt), in
+service/ar8030_dsp_rx.c, ar8030_ldpc.c, ar8030_osd.c, ar8030_rx_wide.c,
+ar8030_stream.c, fpvos_reply.c and fpvos_ui_air.c, include/ar8030_fastmath.h,
+ar8030_osd.h, ar8030_phy.h, fpvos_cp_mrc.h and fpvos_ui_air.h, and
+dsp/ceva/build_fpvos_dsp.py.
+
+The MAC follows the protocol documentation of gehee/Open8030 (MIT, Copyright (c)
+2026 mh1412 and contributors: LICENSES/MIT-Open8030.txt). Code from it is in
+service/open8030_mac.c, include/fpvos_hop.h and service/fpvos_ui.c.
+
+The Select Aircraft row, recording, clip polling, the handling of DJI's UI and
+the session follow tinkerglass-org/tinkerglass-mod-analog (MacieGx, yi5, LAP87
+and contributors) and earlynerd/tinkerglass-mod-open-ofdm (both
+AGPL-3.0-or-later).
+
+Code and pictures from fpvOS
+----------------------------
+
+The files below contain code, tables or texts ported from fpvOS: gehee/kestrel-gnd (its receiver), gehee/kestrel-air
+(its air unit) and gehee/fpvOS. Copyright (C) 2026 gehee and the contributors of those projects. They are under the GNU
+General Public License, version 3 (GPL-3.0-only); the text is in LICENSES/GPL-3.0-only.txt. The ported parts stay under
+that license, and section 13 of both licenses allows them to be combined with the rest of this mod, which is under the
+AGPL. Each file names its sources. All of them were changed for this mod in December 2026, most from C++ to C.
+
+- HUD: service/fpvos_ui_hud.c, include/fpvos_ui_hud.h, include/fpvos_arena.h (ARENA), include/fpvos_layout.h (the spots
+  and their file), include/fpvos_motion.h (Dynamic HUD), service/fpvos_ui.c (clock, pairing texts, CPU load)
+- Menu: service/fpvos_ui_menu.c, include/fpvos_ui_menu.h (rows, labels, help texts, power levels)
+- Stats screen: service/fpvos_ui_stats.c, service/fpvos_ui_stats_page.c, include/fpvos_ui_stats.h
+- Where You Fly: service/fpvos_ui_region.c, service/fpvos_ui_region_data.c, include/fpvos_ui_region.h (the time zones
+  are tzdata's, public domain)
+- Refresh Sync LEAD: include/fpvos_lead.h, test/fpvos_lead_test.c
+- The air unit: include/fpvos_air.h (power levels), include/fpvos_air_set.h (camera and encoder settings),
+  include/fpvos_video.h (video modes), service/fpvos_ui_air.c, include/fpvos_ui_air.h, service/ar8030_osd.c,
+  include/ar8030_osd.h (its reports), service/open8030_mac.c (the channel list)
+- Recording: service/fpvos_streamrec.c (the telemetry track), include/fpvos_rec_arm.h (Record on Arm)
+- Tones: include/fpvos_beep.h
+- assets/osd_fpvos.bin, the glyphs of the FPVOS OSD style: drawn by tools/hud/osd_fpvos from the vector glyphs of
+  kestrel-gnd (msp/betaflight_glyphs.cpp) and Chakra Petch SemiBold (SIL OFL, service/hud_font/OFL.txt)
+- assets/idle_bg.bin, the idle screen's background: fpvOS's receiver picture
+  (br-external/board/ascent-vrx-pro/rootfs-overlay/etc/kestrel/background.png), made 1920x1080 in 256 colours by
+  tools/hud/bake_bg.py; the wordmark's size, places and shadows are kestrel-gnd's (hud/hud_idle.cpp)
+- assets/icon.rgba, assets/tile.rgba and docs/images/logo.svg use fpvOS's name and look
+
+The OSD font (include/osd_font_bf.h, GPL-3.0-only) is betaflight-configurator's default.mcm as a C table, made by
+tools/make_osd_font.py of earlynerd/tinkerglass-mod-open-ofdm.
+
+Not affiliated with, authorized, or endorsed by DJI, Artosyn, Caddx, BETAFPV,
+or Skyzone.

@@ -35,7 +35,7 @@
  * which it would take for a frame count. 1: answers whose iqp_stats ends before `lat`. A reader that finds another number
  * has the radio loaded anew */
 #include "side.h"
-#define IQP_PROTO        (3u + (TG_SCAN_BESIDE ? 0x100u : 0u))      /* its requests and answers are longer */
+#define IQP_PROTO        (3u + (TG_SCAN_BESIDE ? 0x200u : 0u))      /* its requests and answers are longer */
 
 #define IQP_MAGIC        0x31505149u   /* "IQP1" little-endian: start of every frame */
 #define IQP_FMT_PHASE8   1u

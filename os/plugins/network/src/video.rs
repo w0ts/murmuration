@@ -1,23 +1,24 @@
 //! 2.4 GHz during video: while a receiver has the radio or a DJI drone is linked, nothing of the Wi-Fi is on 5 GHz, where the
-//! video is. Afterwards 5 GHz comes back, but not at once: between two flights are a few minutes. A lost drone changes nothing.
+//! video is. Afterwards 5 GHz comes back, but not at once: another channel or receiver, or a new battery, is no reason to change twice.
+//! A lost drone by itself changes nothing: neither to 2.4 GHz nor back.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use tg_receivers::{Dji, Radio, Receivers};
 
-use crate::air::{is_near, this_start};
+use crate::air::{self, is_near, this_start};
 use crate::system::System;
 
-/// For the status and the page.
+/// For the status.
 pub const SAYS: &str = "2.4 GHz during video";
 
 /// For the log.
 pub fn log(low: bool) -> &'static str {
     if low {
-        "video: the Wi-Fi goes to 2.4 GHz"
+        "video, or an aircraft may be near: the Wi-Fi goes to 2.4 GHz"
     } else {
-        "no video any more: 5 GHz is allowed again"
+        "no video and no aircraft any more: 5 GHz is allowed again"
     }
 }
 
@@ -31,8 +32,6 @@ pub struct Video {
 
 #[derive(Default)]
 struct State {
-    /// The user wants it.
-    wanted: bool,
     low: bool,
     /// Since when nothing receives and no aircraft is near.
     over: Option<Instant>,
@@ -51,9 +50,9 @@ struct Air {
 
 impl State {
     fn judge(&mut self, air: Air, calm: Duration, now: Instant) -> bool {
-        if air.video && self.wanted && !air.lost {
+        if air.video {
             (self.low, self.over) = (true, None);
-        } else if air.video || air.near || air.lost {
+        } else if air.near || air.lost {
             self.over = None;
         } else if self.low && now - *self.over.get_or_insert(now) >= calm {
             (self.low, self.over) = (false, None);
@@ -74,14 +73,10 @@ impl Video {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Off: nothing moves. What has moved already comes back as always.
-    pub fn want(&self, wanted: bool) {
-        self.state().wanted = wanted;
-    }
-
-    /// As it was at the last look.
-    pub fn is_low(&self) -> bool {
-        self.state().low
+    /// Without a video: an aircraft may be near, and nothing is connected on 5 GHz that could stay. It comes back in the same way.
+    pub fn leave_5(&self) {
+        let mut state = self.state();
+        (state.low, state.over) = (true, None);
     }
 
     /// Whether only 2.4 GHz may be used now.
@@ -96,7 +91,26 @@ impl Video {
         let asked = Receivers::is_wanted(s.home(), &this_start(&s.proc()));
         let mut state = self.state();
         let before = std::mem::replace(&mut state.asked, asked);
-        asked && !before && state.wanted && !state.low
+        asked && !before && !state.low
+    }
+}
+
+/// Why something that could disturb a video or a drone has to wait.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Busy {
+    /// A receiver is wanted or has the radio, or DJI's link has a drone, or lost one.
+    Active,
+    /// Nobody knows what DJI's link has.
+    Unknown,
+}
+
+/// At this moment, without the calm after a video. `None`: surely nothing.
+pub fn busy(s: &System) -> Option<Busy> {
+    match air::is_clear(s.home(), &s.proc()) {
+        _ if air(s).video => Some(Busy::Active),
+        Some(true) => None,
+        Some(false) => Some(Busy::Active),
+        None => Some(Busy::Unknown),
     }
 }
 
@@ -138,45 +152,53 @@ mod tests {
     fn it_comes_back_only_after_some_calm() {
         let calm = Duration::from_secs(300);
         let begin = Instant::now();
-        let mut state = State {
-            wanted: true,
-            ..State::default()
-        };
+        let mut state = State::default();
         let mut at = |seconds, air| state.judge(air, calm, begin + Duration::from_secs(seconds));
         assert!(!at(0, NONE) && !at(1, NEAR), "only near");
         assert!(at(2, VIDEO) && at(3, NONE) && at(200, NONE));
         // the next flight: it counts from its end
         assert!(at(201, VIDEO) && at(400, NONE) && at(699, NONE));
         // lost: nothing moves, however long
-        assert!(at(700, LOST) && at(5000, LOST));
+        assert!(at(700, LOST) && at(4000, LOST));
+        // nor with a receiver beside it
+        let both = Air {
+            video: true,
+            ..LOST
+        };
+        assert!(at(4001, both) && at(5000, LOST));
         assert!(at(5001, NONE) && at(5300, NONE));
         assert!(!at(5301, NONE));
     }
 
     #[test]
-    fn a_receiver_moves_nothing_while_a_drone_is_lost() {
+    fn a_receiver_moves_it_also_while_a_drone_is_lost() {
         let now = Instant::now();
-        let mut state = State {
-            wanted: true,
-            ..State::default()
-        };
+        let mut state = State::default();
         let both = Air {
             video: true,
             ..LOST
         };
-        assert!(!state.judge(both, Duration::ZERO, now));
-        assert!(state.judge(VIDEO, Duration::ZERO, now), "found");
+        assert!(!state.judge(LOST, Duration::ZERO, now), "a lost one alone");
+        assert!(state.judge(both, Duration::ZERO, now));
+        assert!(state.judge(LOST, Duration::ZERO, now), "nor back");
+        assert!(
+            !state.judge(NONE, Duration::ZERO, now),
+            "found, or given up"
+        );
     }
 
     #[test]
-    fn off_nothing_moves_there_and_it_still_comes_back() {
-        let now = Instant::now();
-        let mut state = State::default();
-        assert!(!state.judge(VIDEO, Duration::ZERO, now));
-        state.wanted = true;
-        assert!(state.judge(VIDEO, Duration::ZERO, now));
-        state.wanted = false;
-        assert!(state.judge(VIDEO, Duration::ZERO, now));
-        assert!(!state.judge(NONE, Duration::ZERO, now));
+    fn without_a_video_it_comes_back_after_the_same_calm() {
+        let calm = Duration::from_secs(60);
+        let begin = Instant::now();
+        let video = Video::new(calm);
+        video.leave_5();
+        let at = |s, air| {
+            video
+                .state()
+                .judge(air, calm, begin + Duration::from_secs(s))
+        };
+        assert!(at(0, NEAR) && at(500, NEAR) && at(501, NONE) && at(560, NONE));
+        assert!(!at(561, NONE));
     }
 }

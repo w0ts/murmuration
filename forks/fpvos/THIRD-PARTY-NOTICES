@@ -3,10 +3,13 @@ tinkerglass-mod-fpvos does not bundle proprietary binaries.
 Open-source references and derived components:
 - tinkerglass SDK & mod template (AGPL-3.0-or-later) — https://github.com/tinkerglass-org/tinkerglass
 - apoorv1in/fpvDROID AR8030 PHY, LDPC, video stream & OSD (GPL-2.0-or-later) — https://github.com/apoorv1in/fpvDROID
-- gehee/Open8030 wireless protocol documentation (MIT) — https://github.com/gehee/Open8030
-- gehee/fpvOS ground/air architecture (GPL-3.0) — https://github.com/gehee/fpvOS
-- gehee/kestrel-gnd Refresh Sync (LEAD), video modes & air unit power limits (GPL-3.0) — https://github.com/gehee/kestrel-gnd
-- gehee/kestrel-air air unit power levels, names and messages (GPL-3.0) — https://github.com/gehee/kestrel-air
+- gehee/Open8030 wireless protocol documentation, message checks and link rates (MIT, text in LICENSES/MIT-Open8030.txt) — https://github.com/gehee/Open8030
+- gehee/fpvOS ground/air architecture; its tones; its name and look in docs/images/logo.svg (GPL-3.0) — https://github.com/gehee/fpvOS
 - E420Z/Dji-N3-G3-ceva-x-dsp-sdk-asm-dsm CEVA-X ISA/VPU/DMA reference & tooling (AGPL-3.0) — https://github.com/E420Z/Dji-N3-G3-ceva-x-dsp-sdk-asm-dsm
-- tinkerglass-org/tinkerglass-mod-analog session, Select Aircraft row & recording (AGPL-3.0-or-later) — https://github.com/tinkerglass-org/tinkerglass-mod-analog
+- tinkerglass-org/tinkerglass-mod-analog session, Select Aircraft row and its picture, recording & reception HUD (its renderer by yi5, AnalG3N) (AGPL-3.0-or-later) — https://github.com/tinkerglass-org/tinkerglass-mod-analog
+- fpvdangy/dji-goggles-3-dangy-ofdm DJI's camera view beside the receiver; the times of finished recordings, after the Analog mod (AGPL-3.0-or-later) — https://github.com/fpvdangy/dji-goggles-3-dangy-ofdm
 - earlynerd/tinkerglass-mod-open-ofdm Select Aircraft row, recording & clip polling (AGPL-3.0-or-later) — https://github.com/earlynerd/tinkerglass-mod-open-ofdm
+- gehee/kestrel-gnd HUD, menu, Stats screen, ARENA, Where You Fly, Refresh Sync LEAD, settings and video modes of the air unit, telemetry track, Record on Arm, tones, OSD glyphs and idle screen (GPL-3.0; files in NOTICE, text in LICENSES/GPL-3.0-only.txt) — https://github.com/gehee/kestrel-gnd
+- gehee/kestrel-air power levels of the air unit (GPL-3.0) — https://github.com/gehee/kestrel-air
+- betaflight/betaflight-configurator OSD font (GPL-3.0-only) — https://github.com/betaflight/betaflight-configurator
+- Chakra Petch fonts, The Chakra Petch Project Authors (SIL Open Font License 1.1, service/hud_font/OFL.txt) — https://github.com/m4rc1e/Chakra-Petch

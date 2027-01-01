@@ -1,7 +1,7 @@
 //! A line to another program that never makes us wait, not even for the call: one that is busy may have others waiting already.
 
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -15,6 +15,13 @@ pub fn packets(path: &Path) -> io::Result<UnixStream> {
     let line = open(path, libc::SOCK_SEQPACKET)?;
     line.set_nonblocking(false)?;
     Ok(line)
+}
+
+/// Whether there is something to read, or somebody at the door. It is waited for `ms` at most
+pub fn has_news(line: BorrowedFd, ms: i32) -> bool {
+    let mut p = libc::pollfd { fd: line.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: one living pollfd, and its file is open as long as it is borrowed
+    unsafe { libc::poll(&raw mut p, 1, ms) > 0 }
 }
 
 fn open(path: &Path, kind: libc::c_int) -> io::Result<UnixStream> {

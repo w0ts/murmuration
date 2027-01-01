@@ -33,17 +33,8 @@ pub struct About {
     pub rotor: i32,
 }
 
-/// The other program that receives analog video; the user sees one Analog
-pub const RAVEN: &str = "raven";
-
-/// The installed part that a receiver is, by its name in run/radio/want
-pub fn part_of(engine: &str) -> &str {
-    if engine == RAVEN {
-        "twotoz_analog"
-    } else {
-        engine
-    }
-}
+/// A second program for analog video, up to 0.6.0-modules-twenty-five. In older files it still stands for Analog
+const BEFORE: &str = "raven";
 
 const fn ch(label: &'static str, mhz: i32) -> Channel {
     Channel { label, mhz }
@@ -74,7 +65,7 @@ const ABOUT: [About; 4] = [
 
 static OF_PACKAGES: OnceLock<[About; 4]> = OnceLock::new();
 
-/// Once, before anything is shown. Raven is behind Analog's name, so its file changes nothing here
+/// Once, before anything is shown
 pub fn take(brought: &[Brought]) {
     let _ = OF_PACKAGES.set(with(brought));
 }
@@ -100,7 +91,7 @@ impl Source {
 
     pub fn from_id(id: &str) -> Option<Self> {
         let by_id = Self::ALL.into_iter().find(|s| s.about().id == id);
-        by_id.or((id == RAVEN).then_some(Source::Analog))
+        by_id.or((id == BEFORE).then_some(Source::Analog))
     }
 
     pub fn next(self) -> Self {
@@ -116,24 +107,6 @@ impl Source {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// As long as some of Home is C there are two lists
-    #[test]
-    fn the_same_as_in_c() {
-        let c = include_str!("../../../home/ui/channels.c");
-        let lines = |rows: &[&[Channel]]| {
-            let row = |r: &&[Channel]| r.iter().map(|c| format!("{{ \"{}\", {} }}", c.label, c.mhz)).collect::<Vec<_>>().join(", ");
-            rows.iter().map(row).collect::<Vec<_>>()
-        };
-        for rows in [ANALOG, FPVOS, HDZERO] {
-            let all = lines(rows).join(", END,\n    ");
-            assert!(c.contains(&all), "{all}");
-        }
-        for a in &ABOUT {
-            assert!(c.contains(&format!("{{ \"{}\", \"{}\", \"{}\", ", a.id, a.name, a.help)), "{}", a.id);
-            assert!(c.contains(&format!("\"{}\", {} }},", a.usual, a.rotor)), "{}", a.id);
-        }
-    }
 
     #[test]
     fn of_a_package() {

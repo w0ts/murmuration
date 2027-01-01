@@ -29,7 +29,8 @@ mod tool;
 mod who;
 #[cfg(any(target_os = "linux", target_os = "android", test))]
 mod wire;
-mod xfrm;
+/// Also for the network on the cable (`plugins/usbnet`).
+pub mod xfrm;
 #[cfg(any(target_os = "linux", target_os = "android", test))]
 mod xfrm_wire;
 
@@ -44,8 +45,9 @@ use tg_sys::local_time;
 use chain::Chains;
 use filter::{lock, now, Event, Filter, Shared};
 use judge::{Choice, Judge, Other};
-use keep::Keep;
+use keep::{Keep, Rules};
 use nets::Inner;
+pub use nets::Net;
 use packet::Proto;
 use page::Press;
 use ports::{Doors, Ports};
@@ -58,6 +60,9 @@ const OTHER: &str = "other";
 const ADD: &str = "add";
 const PORTS: &str = "ports";
 const OPEN: &str = "DJI ports open";
+const UNREADABLE: &str = "Rules unreadable: all blocked";
+/// Between two tries to read them.
+const AGAIN: Duration = Duration::from_secs(2);
 /// The list is on flash.
 const SAVE: Duration = Duration::from_secs(300);
 
@@ -107,6 +112,8 @@ pub struct Firewall<P = Goggles> {
     /// What the user wants; the judge gets it when it is safe.
     choice: Choice,
     note: String,
+    /// The rules are there and cannot be read: when that was last tried.
+    unread: Option<Instant>,
     saved: Instant,
     /// The day `tries` is about.
     day: i64,
@@ -119,16 +126,21 @@ impl<P: Place> Plugin for Firewall<P> {
         let help = "Internet connections per program";
         Info::new("Network filter", help)
             .clears()
+            .guards_network()
             .setting(
                 Setting::switch(BLOCK_DJI, "Block DJI internet access", false)
+                    .unsure("on")
                     .help("Video, remote, phone unaffected. Rules have priority"),
             )
             .setting(
                 Setting::choice(OTHER, "Default action", &["allow", "block", "ask"])
+                    .unsure("block")
                     .help("Ask: blocked until answered"),
             )
             .setting(
-                Setting::switch(PORTS, "Block DJI ports", false).help("Wi-Fi only, USB unaffected"),
+                Setting::switch(PORTS, "Block DJI ports", false)
+                    .help("Wi-Fi only, USB unaffected")
+                    .unsure("on"),
             )
             .setting(
                 Setting::text(ADD, "Add a rule", "").help("Example: block dji example.com:443"),
@@ -138,16 +150,19 @@ impl<P: Place> Plugin for Firewall<P> {
     fn start(core: &mut Core) -> Result<Self> {
         let places = P::find(core.folder());
         let keep = Keep::open(&places.home.join("data/firewall"))?;
-        let (rules, bad) = rules::read(&keep.rules()?);
-        if bad > 0 {
-            core.log(&format!("{bad} lines of the rules are not understood"));
-        }
+        let (rules, note) = known_rules(&keep);
+        let unread = (note == UNREADABLE).then(Instant::now);
         let choice = Choice {
             rules,
             ..choice(core, &Choice::default())
         };
         let who = Processes::new(places.proc.clone(), places.ours.clone());
-        let seen = Seen::open(seen::read(&keep.places()?));
+        // only what is shown
+        let known = keep.places().unwrap_or_else(|e| {
+            eprintln!("the list of places: {e}");
+            String::new()
+        });
+        let seen = Seen::open(seen::read(&known));
         let inner = Inner::now(&places.proc);
         let judge = Judge::new(Box::new(who), inner, choice.clone(), seen);
         let mut this = Firewall {
@@ -157,7 +172,8 @@ impl<P: Place> Plugin for Firewall<P> {
             judge: Arc::new(Mutex::new(judge)),
             state: State::Waiting(""),
             choice,
-            note: String::new(),
+            note,
+            unread,
             saved: Instant::now(),
             day: today(),
             shown: Default::default(),
@@ -168,6 +184,7 @@ impl<P: Place> Plugin for Firewall<P> {
     }
 
     fn tick(&mut self, core: &mut Core) {
+        self.read_again();
         let safe = self.is_safe();
         self.follow(core, safe);
         let network = core.network().filter(|_| core.is_on(PORTS));
@@ -207,6 +224,7 @@ impl<P: Place> Plugin for Firewall<P> {
                 self.save();
             }
             Some(Press::Remove(text)) => {
+                self.note.clear();
                 self.choice.rules.retain(|r| r.to_string() != text);
                 self.keep_rules();
             }
@@ -342,9 +360,19 @@ impl<P: Place> Firewall<P> {
         self.keep_rules();
     }
 
+    /// What the user added meanwhile was not saved, and the screen said so.
+    fn read_again(&mut self) {
+        if self.unread.is_none_or(|at| at.elapsed() < AGAIN) {
+            return;
+        }
+        self.unread = matches!(self.keep.rules(), Rules::Unreadable(_)).then(Instant::now);
+        if self.unread.is_none() {
+            (self.choice.rules, self.note) = known_rules(&self.keep);
+        }
+    }
+
     fn keep_rules(&mut self) {
-        let text: String = self.choice.rules.iter().map(|r| format!("{r}\n")).collect();
-        if let Err(e) = self.keep.keep_rules(&text) {
+        if let Err(e) = self.keep.keep_rules(&rules::text(&self.choice.rules)) {
             eprintln!("the rules: {e}");
             self.note = "Rules not saved".into();
         }
@@ -462,6 +490,26 @@ fn cannot(core: &mut Core, why: String) -> State {
     State::Cannot(why)
 }
 
+/// The rules, and what the user has to know about them. While nobody can tell what they were everything but ours is blocked: a rule that blocks may be
+/// lost. Of damaged ones that is written at once, in the place of those that allow; the file is put aside.
+fn known_rules(keep: &Keep) -> (Vec<Rule>, String) {
+    match keep.rules() {
+        Rules::Whole(all, lost) => (all, lost.note().into()),
+        Rules::Damaged(blocks, lost) => {
+            eprintln!("the rules are damaged: all is blocked but ours");
+            let all = rules::block_all_and(blocks);
+            if let Err(e) = keep.keep_rules(&rules::noted(&all, lost)) {
+                eprintln!("the rules: {e}");
+            }
+            (all, lost.note().into())
+        }
+        Rules::Unreadable(e) => {
+            eprintln!("the rules cannot be read, all is blocked but ours: {e}");
+            (vec![rules::block_all()], UNREADABLE.into())
+        }
+    }
+}
+
 /// The settings, with the rules as they are.
 fn choice(core: &Core, now: &Choice) -> Choice {
     Choice {
@@ -489,4 +537,15 @@ fn day(seconds: u64) -> i64 {
     time.map_or(0, |t| {
         i64::from(t.year) * 10_000 + i64::from(t.month) * 100 + i64::from(t.day)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The network does not start without it while the user has it on
+    #[test]
+    fn it_watches_over_the_network() {
+        assert!(<Firewall as Plugin>::info().guards_network);
+    }
 }

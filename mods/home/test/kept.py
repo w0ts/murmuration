@@ -32,7 +32,8 @@ def misnamed(now):
     """Home's own words stand beside the stored ones (field.rs): each of them must be a value of that key"""
     field = (ROOT / "rust/home/src/field.rs").read_text()
     # what a service stores, and what a receiver kept before a value had another name
-    files = [*sorted((ROOT / "os/plugins").glob("*/src/lib.rs")), ROOT / "rust/home/src/parts/live.rs"]
+    services = [f for name in ("lib.rs", "*/mod.rs") for f in sorted((ROOT / "os/plugins").glob(f"*/src/{name}"))]
+    files = [*services, ROOT / "rust/home/src/parts/live.rs"]
     others = "".join(f.read_text() for f in files)
     table = field[field.index("fn word<") : field.index("impl Field")]
     for key, value in re.findall(r'\((_|"\w+"), "([^"]+)"\) =>', table):

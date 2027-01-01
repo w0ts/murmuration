@@ -11,7 +11,8 @@
  * and the power-off; Analog stops it (docs/safety.md). The time jumps, so don't call it while
  * recording or flying.
  *
- * It runs core.hub's program, which sends the message, reads the clock back and exits; the hub
+ * It needs the hub in the installed version: with a base for modules, where the hub is a module's, only
+ * tg_clock_set_with finds it. It runs core.hub's program, which sends the message, reads the clock back and exits; the hub
  * need not be running. It blocks for about a second, at worst 20: never call it on a UI thread.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -82,11 +83,11 @@ static inline void tg_clock_child_(const char *path, char **argv, char **env, in
 }
 
 /* As tg_clock_set, with utc_ms right at at_ms on CLOCK_BOOTTIME (milliseconds), not at the call:
- * for a time that came from elsewhere a while ago (tgd clock, for a host's request). */
-static inline int tg_clock_set_at(int64_t utc_ms, int zone_min, int64_t at_ms) {
+ * for a time that came from elsewhere a while ago (tgd clock, for a host's request). path: core.hub's
+ * program, for a caller that knows where it is (it may be a module's, on /data). */
+static inline int tg_clock_set_with(const char *path, int64_t utc_ms, int zone_min, int64_t at_ms) {
     extern char **environ;
     char utc[24], zone[16], at[24];
-    const char *path = TG_PATH_HUB_PROGRAM;
 #ifdef TG_HOST
     if (getenv("TG_TEST_HUB")) path = getenv("TG_TEST_HUB");
 #endif
@@ -117,6 +118,10 @@ static inline int tg_clock_set_at(int64_t utc_ms, int zone_min, int64_t at_ms) {
     if (pid < 0) return TG_CLOCK_NOT_SENT;
     while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
     return rc;
+}
+
+static inline int tg_clock_set_at(int64_t utc_ms, int zone_min, int64_t at_ms) {
+    return tg_clock_set_with(TG_PATH_HUB_PROGRAM, utc_ms, zone_min, at_ms);
 }
 
 static inline int tg_clock_set(int64_t utc_ms, int zone_min) {

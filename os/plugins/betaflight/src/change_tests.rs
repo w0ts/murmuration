@@ -153,8 +153,8 @@ fn the_goggles_own_files_count_too() {
     let flying = b.goggles.data("data/analog/flying", "");
     assert!(b.write(&to).unwrap_err().contains("Drone armed"));
     std::fs::remove_file(flying).unwrap();
-    b.goggles.dji("linked=0\narmed=-1\nlost=3");
-    assert!(b.write(&to).unwrap_err().contains("lost, may be flying"));
+    b.goggles.dji("linked=0\narmed=-1\nlost=3\naloft=3");
+    assert!(b.write(&to).unwrap_err().contains("lost while armed"));
     let (craft, other) = (b.craft.clone(), Some(Question::Lost(2)));
     assert!(b
         .change(other)

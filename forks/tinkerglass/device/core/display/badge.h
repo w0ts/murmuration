@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "tg_status.h"
+#include "tg_theme.h"
 #include "../../lib/ui/icons.h"
 
 typedef enum { BADGE_SHOW_ALL = 0, BADGE_SHOW_ACTIVE, BADGE_SHOW_OFF } badge_show;
@@ -81,11 +82,11 @@ static inline badge_show badge_show_of(const char *v) {
     return !v ? BADGE_SHOW_ALL : !strcmp(v, "off") ? BADGE_SHOW_OFF : !strcmp(v, "active") ? BADGE_SHOW_ACTIVE : BADGE_SHOW_ALL;
 }
 
-static const uint32_t badge_fill[] = { 0xa0191b23u, 0xff8f9cf0u, 0xffffb020u, 0xffe5484du, 0xff333c85u };   /* on; warning; fault; waiting: dark, not to be taken for on */
-#define BADGE_INK 0xff0d0e18u
-#define BADGE_LIGHT 0xffeeeef4u   /* the ink on the dark one */
-#define BADGE_MUTED 0xff9294a1u
-#define BADGE_EDGE 0xff545564u
+static const uint32_t badge_fill[] = { THEME_BADGE_OFF, THEME_ACCENT, THEME_WARN, 0xffe5484du, THEME_BADGE_WAIT };   /* on; warning; fault; waiting: dark, not to be taken for on */
+#define BADGE_INK THEME_BADGE_INK
+#define BADGE_LIGHT THEME_TEXT   /* the ink on the dark one */
+#define BADGE_MUTED THEME_BADGE_MUTED
+#define BADGE_EDGE THEME_BADGE_EDGE
 
 #define BADGE_GAP 8
 #define BADGE_PAD 10

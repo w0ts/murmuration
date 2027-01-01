@@ -1,5 +1,5 @@
-//! Answers to `goggles.local` and `<name of the goggles>.local` as long as this is there. One for all services: they say where
-//! they are, this says where the goggles are.
+//! Answers to `<name of the goggles>.local` as long as this is there. One for all services: they say where they are, this says
+//! where the goggles are.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -52,7 +52,7 @@ impl Hosts {
         })
     }
 
-    /// The other name stays.
+    /// The device's own stays.
     pub fn rename(&self, own: String) {
         // when it has ended by itself, it was said
         let _ = self.renames.send(own);
@@ -119,38 +119,37 @@ mod tests {
 
     /// On this computer alone: `group` is an ordinary address here, and nothing goes to the network.
     #[test]
-    fn it_answers_to_both_and_to_a_new_name() {
+    fn it_answers_to_its_name_and_to_a_new_one() {
         let (home, group) = (Ipv4Addr::LOCALHOST, nowhere());
         let near = Subnet::of(home, std::path::Path::new("/nowhere"));
         let wanted = Wanted {
             address: home,
             names: Held {
-                shared: "goggles".into(),
                 own: "mia".into(),
                 device: "goggles-4a1f".into(),
             },
         };
         let (tell, told) = mpsc::channel();
-        let tell = move |held: Held| tell.send((held.shared, held.own)).unwrap();
+        let tell = move |held: Held| tell.send((held.device, held.own)).unwrap();
         let hosts = Hosts::start(wanted, group, near, tell, |e| panic!("{e}")).unwrap();
         let next = || told.recv_timeout(Duration::from_secs(5)).unwrap();
-        let is = |shared: &str, own: &str| (shared.to_string(), own.to_string());
-        assert_eq!(next(), is("goggles", "mia"));
+        let is = |own: &str| ("goggles-4a1f".to_string(), own.to_string());
+        assert_eq!(next(), is("mia"));
         let phone = std::net::UdpSocket::bind((home, 0)).unwrap();
         phone
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         let ask = [
             &[0, 9, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0][..],
-            b"\x07goggles\x05local\x00\x00\x01\x00\x01",
+            b"\x03mia\x05local\x00\x00\x01\x00\x01",
         ];
         phone.send_to(&ask.concat(), group).unwrap();
         let mut answer = [0; 500];
         let (long, _) = phone.recv_from(&mut answer).unwrap();
         assert!(answer[..long].ends_with(&[0, 4, 127, 0, 0, 1]));
         hosts.rename("attic".into());
-        assert_eq!(next(), is("goggles", ""));
-        assert_eq!(next(), is("goggles", "attic"));
+        assert_eq!(next(), is(""));
+        assert_eq!(next(), is("attic"));
         let begun = Instant::now();
         drop(hosts);
         assert!(begun.elapsed() < Duration::from_secs(2));

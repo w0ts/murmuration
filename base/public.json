@@ -1,0 +1,26 @@
+{
+  "$comment": "What of a package has its source in the public repository, by module, in folders or files of it. A module that is not here is not passed on: its SOURCE.txt says so. with: every module is built with it. not_public: a file of a module that is there only when something without public source was built in, as FEED=1 in the services. left_out: code that the public copy leaves out on purpose, and that no public module has in it; any other code that is missing there is refused.",
+  "repository": "https://github.com/w0ts/murmuration",
+  "version_file": "os/package/VERSION",
+  "with": ["forks/tinkerglass"],
+  "folders": {
+    "base": [],
+    "core": [],
+    "home": ["mods/home", "rust", "os/sys", "os/plugins/panel", "os/Cargo.toml"],
+    "screencast": ["os", "mac-app"],
+    "pcdisplay": ["forks/tinkerglass/mods/pcdisplay"],
+    "analog": ["forks/analog"],
+    "fpvos": ["forks/fpvos"],
+    "backpack": ["mods/backpack"],
+    "aircraft_list": ["mods/aircraft_list"],
+    "realview_wide": ["mods/realview_wide"],
+    "tfourj_update_blocker": ["mods/update_blocker"]
+  },
+  "not_public": { "screencast": ["assets/feed.json"] },
+  "left_out": [
+    "mods/home/mockup/", "os/measure/", "os/plugins/feed/", "os/sys/src/omx.rs", "os/sys/src/omx_load.rs", "os/sys/src/omx_testing.rs", "os/sys/src/omx_tests.rs",
+    "os/sys/src/h264.rs", "os/sys/src/halve.rs", "os/sys/src/map.rs", "forks/fpvos/test/fpvos_heat_tx_test.c",
+    "forks/tinkerglass/device/runtime/tgd/test/tgd-crash-proof.test.ts",
+    "os/package/cuts/mac.mts", "os/package/cuts/adb.sh", "os/package/cuts/adb-client.mjs", "os/package/cuts/labels.py"
+  ]
+}

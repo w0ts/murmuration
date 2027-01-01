@@ -460,7 +460,7 @@ static uint32_t info_tone(void) {
 
 static void load_apps(void) {
     char p[TGC_PATH_MAX];
-    tgc_join(p, sizeof p, tgc_current_dir(), TG_FILE_MENU);
+    if (!tgc_modules_list(p, sizeof p, TG_FILE_MENU)) tgc_join(p, sizeof p, tgc_current_dir(), TG_FILE_MENU);
     static char buf[TG_LIMIT_MENU_ENTRIES * 1024];   /* core.menu reads lines of up to 1024 bytes */
     if (tgc_read(p, buf, sizeof buf) < 0) return;
     char *save = NULL;
@@ -499,6 +499,16 @@ static int integer(const char *s) {
     return v < INT_MIN ? INT_MIN : v > INT_MAX ? INT_MAX : (int)v;
 }
 
+/* A slider's limit: 0 when it is not a whole number that fits */
+static int limit_of(const char *s, int *out) {
+    char *end;
+    errno = 0;
+    const long v = strtol(s, &end, 10);
+    if (errno == ERANGE || end == s || *end || v < INT_MIN || v > INT_MAX) return 0;
+    *out = (int)v;
+    return 1;
+}
+
 /* Choices that do nothing without a file in their mod's assets/, which a smaller package may leave out */
 static const struct { const char *mod, *key, *opt, *file; } NEEDS[] = {
     { "home", "inav_font", "inav", "inav-inav.dpf" },
@@ -512,7 +522,7 @@ static int offered(const char *mod, const char *key, const char *opt) {
         if (strcmp(NEEDS[i].mod, mod) || strcmp(NEEDS[i].key, key) || strcmp(NEEDS[i].opt, opt)) continue;
         char rel[4 * TXT], folder[TGC_PATH_MAX], file[TGC_PATH_MAX];
         snprintf(rel, sizeof rel, "mods/%s/assets", mod);
-        tgc_join(folder, sizeof folder, tgc_current_dir(), rel);
+        tgc_path(folder, sizeof folder, tgc_installed(file, sizeof file, rel));
         tgc_join(file, sizeof file, folder, NEEDS[i].file);
         return access(folder, F_OK) != 0 || access(file, F_OK) == 0;
     }
@@ -534,7 +544,7 @@ static void add_field(modset_t *m, char **t, int n) {
         int k = split(t[5], '|', opts, 4);
         if (k < 3) return;
         f.kind = TG_ITEM_SLIDER;
-        f.min = integer(opts[0]); f.max = integer(opts[1]); f.step = integer(opts[2]);
+        if (!limit_of(opts[0], &f.min) || !limit_of(opts[1], &f.max) || !limit_of(opts[2], &f.step)) return;
         if (f.min >= f.max || f.step <= 0) return;
         if (k == 4) f.unit = opts[3];
     } else return;
@@ -576,7 +586,7 @@ static modset_t *mod_slot(modset_t *m) {
 
 static int load_schema(void) {
     char p[TGC_PATH_MAX];
-    tgc_join(p, sizeof p, tgc_current_dir(), TG_FILE_SETTINGS);
+    if (!tgc_modules_list(p, sizeof p, TG_FILE_SETTINGS)) tgc_join(p, sizeof p, tgc_current_dir(), TG_FILE_SETTINGS);
     static char buf[65536];
     if (tgc_read(p, buf, sizeof buf) < 0) return -1;
     char *save = NULL;

@@ -1,4 +1,4 @@
-//! Two tiles for DJI: "DJI" with our panels and our strip over its picture, and "DJI legacy" with nothing of ours. Which one it is
+//! Two tiles for DJI: "DJI" with our left panel and our strip over its picture, and "DJI legacy" with nothing of ours. Which one it is
 //! is kept here. DJI legacy needs nobody: it is what is there whenever this side says nothing.
 //!
 //! - Home ended without saying so (it crashed, or was killed), or the choice cannot be written down: DJI legacy, until the tile "DJI"
@@ -24,7 +24,7 @@ const HANGS_MS: i64 = 5000;
 /// Shorter than DJI's turn (DJIS_TURN_MS)
 const AGAIN_MS: i64 = 2000;
 const FILE: u64 = 127;
-/// Whether our panels and our strip are there before the tile "DJI" was pressed. Not before they were tried with an aircraft
+/// Whether our left panel and our strip are there before the tile "DJI" was pressed. Not before they were tried with an aircraft
 const OURS_AT_POWER_ON: bool = false;
 /// Only one of the two is in the program: the check of a package (tools/onepackage/stays_off.py) reads from it which one was built
 const AT_POWER_ON: &str = if OURS_AT_POWER_ON { "ours over DJI's picture from power-on" } else { "nothing over DJI's picture before its tile" };

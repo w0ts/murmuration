@@ -14,6 +14,7 @@ import { assertNoOtherMods } from "./other-mods.ts";
 import { waitHealthy } from "./session.ts";
 import { isHealthy, suspect, type TgdStatus } from "./tgd.ts";
 import type { ServiceRunner } from "./vendorpush.ts";
+import { neverInVendor } from "./txlock.ts";
 
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 
@@ -139,6 +140,7 @@ export const flatBackend = (fw: FirmwareInfo): Backend => {
       opts.step?.("check");
       const plan = await makePlan(bundle, selection, fw.version, fw.platform);
       if (opts.target === "ram") throw new Error("a RAM install is not supported on this firmware: it installs flat into /vendor");
+      neverInVendor(plan.files);
       await opts.preflight?.();
       await assertNoOtherMods(dev(c));
       const before = await c.status();

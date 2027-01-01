@@ -92,8 +92,10 @@ static int sdk_fits(const char *want, const char *have) {
 
 #define FAIL(...) do { snprintf(err, (size_t)errlen, __VA_ARGS__); goto bad; } while (0)
 
-int idx_load(idx_t *x, const char *path, char *err, int errlen) {
-    if (idx_read(x, path, err, errlen) < 0) return -1;
+static int parse(idx_t *x, idx_apis *a, const char *path, char *err, int errlen);
+
+static int parse_fitting(idx_t *x, idx_apis *a, const char *path, char *err, int errlen) {
+    if (parse(x, a, path, err, errlen) < 0) return -1;
     /* An install of a newer SDK is refused (this runtime cannot run it); one of an older SDK is not, since
      * a retained version comes back through here on a rollback and keeps the SDK it was built with. */
     if (!sdk_fits(x->sdk, TG_SDK_VERSION)) {
@@ -104,8 +106,29 @@ int idx_load(idx_t *x, const char *path, char *err, int errlen) {
     return 0;
 }
 
-int idx_read(idx_t *x, const char *path, char *err, int errlen) {
+int idx_load(idx_t *x, const char *path, char *err, int errlen) { return parse_fitting(x, NULL, path, err, errlen); }
+int idx_load_module(idx_t *x, idx_apis *a, const char *path, char *err, int errlen) { return parse_fitting(x, a, path, err, errlen); }
+int idx_read(idx_t *x, const char *path, char *err, int errlen) { return parse(x, NULL, path, err, errlen); }
+
+static int api_number(const char *s, int *out) {
+    size_t l = strlen(s);
+    if (!l || l > 6 || strspn(s, "0123456789") != l) return -1;
+    *out = atoi(s);
+    return 0;
+}
+
+int idx_api_parse(char *const *tok, int n, idx_api *out) {
+    memset(out, 0, sizeof *out);
+    if (!tgc_valid_token(tok[0], sizeof out->name - 1) || api_number(tok[1], &out->number) < 0) return -1;
+    if (n == 3 && (api_number(tok[2], &out->oldest) < 0 || out->oldest > out->number)) return -1;
+    snprintf(out->name, sizeof out->name, "%s", tok[0]);
+    return 0;
+}
+
+/* a: a module's list, NULL: the index of a version */
+static int parse(idx_t *x, idx_apis *a, const char *path, char *err, int errlen) {
     memset(x, 0, sizeof *x);
+    if (a) memset(a, 0, sizeof *a);
     x->files = calloc(IDX_MAX_FILES, sizeof(idx_file));
     if (!x->files) { snprintf(err, (size_t)errlen, "out of memory"); return -1; }
     FILE *f = fopen(path, "re");
@@ -122,12 +145,13 @@ int idx_read(idx_t *x, const char *path, char *err, int errlen) {
         char *tok[8], *save = NULL, *s;
         int nt = 0;
         for (s = strtok_r(line, " ", &save); s && nt < 8; s = strtok_r(NULL, " ", &save)) tok[nt++] = s;
+        if (s && a) continue;                   /* no record known here has that many */
         if (s) FAIL("line %d: too many fields", lineno);
         if (!nt) continue;                      /* spaces only */
 
         if (!have_header) {
-            if (nt != 2 || strcmp(tok[0], IDX_HEADER) || atoi(tok[1]) != IDX_FORMAT)
-                FAIL("not an index of format %d", IDX_FORMAT);
+            if (nt != 2 || strcmp(tok[0], a ? IDX_MODULE_HEADER : IDX_HEADER) || atoi(tok[1]) != (a ? 1 : IDX_FORMAT))
+                FAIL("not %s of format %d", a ? "a module's list" : "an index", a ? 1 : IDX_FORMAT);
             have_header = 1;
             continue;
         }
@@ -177,10 +201,14 @@ int idx_read(idx_t *x, const char *path, char *err, int errlen) {
             if (x->ndirs >= IDX_MAX_MODS || !tgc_valid_token(tok[1], IDX_TOKEN - 1) || tok[1][0] == '.')
                 FAIL("line %d: bad dir", lineno);
             snprintf(x->dirs[x->ndirs++], sizeof x->dirs[0], "%s", tok[1]);
+        } else if (a && !strcmp(t, "needs")) {
+            if (nt != 3 || a->nneeds >= IDX_MAX_APIS || idx_api_parse(tok + 1, 2, &a->needs[a->nneeds++]) < 0) FAIL("line %d: bad needs", lineno);
+        } else if (a && !strcmp(t, "offers")) {
+            if (nt != 4 || a->noffers >= IDX_MAX_APIS || idx_api_parse(tok + 1, 3, &a->offers[a->noffers++]) < 0) FAIL("line %d: bad offers", lineno);
         } else if ((!strcmp(t, "boot_rc") || !strcmp(t, "rc")) && nt == 2) {
             if (x->rc[0]) FAIL("line %d: duplicate boot_rc", lineno);
             snprintf(x->rc, sizeof x->rc, "%s", tok[1]);
-        } else {
+        } else if (!a) {
             FAIL("line %d: unknown record '%s'", lineno, t);
         }
     }
@@ -194,9 +222,11 @@ int idx_read(idx_t *x, const char *path, char *err, int errlen) {
     const int old = 0;
     if (!x->sdk[0]) FAIL("missing SDK version");
 #endif
-    if (x->npreload < 1 || strcmp(x->preload[0], IDX_LOADER)) FAIL("first preload must be the loader");
+    if (!a && (x->npreload < 1 || strcmp(x->preload[0], IDX_LOADER))) FAIL("first preload must be the loader");
     for (int i = 0; i < x->npreload; i++)
         if (!idx_find(x, x->preload[i])) FAIL("preload %s not in files", x->preload[i]);
+    if (a && x->rc[0]) FAIL("a module has no boot_rc");
+    if (a) return 0;
     const idx_file *tgd = idx_find(x, IDX_TGD);
     if (!old && !tgd) FAIL("index lacks %s", IDX_TGD);
     if (tgd && tgd->mode != 0755) FAIL("%s cannot be run", IDX_TGD);    /* it would be installed, and never start */

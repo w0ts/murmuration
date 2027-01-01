@@ -412,7 +412,7 @@ impl Desk {
             "yes" if more >= asking.items.len() => {
                 self.asking = None;
                 if !air.allows(asking.air) {
-                    self.said = "Another drone may be flying. Check again".into();
+                    self.said = "Drone status changed. Check again".into();
                     return None;
                 }
                 self.busy = true;
@@ -737,10 +737,8 @@ impl Asking {
             let more = row("more", "Show all", &left.to_string(), "");
             rows.push(says(more, "Required before confirming"));
         } else {
-            let air = self
-                .air
-                .map(|q| format!("{}. Confirm only if no drone is flying", q.text()));
-            rows.push(says(row("yes", self.yes, "", ""), &air.unwrap_or_default()));
+            let air = self.air.map(Question::text).unwrap_or_default();
+            rows.push(says(row("yes", self.yes, "", ""), &air));
         }
         rows.push(row("no", "Cancel", "", ""));
         if can_forget {

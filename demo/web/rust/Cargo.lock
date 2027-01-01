@@ -79,6 +79,7 @@ dependencies = [
  "home-pages",
  "home-radio",
  "home-ui",
+ "tg-panel",
 ]
 
 [[package]]

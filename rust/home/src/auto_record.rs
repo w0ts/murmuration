@@ -5,6 +5,10 @@
 //!
 //! Whatever the user does comes first: what was begun by hand is not ended here, and what was ended by hand does not begin again
 //! until the picture was gone, or the aircraft was disarmed. Never on DJI's own link: DJI has its own setting.
+//!
+//! "While armed" goes by what is surely said (armed.rs). As long as nothing is known, all is recorded with video: too much rather than
+//! no flight. On an analog receiver "With video" is "While armed" while ELRS Backpack is on (`Backpack`), unless the user chose it with
+//! the Backpack on (`When::Hand`).
 
 use home_ui::Key;
 
@@ -13,13 +17,23 @@ use crate::fleet::Fleet;
 
 /// No picture for so long: it is over. As Analog had it
 const GONE_MS: i64 = 5_000;
-/// No picture for so long: the aircraft may be another one, or was switched off
-const FORGET_MS: i64 = 300_000;
-/// The picture is back, and the aircraft was armed: it has so long to say that it is not
-const BACK_MS: i64 = 4_000;
+/// A new picture, or one that is back: its text has so long to say "disarmed", else every battery plugged in is a short file
+const TEXT_MS: i64 = 4_000;
 /// A start shows by then: HDZero waits for the panel first
 const ANSWER_MS: i64 = 6_000;
 const TRIES: u32 = 3;
+/// "Disarmed" is said for so long: the flight is over. A crash and a new start are one recording
+const DISARMED_MS: i64 = 5_000;
+/// The telemetry may end just as the aircraft arms: a "disarmed" holds a recording back no longer than this. It has to be above the longest
+/// gap of a healthy link, or the table is recorded in many short files
+pub const DOWN_MS: i64 = 4_000;
+/// Who does something that only a drone on the ground allows wants a younger one than that. How often Backpack speaks on a healthy link is
+/// not measured yet: its log says it each minute ("arm state from telemetry: every ... ms")
+pub const SURE_MS: i64 = 1_000;
+/// "Armed" in the telemetry. An older one is none: then it goes on with video
+pub const UP_MS: i64 = 10_000;
+/// Whose last word got old may be in the air, for as long as a battery lasts
+pub const DOUBT_MS: i64 = 1_800_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum When {
@@ -27,6 +41,8 @@ pub enum When {
     Off,
     Video,
     Armed,
+    /// With video, chosen while the Backpack was on: also with it
+    Hand,
 }
 
 impl When {
@@ -35,7 +51,7 @@ impl When {
     pub fn said(self) -> &'static str {
         match self {
             When::Off => "Off",
-            When::Video => "With video",
+            When::Video | When::Hand => "With video",
             When::Armed => "While armed",
         }
     }
@@ -43,7 +59,7 @@ impl When {
     fn key(self) -> &'static str {
         match self {
             When::Off => "off",
-            When::Video => "video",
+            When::Video | When::Hand => "video",
             When::Armed => "armed",
         }
     }
@@ -53,9 +69,52 @@ impl When {
     }
 }
 
-/// Nobody can say of an analog picture whether its aircraft is armed: it has no text, only pixels
-pub fn knows_armed(source: Source) -> bool {
-    !matches!(source, Source::Analog | Source::Dji)
+/// What ELRS Backpack says of the aircraft (radio_wish.rs)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backpack {
+    /// Off, or it has no bind phrase and hears no radio
+    #[default]
+    Off,
+    /// The flight controller's word on arming. `None`: none so far, or an old one
+    On(Option<bool>),
+}
+
+/// What is known now by one of the two ways to hear of the arming, each with its own rules for what is old: the flight controller in
+/// the telemetry (radio_wish.rs), and the radio in its call (call_arm.rs)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Word {
+    #[default]
+    Nothing,
+    Armed,
+    Disarmed,
+    /// It spoke, and then nothing more came: it may be in the air
+    Doubt,
+}
+
+impl Backpack {
+    /// `None`: that way is not there at all. They may speak of two aircraft, so when in doubt it is recorded: "armed" of one is enough,
+    /// and "disarmed" counts only when nobody has become silent
+    pub fn heard(telemetry: Option<Word>, call: Option<Word>) -> Backpack {
+        if telemetry.is_none() && call.is_none() {
+            return Backpack::Off;
+        }
+        let says = |word| telemetry == Some(word) || call == Some(word);
+        Backpack::On(if says(Word::Armed) { Some(true) } else { (says(Word::Disarmed) && !says(Word::Doubt)).then_some(false) })
+    }
+
+    /// Whether this receiver's aircraft is known by it alone: "With video" is "While armed" there
+    pub fn is_for(self, source: Source) -> bool {
+        self != Backpack::Off && source == Source::Analog
+    }
+}
+
+/// "With video" as it is stored when it is chosen now
+fn video(by_radio: bool) -> When {
+    if by_radio {
+        When::Hand
+    } else {
+        When::Video
+    }
 }
 
 /// For all receivers, and for each of them what it has of its own
@@ -72,10 +131,11 @@ impl Choice {
     }
 
     /// What it does by that. Too much is recorded rather than no flight at all
-    pub fn of(&self, source: Source) -> When {
+    pub fn of(&self, source: Source, backpack: Backpack) -> When {
         match self.chosen(source) {
             _ if source == Source::Dji => When::Off,
-            When::Armed if !knows_armed(source) => When::Video,
+            When::Hand => When::Video,
+            When::Video if backpack.is_for(source) => When::Armed,
             when => when,
         }
     }
@@ -86,15 +146,23 @@ impl Choice {
         out
     }
 
-    /// The lines of the fleet's file
+    /// The lines of the fleet's file. A Home from before the Backpack's word reads "video", and leaves the line after it out
     pub fn text(&self) -> String {
-        let all = (self.all != When::Off).then(|| format!("record={}\n", self.all.key()));
-        let own = Source::ALL.into_iter().filter_map(|s| Some(format!("record.{}={}\n", s.about().id, self.own[s as usize]?.key())));
+        let lines = |key: &str, when: When| format!("{key}={}\n{}", when.key(), if when == When::Hand { format!("{key}.hand=1\n") } else { String::new() });
+        let all = (self.all != When::Off).then(|| lines("record", self.all));
+        let own = Source::ALL.into_iter().filter_map(|s| Some(lines(&format!("record.{}", s.about().id), self.own[s as usize]?)));
         all.into_iter().chain(own).collect()
     }
 
     /// With that line of it. One that makes no sense changes nothing
     pub fn read(self, key: &str, value: &str) -> Choice {
+        if let Some(of) = key.strip_suffix(".hand") {
+            let by_hand = |when| if when == When::Video && value == "1" { When::Hand } else { when };
+            return match of.strip_prefix("record.") {
+                Some(id) => Source::from_id(id).map_or(self, |s| self.with(s, self.own[s as usize].map(by_hand))),
+                None => Choice { all: by_hand(self.all), ..self },
+            };
+        }
         let Some(when) = When::read(value) else { return self };
         match key.strip_prefix("record.") {
             Some(id) => Source::from_id(id).map_or(self, |s| self.with(s, Some(when))),
@@ -109,26 +177,37 @@ fn turn<T: Copy + PartialEq>(all: &[T], now: T, key: Key) -> T {
     all[(i + if key == Key::Left { all.len() - 1 } else { 1 }) % all.len()]
 }
 
-pub fn turn_all(c: Choice, key: Key) -> Choice {
-    Choice { all: turn(&When::ALL, c.all, key), ..c }
+pub fn turn_all(c: Choice, key: Key, backpack: Backpack) -> Choice {
+    let video = video(backpack != Backpack::Off);
+    let now = if c.all == When::Hand || c.all == When::Video { video } else { c.all };
+    Choice { all: turn(&[When::Off, video, When::Armed], now, key), ..c }
 }
 
-fn can(source: Source) -> impl Iterator<Item = When> {
-    When::ALL.into_iter().filter(move |w| *w != When::Armed || knows_armed(source))
+/// What can be chosen for this one, and what it does now, among those
+fn can(c: Choice, source: Source, backpack: Backpack) -> (Vec<When>, When) {
+    let video = video(backpack.is_for(source));
+    let armed = (source != Source::Dji).then_some(When::Armed);
+    let now = c.of(source, backpack);
+    ([When::Off, video].into_iter().chain(armed).collect(), if now == When::Video { video } else { now })
 }
 
 /// On its own page: as all receivers, then each value of its own
-pub fn turn_own(c: Choice, source: Source, key: Key) -> Choice {
-    let all: Vec<Option<When>> = std::iter::once(None).chain(can(source).map(Some)).collect();
-    c.with(source, turn(&all, c.own[source as usize], key))
+pub fn turn_own(c: Choice, source: Source, key: Key, backpack: Backpack) -> Choice {
+    let (can, now) = can(c, source, backpack);
+    let all: Vec<Option<When>> = std::iter::once(None).chain(can.into_iter().map(Some)).collect();
+    c.with(source, turn(&all, c.own[source as usize].map(|_| now), key))
 }
 
 /// Over its picture: only what it does. The value of all receivers is not one of its own
-pub fn turn_flying(c: Choice, source: Source, key: Key) -> Choice {
-    let all: Vec<When> = can(source).collect();
-    let next = turn(&all, c.of(source), key);
+pub fn turn_flying(c: Choice, source: Source, key: Key, backpack: Backpack) -> Choice {
+    let (all, now) = can(c, source, backpack);
+    let own = c.with(source, Some(turn(&all, now, key)));
     let common = c.with(source, None);
-    c.with(source, Some(next).filter(|w| *w != common.of(source)))
+    if own.of(source, backpack) == common.of(source, backpack) {
+        common
+    } else {
+        own
+    }
 }
 
 /// The receivers' own settings from before: part, key, its value for "on" and for "off", and what "on" is here
@@ -159,7 +238,10 @@ pub struct Seen {
     pub when: When,
     /// `None`: it does not say, or its last word is old
     pub picture: Option<bool>,
+    /// What is surely said (armed.rs). `None`: not known
     pub armed: Option<bool>,
+    /// The text over the picture may say it, and can only do so once there is one
+    pub has_text: bool,
     /// Whether it records. `None`: it cannot now
     pub records: Option<bool>,
 }
@@ -172,6 +254,8 @@ enum State {
     Asked(i64, u32),
     /// It runs, and was begun here
     Own,
+    /// The stop was asked for. It may record for a moment more, and the next one begins after that, however long it takes
+    Stops,
     /// The user has it, or it ended: not before the next picture or flight
     Out,
 }
@@ -182,8 +266,8 @@ pub struct Auto {
     /// Since when there is a picture, or none
     there: Option<i64>,
     gone: Option<i64>,
-    /// As it was said last on this channel
-    armed: Option<bool>,
+    /// Since when that is "no", without a break
+    down: Option<i64>,
 }
 
 impl Auto {
@@ -199,7 +283,7 @@ impl Auto {
             }
             None => {}
         }
-        self.armed = s.armed.or(self.armed.filter(|_| !self.gone_for(s.now, FORGET_MS)));
+        self.down = (s.when == When::Armed && s.armed == Some(false)).then(|| self.down.unwrap_or(s.now));
     }
 
     /// Another channel of the same receiver: another aircraft, and the recording goes on
@@ -213,15 +297,16 @@ impl Auto {
 
     fn begins(&self, s: &Seen) -> bool {
         let there = |ms| s.picture == Some(true) && self.there.is_some_and(|since| s.now - since >= ms);
-        match s.when {
-            When::Off => false,
-            When::Video => there(0),
-            When::Armed => there(0) && s.armed == Some(true) || there(BACK_MS) && self.armed == Some(true),
+        match (s.when, s.armed) {
+            (When::Off, _) | (When::Armed, Some(false)) => false,
+            (When::Armed, None) if s.has_text => there(TEXT_MS),
+            _ => there(0),
         }
     }
 
     fn is_over(&self, s: &Seen) -> bool {
-        self.gone_for(s.now, GONE_MS) || (s.when == When::Armed && self.armed == Some(false))
+        let is_down = self.down.is_some_and(|since| s.now - since >= DISARMED_MS);
+        self.gone_for(s.now, GONE_MS) || (s.when == When::Armed && is_down)
     }
 
     /// What is asked of the recorder: `Some(true)`: begin. `room`: whether there is any on the card, looked at before a start
@@ -229,7 +314,7 @@ impl Auto {
         self.look(s);
         let Some(records) = s.records else {
             // the receiver ended, and the recording with it: once it is back that is a new start
-            if matches!(self.state, State::Asked(..) | State::Own) {
+            if matches!(self.state, State::Asked(..) | State::Own | State::Stops) {
                 self.state = State::Ready;
             }
             return None;
@@ -238,9 +323,15 @@ impl Auto {
             self.state = State::Ready; // what runs goes on
             return None;
         }
+        if self.state == State::Stops {
+            if records {
+                return None;
+            }
+            self.state = State::Ready;
+        }
         match self.state {
             State::Asked(..) | State::Own if self.is_over(s) => {
-                self.state = State::Ready;
+                self.state = State::Stops;
                 return Some(false);
             }
             State::Asked(..) if records => self.state = State::Own,
@@ -250,7 +341,7 @@ impl Auto {
             State::Own if !records => self.state = State::Out,
             State::Own => {}
             State::Out if self.is_over(s) => self.state = State::Ready,
-            State::Out => {}
+            State::Out | State::Stops => {}
             State::Ready if !self.begins(s) => {}
             State::Ready if records => self.state = State::Out,
             State::Ready if room() => return self.ask(s.now, 1),
@@ -282,6 +373,15 @@ mod tests {
         asked: Vec<bool>,
         full: bool,
         deaf: bool,
+        /// It obeys a stop so many seconds later
+        slow: i64,
+        ends: Option<i64>,
+        /// Of what was recorded so far
+        seconds: i64,
+        /// Analog's word comes from there
+        backpack: Backpack,
+        /// It has no text over the picture
+        analog: bool,
     }
 
     impl Run {
@@ -292,11 +392,24 @@ mod tests {
         fn go(&mut self, seconds: i64, picture: bool, armed: Option<bool>) -> &mut Self {
             for _ in 0..seconds {
                 self.now += 1000;
-                let seen = Seen { now: self.now, when: self.when, picture: Some(picture), armed, records: Some(self.records) };
+                if self.ends.is_some_and(|at| self.now >= at) {
+                    (self.records, self.ends) = (false, None);
+                }
+                let armed = match self.backpack {
+                    Backpack::On(word) => word,
+                    Backpack::Off => armed,
+                };
+                let has_text = !self.analog;
+                let seen = Seen { now: self.now, when: self.when, picture: Some(picture), armed, has_text, records: Some(self.records) };
+                self.seconds += i64::from(self.records);
                 let full = self.full;
                 if let Some(on) = self.auto.step(&seen, || !full) {
                     self.asked.push(on);
-                    self.records = if self.deaf { self.records } else { on };
+                    match on {
+                        _ if self.deaf => {}
+                        false if self.slow > 0 => self.ends = Some(self.now + self.slow * 1000),
+                        _ => self.records = on,
+                    }
                 }
             }
             self
@@ -317,24 +430,32 @@ mod tests {
         assert_eq!(r.go(60, false, None).go(3, true, None).asked(), [true]);
     }
 
+    /// HDZero and fpvOS: their text says DISARMED, or nothing
     #[test]
     fn while_armed() {
         let mut r = Run::new(When::Armed);
-        assert_eq!(r.go(20, true, None).go(20, true, Some(false)).asked(), []);
-        assert_eq!(r.go(3, true, Some(true)).asked(), [true]);
-        assert_eq!(r.go(30, true, None).asked(), [], "not known any more: it goes on");
+        assert_eq!(r.go(3, true, None).go(20, true, Some(false)).asked(), [], "on the table, also before the first text");
+        assert_eq!(r.go(1, true, None).asked(), [true], "it takes off: not known any more, so at once with video");
+        assert_eq!(r.go(300, true, None).asked(), []);
+        assert_eq!(r.go(5, true, Some(false)).asked(), [], "a crash and a new start are one recording");
         assert_eq!(r.go(1, true, Some(false)).asked(), [false]);
-        // lost in flight: the text says nothing of armed after that
-        r.go(3, true, Some(true)).go(8, false, None);
-        assert_eq!(r.asked(), [true, false]);
-        assert_eq!(r.go(3, true, None).asked(), []);
-        assert_eq!(r.go(3, true, None).asked(), [true]);
-        // and one that was switched off and on says so in time
-        r.go(1, true, Some(false)).go(1, true, Some(true)).go(8, false, None).asked();
-        assert_eq!(r.go(2, true, None).go(20, true, Some(false)).go(20, true, None).asked(), []);
-        // long gone: another aircraft
-        r.go(1, true, Some(true)).go(400, false, None).asked();
-        assert_eq!(r.go(60, true, None).asked(), []);
+        // lost in flight
+        assert_eq!(r.go(3, true, None).go(8, false, None).asked(), [true, false]);
+        assert_eq!(r.go(4, true, None).asked(), []);
+        assert_eq!(r.go(1, true, None).asked(), [true], "it is back, and says nothing");
+        // no such element in its text
+        let mut r = Run::new(When::Armed);
+        assert_eq!(r.go(4, true, None).asked(), []);
+        assert_eq!(r.go(600, true, None).asked(), [true], "no flight is lost");
+    }
+
+    /// Analog without the Backpack: nobody can say it
+    #[test]
+    fn nobody_says_it() {
+        let mut r = Run { analog: true, ..Run::new(When::Armed) };
+        assert_eq!(r.go(1, true, None).asked(), [true]);
+        assert_eq!(r.go(600, true, None).go(4, false, None).go(60, true, None).asked(), []);
+        assert_eq!(r.go(6, false, None).go(1, true, None).asked(), [false, true]);
     }
 
     #[test]
@@ -376,7 +497,7 @@ mod tests {
         r.auto.moved();
         assert_eq!(r.go(3, true, None).go(6, false, None).asked(), [false], "still its own");
         r.go(3, true, None).asked();
-        let gone = Seen { now: r.now, when: r.when, picture: None, armed: None, records: None };
+        let gone = Seen { now: r.now, when: r.when, ..Seen::default() };
         assert_eq!(r.auto.step(&gone, || true), None);
         r.records = false;
         assert_eq!(r.go(3, true, None).asked(), [true], "it came back");
@@ -385,7 +506,7 @@ mod tests {
     #[test]
     fn nothing_is_known() {
         let mut auto = Auto::default();
-        let seen = |now, picture, records| Seen { now, when: When::Video, picture, armed: None, records };
+        let seen = |now, picture, records| Seen { now, when: When::Video, picture, records, ..Seen::default() };
         assert_eq!(auto.step(&seen(1, Some(true), None), || true), None, "no recorder");
         assert_eq!(auto.step(&seen(2, None, Some(false)), || true), None, "an old word is none");
         assert_eq!(auto.step(&seen(3, Some(true), Some(false)), || true), Some(true));
@@ -396,9 +517,9 @@ mod tests {
     #[test]
     fn for_all_or_for_one() {
         let c = Choice { all: When::Armed, ..Choice::default() };
-        assert_eq!(Source::ALL.map(|s| c.of(s)), [When::Off, When::Video, When::Armed, When::Armed], "DJI, Analog and the others");
+        assert_eq!(Source::ALL.map(|s| c.of(s, Backpack::Off)), [When::Off, When::Armed, When::Armed, When::Armed], "DJI and the others");
         let own = c.with(HDZERO, Some(When::Off));
-        assert_eq!((own.of(HDZERO), own.with(HDZERO, None)), (When::Off, c));
+        assert_eq!((own.of(HDZERO, Backpack::Off), own.with(HDZERO, None)), (When::Off, c));
         assert_eq!(own.text(), "record=armed\nrecord.open_ofdm=off\n");
         let read = own.text().lines().filter_map(|l| l.split_once('=')).fold(Choice::default(), |c, (k, v)| c.read(k, v));
         assert_eq!(read, own);
@@ -412,18 +533,241 @@ mod tests {
             let mut c = Choice::default();
             (0..n)
                 .map(|_| {
-                    c = turn_own(c, source, Key::Right);
+                    c = turn_own(c, source, Key::Right, Backpack::Off);
                     c.own[source as usize].map_or("all", When::said)
                 })
                 .collect::<Vec<_>>()
         };
         assert_eq!(steps(HDZERO, 4), ["Off", "With video", "While armed", "all"]);
-        assert_eq!(steps(ANALOG, 3), ["Off", "With video", "all"]);
-        assert_eq!(turn_own(Choice::default(), ANALOG, Key::Left).own[ANALOG as usize], Some(When::Video));
-        assert_eq!(turn_all(Choice::default(), Key::Left).all, When::Armed);
+        assert_eq!(steps(ANALOG, 4), ["Off", "With video", "While armed", "all"]);
+        assert_eq!(turn_own(Choice::default(), ANALOG, Key::Left, Backpack::Off).own[ANALOG as usize], Some(When::Armed));
+        assert_eq!(turn_all(Choice::default(), Key::Left, Backpack::Off).all, When::Armed);
         // over the picture: back at the value of all receivers it has none of its own
-        let on = turn_flying(Choice::default(), ANALOG, Key::Right);
-        assert_eq!((on.of(ANALOG), turn_flying(on, ANALOG, Key::Right)), (When::Video, Choice::default()));
+        let on = turn_flying(Choice::default(), ANALOG, Key::Right, Backpack::Off);
+        assert_eq!((on.of(ANALOG, Backpack::Off), turn_flying(on, ANALOG, Key::Left, Backpack::Off)), (When::Video, Choice::default()));
+        assert_eq!(turn_flying(on, ANALOG, Key::Right, Backpack::Off).of(ANALOG, Backpack::Off), When::Armed);
+    }
+
+    // ---- with ELRS Backpack ----
+
+    #[test]
+    fn two_ways_to_hear_it() {
+        use Word::*;
+        let heard = |t, c| Backpack::heard(Some(t), Some(c));
+        assert_eq!([Backpack::heard(None, None), Backpack::heard(Some(Nothing), None), Backpack::heard(None, Some(Nothing))], [Backpack::Off, SILENT, SILENT]);
+        assert_eq!([heard(Disarmed, Nothing), heard(Nothing, Disarmed), heard(Disarmed, Disarmed)], [DISARMED; 3]);
+        // one radio lies on the table, the other one flies
+        assert_eq!([heard(Disarmed, Armed), heard(Armed, Disarmed), heard(Doubt, Armed)], [ARMED; 3]);
+        assert_eq!([heard(Disarmed, Doubt), heard(Doubt, Disarmed), heard(Doubt, Nothing), heard(Nothing, Nothing)], [SILENT; 4]);
+    }
+
+    /// The recorder says "on" for some time after the stop, and the next flight begins
+    #[test]
+    fn armed_again_while_the_recorder_stops() {
+        for (slow, again) in [(1, 1), (2, 1), (3, 1), (3, 2), (5, 1), (7, 1), (7, 4), (30, 1)] {
+            for word in [ARMED, SILENT] {
+                let mut r = Run { slow, ..by_radio(ARMED) };
+                r.go(60, true, None).says(DISARMED);
+                assert_eq!(r.go(5 + again, true, None).asked(), [true, false], "{slow} {again}");
+                assert_eq!(r.says(word).go(slow, true, None).asked(), [true], "{slow} {again} {word:?}");
+                assert_eq!(r.go(60, true, None).asked(), []);
+                assert!(r.records);
+            }
+        }
+        // the picture comes back just after the stop
+        let mut r = Run { slow: 2, ..Run::new(When::Video) };
+        r.go(60, true, None).go(6, false, None);
+        assert_eq!(r.go(60, true, None).asked(), [true, false, true]);
+        // it never stops: the next flight is in the same recording
+        let mut r = Run { slow: 100_000, ..by_radio(ARMED) };
+        r.go(60, true, None).says(DISARMED).go(6, true, None).says(ARMED);
+        assert_eq!(r.go(1200, true, None).asked(), [true, false]);
+        assert_eq!((r.records, r.seconds), (true, 1265));
+    }
+
+    /// 40 minutes on the table with a short gap every 30 s: what counts is what lies on the card
+    #[test]
+    fn gaps_on_the_table_record_little() {
+        let mut r = by_radio(DISARMED);
+        for _ in 0..80 {
+            r.go(29, true, None).says(SILENT).go(1, true, None).says(DISARMED);
+        }
+        assert!(r.seconds <= 80 * 6, "{} of 2400 s", r.seconds);
+        assert_eq!(r.go(6, true, None).asked().last(), Some(&false));
+        // whether or not one of them was a flight
+        let mut r = by_radio(ARMED);
+        r.go(60, true, None).says(DISARMED).go(6, true, None).asked();
+        let was = r.seconds;
+        for _ in 0..80 {
+            r.says(SILENT).go(1, true, None).says(DISARMED).go(29, true, None);
+        }
+        assert!(r.seconds - was <= 80 * 6, "{} of 2400 s", r.seconds - was);
+    }
+
+    #[test]
+    fn the_time_without_a_word_does_not_count_as_disarmed() {
+        let mut r = by_radio(ARMED);
+        r.go(60, true, None).says(DISARMED).go(2, true, None).says(SILENT).go(60, true, None).asked();
+        assert_eq!(r.says(DISARMED).go(5, true, None).asked(), []);
+        assert_eq!(r.go(1, true, None).asked(), [false]);
+    }
+
+    /// Our part in the bay: three calls, then silence
+    #[test]
+    fn silence_after_armed_goes_on() {
+        let mut arm = crate::call_arm::CallArm::default();
+        let mut r = by_radio(SILENT);
+        let mut at = |r: &mut Run, armed: Option<bool>, picture: bool| {
+            if let Some(armed) = armed {
+                arm.hear(&crate::call::Call { armed, ..crate::call::tests::linked(1, 1, "whoop") }, r.now);
+            }
+            r.backpack = Backpack::heard(None, Some(arm.word(r.now, DOWN_MS)));
+            r.go(1, picture, None).asked()
+        };
+        at(&mut r, Some(true), false);
+        (0..8).for_each(|_| assert_eq!(at(&mut r, Some(false), true), []));
+        assert_eq!(at(&mut r, Some(true), true), [true]);
+        (0..1200).for_each(|_| assert_eq!((at(&mut r, None, true), r.backpack), (vec![], ARMED)));
+        let told: Vec<bool> = (0..8).flat_map(|_| at(&mut r, Some(false), true)).collect();
+        assert_eq!(told, [false], "told");
+        // and without the word: until the video is gone
+        assert_eq!(at(&mut r, Some(true), true), [true]);
+        let gone: Vec<bool> = (0..9).flat_map(|_| at(&mut r, None, false)).collect();
+        assert_eq!(gone, [false]);
+    }
+
+    const SILENT: Backpack = Backpack::On(None);
+    const ARMED: Backpack = Backpack::On(Some(true));
+    const DISARMED: Backpack = Backpack::On(Some(false));
+
+    fn by_radio(backpack: Backpack) -> Run {
+        Run { backpack, analog: true, ..Run::new(When::Armed) }
+    }
+
+    impl Run {
+        fn says(&mut self, backpack: Backpack) -> &mut Self {
+            self.backpack = backpack;
+            self
+        }
+    }
+
+    #[test]
+    fn a_disarmed_drone_on_the_table_is_not_recorded() {
+        let mut r = by_radio(DISARMED);
+        assert_eq!(r.go(1700, true, None).asked(), []);
+        assert_eq!(r.says(ARMED).go(1, true, None).asked(), [true], "at once");
+        assert_eq!(r.go(300, true, None).says(DISARMED).go(5, true, None).asked(), []);
+        assert_eq!(r.go(1, true, None).asked(), [false], "5 s after");
+        assert_eq!(r.go(600, true, None).asked(), []);
+        assert_eq!(r.says(ARMED).go(1, true, None).asked(), [true], "the next flight");
+    }
+
+    #[test]
+    fn a_crash_and_a_new_start_are_one_recording() {
+        let mut r = by_radio(ARMED);
+        r.go(60, true, None).asked();
+        for _ in 0..3 {
+            r.says(DISARMED).go(4, true, None).says(ARMED).go(4, true, None);
+        }
+        assert_eq!(r.asked(), []);
+    }
+
+    #[test]
+    fn no_word_is_with_video() {
+        let mut r = by_radio(SILENT);
+        assert_eq!(r.go(1, true, None).asked(), [true], "nothing said yet");
+        assert_eq!(r.go(60, true, None).go(4, false, None).go(9, true, None).asked(), []);
+        assert_eq!(r.go(5, false, None).go(1, false, None).asked(), [false]);
+        // the telemetry ends as it is armed: the word gets old
+        let mut r = by_radio(DISARMED);
+        assert_eq!(r.go(60, true, None).asked(), []);
+        assert_eq!(r.says(SILENT).go(1, true, None).asked(), [true]);
+        // and begun without a word, it ends with one
+        assert_eq!(r.go(60, true, None).asked(), []);
+        assert!(r.says(DISARMED).go(9, true, None).asked() == [false]);
+    }
+
+    #[test]
+    fn the_radio_is_lost_in_flight() {
+        let mut r = by_radio(ARMED);
+        r.go(60, true, None).asked();
+        assert_eq!(r.says(SILENT).go(600, true, None).asked(), [], "it goes on");
+        assert_eq!(r.go(4, false, None).go(60, true, None).asked(), []);
+        assert_eq!(r.go(6, false, None).asked(), [false], "until the picture is gone");
+        // or the Backpack is switched off
+        let mut r = by_radio(ARMED);
+        r.go(60, true, None).asked();
+        r.when = When::Video;
+        assert_eq!(r.says(Backpack::Off).go(600, true, None).asked(), []);
+    }
+
+    #[test]
+    fn a_short_loss_of_the_picture_cuts_no_more_than_with_video() {
+        let cuts = |mut r: Run| {
+            r.go(60, true, None);
+            for lost in [1, 3, 5, 6, 20] {
+                r.go(lost, false, None).go(30, true, None);
+            }
+            r.asked()
+        };
+        assert_eq!(cuts(by_radio(ARMED)), cuts(Run::new(When::Video)));
+    }
+
+    #[test]
+    fn by_hand_comes_first_with_the_radio_too() {
+        let mut r = by_radio(ARMED);
+        r.go(3, true, None).asked();
+        r.records = false;
+        assert_eq!(r.go(60, true, None).asked(), [], "ended by hand");
+        assert_eq!(r.says(DISARMED).go(9, true, None).says(ARMED).go(1, true, None).asked(), [true], "the next flight");
+        let mut r = Run { records: true, ..by_radio(DISARMED) };
+        assert_eq!(r.go(60, true, None).says(ARMED).go(60, true, None).says(DISARMED).go(60, true, None).asked(), [], "begun by hand");
+    }
+
+    /// The choice of a receiver with a text of its own stays as it is
+    #[test]
+    fn with_video_stays_with_video() {
+        let c = Choice { all: When::Video, ..Choice::default() };
+        assert_eq!([HDZERO, Source::Fpvos].map(|s| c.of(s, ARMED)), [When::Video; 2]);
+    }
+
+    #[test]
+    fn with_video_is_while_armed_as_long_as_the_backpack_is_on() {
+        for c in [Choice { all: When::Video, ..Choice::default() }, Choice::default().with(ANALOG, Some(When::Video))] {
+            assert_eq!([Backpack::Off, SILENT, DISARMED, Backpack::Off].map(|b| c.of(ANALOG, b)), [When::Video, When::Armed, When::Armed, When::Video]);
+            assert_eq!(c.of(Source::Dji, ARMED), When::Off);
+        }
+        assert_eq!(Choice::default().of(ANALOG, ARMED), When::Off);
+    }
+
+    #[test]
+    fn with_video_by_hand_stays() {
+        // on its page: all, Off, With video, While armed
+        let mut c = Choice::default();
+        let mut seen = vec![];
+        for _ in 0..4 {
+            c = turn_own(c, ANALOG, Key::Right, DISARMED);
+            seen.push((c.own[ANALOG as usize], c.of(ANALOG, DISARMED)));
+        }
+        assert_eq!(seen[..2], [(Some(When::Off), When::Off), (Some(When::Hand), When::Video)]);
+        assert_eq!(seen[2..], [(Some(When::Armed), When::Armed), (None, When::Off)]);
+        // from the stored "With video", which acts as armed
+        let stored = Choice::default().with(ANALOG, Some(When::Video));
+        assert_eq!(turn_own(stored, ANALOG, Key::Left, DISARMED).own[ANALOG as usize], Some(When::Hand));
+        // for all, and over the picture
+        let all = turn_all(Choice::default(), Key::Right, SILENT);
+        assert_eq!((all.all, all.of(ANALOG, ARMED), all.of(HDZERO, ARMED)), (When::Hand, When::Video, When::Video));
+        let all = Choice { all: When::Video, ..Choice::default() };
+        assert_eq!((turn_all(all, Key::Left, ARMED).all, turn_all(all, Key::Right, ARMED).all), (When::Off, When::Armed));
+        let hand = turn_flying(all, ANALOG, Key::Left, ARMED);
+        assert_eq!((hand.own[ANALOG as usize], turn_flying(hand, ANALOG, Key::Right, ARMED)), (Some(When::Hand), all));
+        // it stays over a start, and a Home from before reads "video"
+        let c = hand.with(HDZERO, Some(When::Off));
+        let c = Choice { all: When::Hand, ..c };
+        assert_eq!(c.text(), "record=video\nrecord.hand=1\nrecord.analog=video\nrecord.analog.hand=1\nrecord.open_ofdm=off\n");
+        assert_eq!(c.text().lines().filter_map(|l| l.split_once('=')).fold(Choice::default(), |c, (k, v)| c.read(k, v)), c);
+        let odd = Choice::default().read("record.hand", "1").read("record.analog.hand", "1").read("record.x.hand", "1");
+        assert_eq!(odd, Choice::default());
     }
 
     #[test]

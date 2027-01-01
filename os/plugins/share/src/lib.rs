@@ -8,29 +8,57 @@ pub mod bench;
 pub mod client;
 mod guard;
 pub mod kept;
+pub mod lack;
 mod link;
 mod may;
+mod receiver;
 mod reel;
 pub mod rules;
+mod seat;
 mod serve;
 #[cfg(any(test, feature = "testing"))]
 pub mod source;
+mod switch;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod trust;
 
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use tg_plugin::{name, Core, Info, Page, Plugin, Result, Row, Setting, Tone};
 use tg_sys::mdc::{Dji, Media};
 
+use lack::Lack;
 use link::Link;
 use may::Now;
-use rules::{Mode, Picture, Rules, MODES};
+use rules::{modes, Mode, Picture, Rules};
 pub use serve::{Config, Event, Server, Set, Ticket, MOST};
+use switch::Switch;
+
+/// Whether viewers see the front cameras, or Home closes them meanwhile. `root`: `/` of the goggles.
+pub fn has_camera(root: &Path) -> bool {
+    tg_panel::camera_share::is_on(&root.join("data/tinkerglass"))
+}
+
+/// What viewers get. The program that has the front cameras' picture is in the package with the feed. `own`: the plugin's folder.
+///
+/// `with`: whether they may see those cameras, and why there is no video of them.
+fn seen(
+    dji: Arc<dyn Media>,
+    own: &Path,
+    root: &Path,
+    with: (Arc<AtomicBool>, Arc<Lack>),
+) -> Arc<dyn Media> {
+    if HAS_FEED && has_camera(root) {
+        Arc::new(Switch::new(dji, own, root, with))
+    } else {
+        dji
+    }
+}
 
 /// Its name among the plugins, and of its folder.
 pub const ID: &str = "share";
@@ -73,8 +101,8 @@ const fn rows(picture: Picture) -> Rows {
         Picture::Feed => Rows {
             link: "link-feed",
             new: "new-feed",
-            label: "VLC, OBS link: feed",
-            new_label: "New link: feed",
+            label: "VLC, OBS link: Drone view",
+            new_label: "New link: Drone view",
             live: LIVE_FEED,
         },
     }
@@ -133,31 +161,41 @@ pub struct Sharing<P = Goggles> {
     now: Option<Now>,
     /// Why there is no feed beside this receiver, by its own program.
     feed: Option<String>,
+    is_viewed: bool,
+    /// Whether viewers may see the front cameras, see [`Rules::has_room`].
+    has_room: Arc<AtomicBool>,
+    lack: Arc<Lack>,
+    /// Told last.
+    lacks: Option<&'static str>,
     place: PhantomData<P>,
 }
 
 impl<P: Place> Plugin for Sharing<P> {
     fn info() -> Info {
-        let who = |key, label| Setting {
-            default: Mode::Password.name().into(),
-            ..Setting::choice(key, label, &MODES.map(|(_, name)| name))
+        let who = |picture, label| {
+            let names: Vec<_> = modes(picture).iter().map(|(_, name)| *name).collect();
+            Setting {
+                default: Mode::Password.name().into(),
+                ..Setting::choice(setting(picture), label, &names).unsure(Mode::Off.name())
+            }
         };
-        let link = Setting::choice(LINK, "Link valid", &LASTS).help("Opens without password");
+        let link = Setting::choice(LINK, "Link valid", &LASTS).help("Goggles view: login too");
         let info = Info::new("Sharing", "Goggles view for browser, PC, TV, players")
             .follows(&["airdrop", "airplaytv", "screencast"])
-            .setting(who(VIEW, "Whole goggles view").help("Own network only, not encrypted"));
+            .setting(who(Picture::View, "Goggles view").help("Login or USB. Not encrypted"));
         let info = if HAS_FEED {
             // one for both links
-            info.setting(who(FEED, "Video feed").help("Receiver's picture, without menus"))
+            info.setting(who(Picture::Feed, "Drone view").help("Receiver's picture, without menus"))
                 .setting(link)
         } else {
             info.setting(link.only_with(VIEW, Mode::Password.name()))
         };
         info.setting(
             Setting::switch(BEFORE, "PC, TV as before", false)
-                .help("Without password, also in flight")
+                .help("USB and TV, also in flight")
                 .only_with(BEFORE, "on")
-                .goes_with(VIEW),
+                .goes_with(VIEW)
+                .unsure("off"),
         )
         .tick(TICK)
     }
@@ -165,7 +203,18 @@ impl<P: Place> Plugin for Sharing<P> {
     fn start(core: &mut Core) -> Result<Self> {
         let place = P::find(core.folder());
         let socket = core.folder().join(SOCKET);
-        let config = Config::usual(socket, place.root.clone(), place.media, place.look);
+        let has_room = Arc::new(AtomicBool::new(false));
+        let lack = Arc::new(Lack::default());
+        let media = seen(
+            place.media,
+            core.folder(),
+            &place.root,
+            (has_room.clone(), lack.clone()),
+        );
+        let config = Config {
+            lack: lack.clone(),
+            ..Config::usual(socket, place.root.clone(), media, place.look)
+        };
         // closed until all is read
         let server = Server::start(config, Set::default())?;
         let mut this = Sharing {
@@ -178,6 +227,10 @@ impl<P: Place> Plugin for Sharing<P> {
             web: None,
             now: None,
             feed: None,
+            is_viewed: false,
+            has_room,
+            lack,
+            lacks: None,
             place: PhantomData,
         };
         pictures().for_each(|picture| this.make_link(core, picture));
@@ -192,8 +245,13 @@ impl<P: Place> Plugin for Sharing<P> {
                 Event::Web(port) => self.web = port,
                 Event::Now(now) => self.now = Some(now),
                 Event::Feed(why) => self.feed = why,
+                Event::Viewed(is) => self.is_viewed = is,
                 Event::Broken(why) => return core.fail(&why),
             }
+            self.tell(core);
+        }
+        if self.lack.why() != self.lacks {
+            self.lacks = self.lack.why();
             self.tell(core);
         }
     }
@@ -297,9 +355,13 @@ impl<P: Place> Sharing<P> {
             feed: ticket(Picture::Feed),
         };
         let shared: Vec<_> = pictures().filter(|p| mode(*p) != Mode::Off).collect();
-        let rows = match &at {
+        // Home knows it by this name and closes the cameras (rust/home/src/services.rs, lacks_room)
+        let lacks = self
+            .lacks
+            .map(|why| row("no-room", "Front camera", why.into()));
+        let rows: Vec<_> = match &at {
             _ if shared.is_empty() => vec![],
-            None => vec![row("no-web", PLAYERS, "Web page is off".into())],
+            None => vec![row("no-web", PLAYERS, self.no_link().into())],
             Some(at) => shared
                 .iter()
                 .flat_map(|p| players(*p, mode(*p), &ticket(*p).address, at))
@@ -316,12 +378,30 @@ impl<P: Place> Sharing<P> {
             .now
             .as_ref()
             .map_or("", |now| detail(now, &shared, feed));
+        self.has_room.store(set.rules.has_room(), Ordering::Relaxed);
+        let detail = Some(detail)
+            .filter(|why| !why.is_empty())
+            .or(self.lacks)
+            .unwrap_or("");
+        let rows = lacks.into_iter().chain(rows).collect();
         self.server.set(set);
         core.page(Page {
             note: String::new(),
             rows,
         });
-        core.status(Tone::Quiet, first.name(), detail);
+        let tone = if self.is_viewed {
+            Tone::Good
+        } else {
+            Tone::Quiet
+        };
+        core.status(tone, first.name(), detail);
+    }
+
+    fn no_link(&self) -> &'static str {
+        match self.web {
+            None => "Web page is off",
+            Some(_) => "Web page over USB only",
+        }
     }
 }
 
@@ -370,9 +450,9 @@ fn detail<'a>(now: &Now, shared: &[Picture], feed: Option<&'a str>) -> &'a str {
     feed.or(test).or_else(|| why.next()).unwrap_or("")
 }
 
-/// The easiest name, with the port where it is needed. `None`: no network.
+/// The easiest name, with the port where it is needed. `None`: the web page is in no network. Its port is 0 then.
 fn address(core: &Core, port: u16) -> Option<String> {
-    let network = core.network()?;
+    let network = core.network().filter(|_| port != 0)?;
     let names = name::addresses(&network.names, &network.device);
     let host = names.into_iter().next().unwrap_or(network.address.clone());
     Some(match port {

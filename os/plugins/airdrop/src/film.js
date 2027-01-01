@@ -55,9 +55,16 @@ function piece(number, at, long, isKey, content) {
   return joined([moof(moof(0).length + 8), box("mdat", content)]);
 }
 
-/** Behind the newest picture by more than this it hurries, or jumps. In seconds. */
-const NEAR = 0.1, FAR = 0.5, KEEP = 4;
-/** What one picture lasts, in ms: at most, when some are missing. */
+/** So far behind the newest picture it plays at least, and more on an uneven line, by as much as pictures came late there lately: up to
+ * MOST_NEAR. Beyond FAR it jumps. In seconds. */
+const NEAR = 0.01, MOST_NEAR = 0.1, FAR = 0.3, KEEP = 4;
+/** What was late counts for less with each picture that is not. */
+const FORGETS = 0.97;
+/** It hurries by so much, or holds back, for each second that it is off, and never by more than MOST. */
+const PULLS = 4, MOST = 0.25;
+/** Smaller changes of its speed are left out: Safari halts for a moment at each. */
+const STEP = 0.05;
+/** What one picture lasts, in ms, until the next one takes its place: nobody knows when that comes. Longer pauses are left out. */
 const LONGEST = 100;
 
 /** An iPhone has only the second one, from iOS 17.1 on. It opens only where the video says disableremoteplayback. */
@@ -76,6 +83,8 @@ class Film {
     this.number = 0;
     this.at = 0;
     this.last = null;
+    // by the clocks of both: how late a picture was, against the one that was the fastest. In ms
+    [this.early, this.late] = [Infinity, 0];
     // the picture that is really on the screen; without it, the player's clock
     this.seen = null;
     const shown = (_, { mediaTime }) => { this.seen = mediaTime * 1000 + 1; this.ask = video.requestVideoFrameCallback(shown); };
@@ -86,7 +95,7 @@ class Film {
     video.src = this.url;
   }
 
-  /** `ms`: the goggles' clock. A picture is shown when the next one says how long it lasts. False: it cannot go on. */
+  /** `ms`: the goggles' clock. False: it cannot go on. */
   add(ms, isKey, data) {
     const all = pieces(data), of = (kind) => all.find((p) => (p[0] & 31) === kind);
     if (isKey && !this.buffer && !this.first) {
@@ -98,15 +107,23 @@ class Film {
       this.waiting.push(this.first);
     }
     if (!this.first) return true;
-    if (this.last) {
-      const long = Math.min(Math.max((ms - this.last.ms) >>> 0, 1), LONGEST);
-      this.waiting.push(piece(++this.number, this.at, long, this.last.isKey, this.last.content));
-      this.at += long;
-    }
+    const gap = this.last === null ? 0 : (ms - this.last) >>> 0;
+    this.last = ms;
+    if (gap) this.at += Math.min(gap, LONGEST);
+    this.came(gap);
     const content = joined(all.filter((p) => ![7, 8, 9].includes(p[0] & 31)).flatMap((p) => [u32(p.length), p]));
-    this.last = { ms, isKey, content };
+    this.waiting.push(piece(++this.number, this.at, LONGEST, isKey, content));
     this.push();
     return !this.video.error;
+  }
+
+  /** A picture, `gap` ms after the last one on the goggles. The clocks do not go quite alike: what was the fastest is so for a while. */
+  came(gap) {
+    const now = performance.now(), late = (this.off ?? 0) + (now - (this.before ?? now)) - gap;
+    this.before = now;
+    this.early = Math.min(this.early + gap / 1000, late);
+    this.off = late;
+    this.late = Math.max(late - this.early, this.late * FORGETS);
   }
 
   /** The goggles show this page in the last picture that came, and in all after it. Empty: another one is on its way. */
@@ -135,9 +152,10 @@ class Film {
   follow() {
     const { video, buffer } = this, { buffered } = buffer;
     if (!buffered.length) return;
-    const end = buffered.end(buffered.length - 1), behind = end - video.currentTime;
-    if (behind > FAR || behind < 0) video.currentTime = Math.max(end - NEAR / 2, 0);
-    video.playbackRate = behind > NEAR ? 1.25 : 1;
+    const newest = this.at / 1000, behind = newest - video.currentTime;
+    if (behind > FAR || behind < -LONGEST / 1000) video.currentTime = newest;
+    const speed = 1 + Math.max(-MOST, Math.min(MOST, (behind - Math.min(NEAR + this.late / 1000, MOST_NEAR)) * PULLS));
+    if (Math.abs(speed - video.playbackRate) >= STEP) video.playbackRate = Math.round(speed / STEP) * STEP;
     if (video.paused) video.play().catch(() => {});
   }
 

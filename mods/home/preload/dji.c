@@ -2,7 +2,7 @@
  * dji.c: inside DJI's UI: what DJI's own link has, for the home screen. It only reads what DJI's UI knows; it changes nothing
  * (a press that has to wait for our receiver: ask.c).
  *
- *   run/radio/dji       boot= pid= linked=1|0|-1 armed=1|0|-1 lost=<n> losses=<n> unit=1|0 owes=<n> type=<DJI's number> aircraft=<name> signal=0..4
+ *   run/radio/dji       boot= pid= linked=1|0|-1 armed=1|0|-1 lost=<n> aloft=<n> losses=<n> unit=1|0 owes=<n> type=<DJI's number> aircraft=<name> signal=0..4
  *                       id=<which one> heard=1 at=<ms since power-on> a line each; -1: not known (dji_say.h). Written anew every 2 s,
  *                       in memory (dji_keep.h): an old at= means that nobody looks any more (tg_dji.h)
  *   run/radio/seen.dji  the same aircraft as a paired one that was seen (ui/seen.h), once its serial number is known
@@ -35,6 +35,7 @@
 #include "dji_ours_in.h"
 #include "ask.h"
 #include "background.h"
+#include "clip.h"
 #include "give.h"
 #include "osd_fonts.h"
 #include "recorder_in.h"
@@ -55,7 +56,7 @@ static const tg_host *H;
 static int g_ready, g_linked = -1, g_motors, g_type, g_quality = -1;     /* atomic */
 static int64_t g_heard;                                                  /* atomic: DJI's radio last answered that nobody is linked */
 static int64_t g_same;                                                   /* atomic: it answers the same since */
-static int g_link = -1, g_lost;                                          /* atomic: what the worker makes of it */
+static int g_link = -1, g_lost, g_aloft;                                          /* atomic: what the worker makes of it */
 static int64_t g_looked;                                                 /* atomic: the last look */
 static struct {
     void *(*object)(void *, void *);
@@ -125,8 +126,7 @@ static void look(void *root) {
     __atomic_store_n(&g_type, i >= 0 && i < n && n <= 13 ? ((const int *)(d + DS_TABLE))[i] : 0, __ATOMIC_RELAXED);
     dji_ours_look(root, __atomic_load_n(&g_linked, __ATOMIC_RELAXED), __atomic_load_n(&g_type, __ATOMIC_RELAXED), now);
     clean_look(root, __atomic_load_n(&g_linked, __ATOMIC_RELAXED), now);
-    dji_camera_look(__atomic_load_n(&g_linked, __ATOMIC_RELAXED), now);
-    dji_link_look(__atomic_load_n(&g_linked, __ATOMIC_RELAXED), __atomic_load_n(&g_type, __ATOMIC_RELAXED), now);
+    clip_look(__atomic_load_n(&g_linked, __ATOMIC_RELAXED), __atomic_load_n(&g_aloft, __ATOMIC_ACQUIRE), now);
 }
 
 /* Every round of the UI's loop */
@@ -156,14 +156,17 @@ static void flying_step(int armed) {
 
 static dji_track track_begin(const char *boot) {
     char text[DJI_SAY_MOST], v[12];
-    int linked = 0, lost = 0, losses = 0, unit = 0, owes = 0;
+    int linked = 0, armed = 0, lost = 0, aloft = 0, losses = 0, unit = 0, owes = 0, was = 0;
     if (!dji_kept(text, sizeof text, boot)) return dji_track_again(0, 0, 0, 0, 0);
     if (radio_field(text, "lost", v, sizeof v)) lost = atoi(v);
+    if (radio_field(text, "armed", v, sizeof v)) armed = atoi(v);
+    if (radio_field(text, "aloft", v, sizeof v)) aloft = atoi(v);
     if (radio_field(text, "losses", v, sizeof v)) losses = atoi(v);
     if (radio_field(text, "linked", v, sizeof v)) linked = atoi(v);
     if (radio_field(text, "unit", v, sizeof v)) unit = atoi(v);
     if (radio_field(text, "owes", v, sizeof v)) owes = atoi(v);
-    return dji_track_again(linked, lost, losses, unit, owes);
+    if (radio_field(text, "was", v, sizeof v)) was = atoi(v);
+    return dji_track_was(dji_track_aloft(dji_track_again(linked, lost, losses, unit, owes), armed, aloft), linked, was);
 }
 
 /* The loss that the user has answered for (Home's ui/ground.h). 0: none */
@@ -241,19 +244,18 @@ static void *worker(void *arg) {
         t = dji_track_wait(t, __atomic_load_n(&g_type, __ATOMIC_RELAXED), heard && up - heard < HEARD_MS, t.lost || t.owes ? answered(boot) : 0, up);
         t.heard = heard_twice(up);
         __atomic_store_n(&g_lost, t.lost, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_aloft, t.aloft, __ATOMIC_RELEASE);
         __atomic_store_n(&g_link, t.linked, __ATOMIC_RELEASE);
         flying_step(t.armed == 1);
         dji_ours_step(boot, now);
         clean_step(now);
-        dji_camera_step(boot, t.armed, now);
-        dji_link_step(boot, t.armed, now);
         start_step(boot, fresh, t.linked);
         id_step(t.linked, id);
         seen_step(boot, id);
         dji_say(text, sizeof text, boot, (int)getpid(), &t, __atomic_load_n(&g_type, __ATOMIC_RELAXED), __atomic_load_n(&g_quality, __ATOMIC_RELAXED), id);
         /* readers must see that somebody still looks: every SAY_MS, whether it changed or not, and at once after sleep, which counts for
          * them. What could not be written is not tried again before that either */
-        const int changed = t.linked != said.linked || t.armed != said.armed || t.lost != said.lost || t.unit != said.unit || t.owes != said.owes || t.heard != said.heard || strcmp(id, id_said);
+        const int changed = t.linked != said.linked || t.armed != said.armed || t.lost != said.lost || t.aloft != said.aloft || t.unit != said.unit || t.owes != said.owes || t.heard != said.heard || strcmp(id, id_said);
         if ((!changed || failed) && up - at < SAY_MS) continue;
         at = up;
         if (tg_dji_stamp(text, sizeof text, up) != 0 && !failed) TG_LOG(H, TG_WARN, "no room for the time in what is said about DJI's link");
@@ -271,7 +273,7 @@ static void tell_pages(void) {
 }
 
 EXPORT void tg_mod_changed(int what) {
-    if (what & TG_CHANGED_CONFIG) { sound_changed(); dji_ours_changed(); dji_camera_changed(); dji_link_changed(); }
+    if (what & TG_CHANGED_CONFIG) { sound_changed(); dji_ours_changed(); }
     if (!(what & (TG_CHANGED_CONFIG | TG_CHANGED_DATA))) return;
     background_changed();
     osd_fonts_changed();
@@ -307,8 +309,7 @@ EXPORT int tg_mod_init(const tg_host *host) {
     ask_init(host);
     dji_ours_init(host);
     clean_init(host);
-    dji_camera_init(host);
-    dji_link_init(host);
+    clip_init(host);
     if (pthread_create(&t, NULL, worker, NULL) != 0) { TG_LOG(H, TG_WARN, "no thread"); (void)unlink(FILE_DJI); return 0; }
     pthread_detach(t);
     __atomic_store_n(&g_ready, 1, __ATOMIC_RELEASE);

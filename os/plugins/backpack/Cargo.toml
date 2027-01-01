@@ -8,9 +8,10 @@ license.workspace = true
 [dependencies]
 tg-plugin.workspace = true
 tg-air.workspace = true
+tg-receivers.workspace = true
 # room for its file on a full storage
 tg-sys.workspace = true
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["process", "time"] }
 
 [lints]
 workspace = true

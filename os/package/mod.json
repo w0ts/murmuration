@@ -15,7 +15,7 @@
       "tinkerglass_plugins": { "prebuilt": "out/tinkerglass_plugins" }
     }
   },
-  "assets": ["out/*.json"],
+  "assets": ["out/*.{json,zip}"],
   "menu": [
     { "label": "Screen mirroring to PC", "run": "tinkerglass_plugins", "args": ["screencast", "--ask"], "priority": 250, "kind": "hidden" }
   ]

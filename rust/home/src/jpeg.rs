@@ -308,10 +308,57 @@ mod tests {
 
     #[test]
     fn what_comes_with_home_can_be_read() {
-        for name in ["aurora", "stars"] {
-            assert_eq!(read(&ours(name), SIZE).map(|p| p.len()), Some(SIZE.0 * SIZE.1), "{name}");
+        let looks = ["last-light", "dusk", "long-exposure"];
+        for (name, size) in looks.iter().chain(&["aurora", "stars", "plain"]).map(|n| (*n, SIZE)).chain([("plain-wide", (2304, 1080))]) {
+            assert_eq!(read(&ours(name), size).map(|p| p.len()), Some(size.0 * size.1), "{name}");
         }
         assert!(read(&ours("stars"), (1280, 720)).is_none());
+    }
+
+    /// DJI's screen has the sky of these files: rust/flock/stills.sh makes them anew
+    #[test]
+    fn djis_screen_has_the_same_sky_as_home_and_no_steps() {
+        for look in &crate::sky::LOOKS {
+            let sky = crate::sky::Sky::new(look);
+            let px = read(&ours(&look.name.to_lowercase().replace(' ', "-")), SIZE).unwrap();
+            let light = |p: u32| (p >> 16 & 255) * 299 + (p >> 8 & 255) * 587 + (p & 255) * 114;
+            let (mut furthest, mut flat) = (0.0f32, 0);
+            for (x, y) in (0..SIZE.1).step_by(8).flat_map(|y| (0..SIZE.0).step_by(8).map(move |x| (x, y))) {
+                let mut sums = [0.0f32; 3];
+                for (x, y) in (0..64).map(|i| (x + i % 8, y + i / 8)) {
+                    let (is, should) = (px[y * SIZE.0 + x], sky.colour(x, y));
+                    let is = [is >> 16 & 255, is >> 8 & 255, is & 255];
+                    (0..3).for_each(|c| sums[c] += is[c] as f32 - f32::from(should[c]) / 256.0);
+                }
+                furthest = sums.iter().fold(furthest, |f, s| f.max(s.abs() / 64.0));
+                // without a grain a step would be seen where the next brightness begins
+                let row = &px[y * SIZE.0 + x..][..8];
+                flat += usize::from(row.iter().all(|p| light(*p) == light(row[0])));
+            }
+            assert!(furthest < 1.75, "{}: {furthest} of 255 off", look.name);
+            assert!(flat * 20 < SIZE.0 * SIZE.1 / 64, "{}: {flat} places without a grain", look.name);
+        }
+    }
+
+    /// "Plain" is Home's own ground, behind DJI's menus, too: rust/flock/stills.sh. Within 1 of 255: a JPEG cannot have every colour
+    #[test]
+    fn the_plain_ground_is_that_of_home() {
+        for (name, size) in [("plain", SIZE), ("plain-wide", (2304, 1080))] {
+            let px = read(&ours(name), size).unwrap();
+            let near = |p: u32| [16, 8, 0].iter().all(|shift| (p >> shift & 255).abs_diff(crate::theme::BACK >> shift & 255) <= 1);
+            assert!(px.iter().all(|p| near(*p)), "{name}: {:x}, not {:x}", px[0], crate::theme::BACK);
+        }
+    }
+
+    /// The pictures that no program computes any more: rust/flock/smooth.sh gave them their grain
+    #[test]
+    fn aurora_and_stars_have_no_steps() {
+        for name in ["aurora", "stars"] {
+            let px = read(&ours(name), SIZE).unwrap();
+            let is_flat = |x: usize, y: usize| (0..8).all(|row| px[(y + row) * SIZE.0 + x..][..8].iter().all(|p| *p == px[y * SIZE.0 + x]));
+            let flat = (0..SIZE.1).step_by(8).flat_map(|y| (0..SIZE.0).step_by(8).map(move |x| (x, y))).filter(|(x, y)| is_flat(*x, *y)).count();
+            assert!(flat * 20 < SIZE.0 * SIZE.1 / 64, "{name}: {flat} places without a grain");
+        }
     }
 
     #[test]

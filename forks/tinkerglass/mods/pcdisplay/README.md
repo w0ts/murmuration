@@ -48,6 +48,11 @@ bridge runs as from the menu) and open its stream once core.link answers that it
 That bridge ends with the session: at the client's `Quit`, when the stream breaks, or when no
 client came within 20 s.
 
+The goggles' UI, warnings included, is hidden until the bridge ends. So it also ends when the decoder
+cannot be opened or, with `-b`, when Back cannot be read; its exit status is then 1. When its own end
+hangs in DJI's library it is ended after 5 s, with `-1` after 15 s. By MinakKru, taken over before it was
+merged (tinkerglass-mod-pcdisplay PR 9); the exit status is ours.
+
 The web app's panel encodes with WebCodecs. Codec (H.264, H.265) and encoder (hardware,
 software) are used as chosen or refused with the reason; only **Auto** falls back (H.265 before
 H.264, hardware before software) and the panel names what it picked. Before a stream it asks the

@@ -1,6 +1,6 @@
 /*
  * fpvos_probe_test.c — whose air unit was heard, from made-up packets, whole and broken; and cmd_probe() with a stand-in for the
- * radio and the demodulator. Built with a RADIO_ROOT of its own.
+ * radio and the demodulator. Then the whole look, with the listener as a process of its own.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -9,7 +9,6 @@
 #endif
 #undef NDEBUG
 #include <assert.h>
-#include <errno.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -17,12 +16,11 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "fpvos_home.h"
 #include "fpvos_probe.h"
 #include "fpvos_rx.h"
 #include "fpvos_session.h"
 #include "fpvos_view_internal.h"
-#include "tg_dji.h"
+#include "tg_fpvos_contract.h"
 
 static const uint8_t OURS[4] = { 0x11, 0x22, 0x33, 0x44 }, THEIRS[4] = { 0x99, 0x88, 0x77, 0x66 }, AIR[4] = { 0xa1, 0xb2, 0xc3, 0xd4 }, AIR2[4] = { 1, 2, 3, 4 };
 
@@ -150,43 +148,64 @@ static void says(void) {
     memcpy(e.air, AIR, 4);
     e.at_ms = 1000;
     assert(fpvos_probe_say(t, "b1", 7, FPVOS_PROBE_OK, &e, 15, 5839, 1080, 900) > 0);
-    assert(!strcmp(t, "boot=b1 seq=7 source=fpvos\nseen id=a1b2c3d4 channel=CH 15 mhz=5839 dbm=- age_ms=80 state=free name=\nend=ok listened_ms=900\n"));
-    assert(fpvos_probe_say(t, "b1", 7, FPVOS_PROBE_NOTHING, &e, 15, 5839, 1080, 5000) > 0 && !strcmp(t, "boot=b1 seq=7 source=fpvos\nend=nothing listened_ms=5000\n"));
+    assert(!strcmp(t, "boot=b1 seq=7\nseen id=a1b2c3d4 channel=15 mhz=5839 age_ms=80 state=free\nend=ok listened_ms=900\n"));
+    assert(fpvos_probe_say(t, "b1", 7, FPVOS_PROBE_NOTHING, &e, 15, 5839, 1080, 5000) > 0 && !strcmp(t, "boot=b1 seq=7\nend=nothing listened_ms=5000\n"));
     char most[64];
     memset(most, 'b', sizeof most);
     most[63] = 0;
     assert(fpvos_probe_say(t, most, 4294967295u, FPVOS_PROBE_OK, &e, 15, 5839, 2147483000, 5000) > 0);
 }
 
-/* ---- cmd_probe() ---- */
+/* ---- the look: this program is started anew as the listener, with a stand-in for the radio and the demodulator ---- */
 
 volatile sig_atomic_t g_stop;
 static void on_signal(int s) { (void)s; g_stop = 1; }
 
-static struct { int load_fails, tune_fails, stream_fails, silent, at_slot, count; wire w; } T;   /* the packet comes `count` times from slot `at_slot` on */
+static struct { int load_fails, tune_fails, stream_fails, silent, at_slot, count, foreign, crash, deaf; } T; /* the packet comes `count` times from slot `at_slot` on */
 static fpvos_rx_config g_cfg;
+static wire g_wire;
 static int g_slots;
+static char g_dir[64];
 
-static void note(const char *what) {
-    FILE *f = fopen(RADIO_ROOT "/events", "a");
-    assert(f && fputs(what, f) >= 0 && fclose(f) == 0);
+static void in(char out[128], const char *name) { assert(snprintf(out, 128, "%s/%s", g_dir, name) < 128); }
+static int there_is(const char *name) { char p[128]; in(p, name); return access(p, F_OK) == 0; }
+static void put(const char *name, const char *text, const char *how) {
+    char p[128];
+    in(p, name);
+    FILE *f = fopen(p, how);
+    assert(f && fputs(text, f) >= 0 && fclose(f) == 0);
 }
+static const char *get(const char *name) {
+    static char b[FPVOS_PROBE_TEXT];
+    char p[128];
+    in(p, name);
+    FILE *f = fopen(p, "r");
+    b[f ? fread(b, 1u, sizeof b - 1u, f) : 0u] = 0;
+    if (f) fclose(f);
+    return b;
+}
+const char *fpvos_run_root(void) { return g_dir; }
+int fpvos_run_file(char *out, size_t cap, const char *name) { const int n = snprintf(out, cap, "%s/%s", g_dir, name); return n > 0 && (size_t)n < cap ? 0 : -1; }
 static uint8_t *image(size_t *n) { *n = 4; return calloc(1, 4); }
 uint8_t *fpvos_load_ap_image(size_t *n) { return image(n); }
 uint8_t *fpvos_load_l1c_image(size_t *n) { return image(n); }
 int fpvos_dsp_image_load(void) { return 0; }
-#define TAKEN_FILE RADIO_ROOT "/taken"
-int fpvos_radio_taken(void) { return access(TAKEN_FILE, F_OK) == 0; }
 int fpvos_radio_load(const s2_load_plan *p, const volatile int *stop) {
     (void)stop;
     assert(p->ap && p->l1c);
-    note("l");
-    assert(radio_text_store(TAKEN_FILE, "") == 0);
+    put("events", "l", "a");
+    put(TG_FPVOS_RADIO_FILE, "", "w");
+    if (T.crash) abort();
+    while (T.deaf) usleep(1000);
     return T.load_fails ? -1 : 0;
 }
-int fpvos_radio_stock(void) { note("s"); return unlink(TAKEN_FILE); }
-int fpvos_session_left(void) { return 0; }
-int s2_bridge_tune_5g(uint32_t mhz, uint32_t bw, s2_rx_stats *out, int ms) { (void)out; (void)ms; assert(mhz == 5839 && bw == 0x104); note("t"); return T.tune_fails ? -1 : 0; }
+int fpvos_radio_stock(void) {
+    char p[128];
+    in(p, TG_FPVOS_RADIO_FILE);
+    put("events", "s", "a");
+    return unlink(p);
+}
+int s2_bridge_tune_5g(uint32_t mhz, uint32_t bw, s2_rx_stats *out, int ms) { (void)out; (void)ms; assert(mhz == 5839 && bw == 0x104); put("events", "t", "a"); return T.tune_fails ? -1 : 0; }
 void s2_fiq_slot_copy(uint8_t dst[S2_FIQ_SLOT_BYTES], const uint8_t src[S2_FIQ_SLOT_BYTES]) { memcpy(dst, src, S2_FIQ_SLOT_BYTES); }
 int s2_bridge_stream_fiq_cb(uint32_t ant, uint32_t n, s2_fiq_slot_cb cb, void *ctx, const volatile int *stop, uint32_t *got, int ms) {
     static uint8_t slot[S2_FIQ_SLOT_BYTES];
@@ -208,146 +227,109 @@ int64_t fpvos_rx_host_ns(void) { return 1; }
 int fpvos_rx_push_slot_at(fpvos_rx *rx, const uint8_t slot[S2_FIQ_SLOT_BYTES], int64_t ns) {
     (void)rx; (void)slot; (void)ns;
     open8030_mac_packet p;
-    if (++g_slots >= T.at_slot && g_slots < T.at_slot + T.count && open8030_mac_parse(T.w.b, T.w.n, &p) == 0) g_cfg.on_mac(&p, g_cfg.cb_ctx);
+    if (++g_slots >= T.at_slot && g_slots < T.at_slot + T.count && open8030_mac_parse(g_wire.b, g_wire.n, &p) == 0) g_cfg.on_mac(&p, g_cfg.cb_ctx);
     return 0;
 }
 
-#define FILE_DJI  RADIO_ROOT "/run/radio/dji"
-#define FILE_SEEN RADIO_ROOT "/run/radio/seen"
-#define FILE_ANSWERED RADIO_ROOT "/run/radio/answered"
-static char g_boot[64];
-static int g_age; /* ms since it was said */
-static void dji(int linked, int lost, const char *boot, int pid) {
-    char t[240];
-    snprintf(t, sizeof t, "boot=%s\npid=%d\nlinked=%d\narmed=-1\nlost=%d\ntype=152\naircraft=Avata 2\n", boot, pid, linked, lost);
-    assert(tg_dji_stamp(t, sizeof t, tg_dji_now_ms() - g_age) == 0);
-    assert(radio_text_store(FILE_DJI, t) == 0);
-}
-
-/* The probe as a process of its own. What it did, and its answer without the first line; stop_ms: told to end then */
-static int g_noted; /* a note was there before, and stays */
-static const char *run(const char *events, int stop_ms, int64_t most_ms) {
-    static char b[FPVOS_PROBE_TEXT];
-    char ev[32] = "";
+/* What it did to the radio, how long it took, and its answer without the first line; stop_ms: told to end then, by a file if below 0 */
+static const char *run(const char *events, int stop_ms, int64_t most_ms, int code) {
+    char p[128], data[80];
     struct timespec a, z;
     int st;
-    (void)unlink(RADIO_ROOT "/events");
-    (void)unlink(FILE_SEEN);
+    in(p, "events"), (void)unlink(p);
+    put(TG_FPVOS_SEEN_FILE, "an old one", "w");
+    snprintf(data, sizeof data, "--data=%s", g_dir);
+    char how[80];
+    snprintf(how, sizeof how, "%d %d %d %d %d %d %d %d %d", T.load_fails, T.tune_fails, T.stream_fails, T.silent, T.at_slot, T.count, T.foreign, T.crash, T.deaf);
+    assert(setenv("PROBE_TEST", how, 1) == 0 && setenv("PROBE_DIR", g_dir, 1) == 0);
     clock_gettime(CLOCK_MONOTONIC, &a);
     const pid_t pid = fork();
     if (pid == 0) {
-        char *av[] = { (char *)"x", (char *)"probe", (char *)"--session", (char *)"--assets=" RADIO_ROOT, (char *)"--channel=15", (char *)"--seq=9", NULL };
-        signal(SIGTERM, on_signal);
-        _exit(cmd_probe(6, av));
+        char *av[] = { (char *)"x", (char *)"look", data, (char *)"--channel=15", (char *)"--seq=9", NULL };
+        _exit(cmd_look(5, av));
     }
-    if (stop_ms) { usleep((useconds_t)stop_ms * 1000u); kill(pid, SIGTERM); }
+    if (stop_ms) usleep((useconds_t)abs(stop_ms) * 1000u);
+    if (stop_ms > 0) kill(pid, SIGTERM);
+    if (stop_ms < 0) put(TG_FPVOS_LEAVE_FILE, "", "w");
     assert(waitpid(pid, &st, 0) == pid && WIFEXITED(st));
     clock_gettime(CLOCK_MONOTONIC, &z);
     const int64_t ms = (z.tv_sec - a.tv_sec) * 1000 + (z.tv_nsec - a.tv_nsec) / 1000000;
-    (void)radio_read(RADIO_ROOT "/events", ev, sizeof ev);
-    if (strcmp(ev, events) || ms > most_ms || fpvos_radio_taken() != g_noted) { fprintf(stderr, "events %s, not %s; %lld ms\n", ev, events, (long long)ms); abort(); }
-    if (radio_read(FILE_SEEN, b, sizeof b) <= 0) return "";
-    char first[128];
-    snprintf(first, sizeof first, "boot=%s seq=9 source=fpvos\n", g_boot);
-    assert(!strncmp(b, first, strlen(first)));
-    return b + strlen(first);
+    if (strcmp(get("events"), events) || ms > most_ms || WEXITSTATUS(st) != code) {
+        fprintf(stderr, "events %s, not %s; %lld ms, exit %d\n", get("events"), events, (long long)ms, WEXITSTATUS(st));
+        abort();
+    }
+    const char *b = get(TG_FPVOS_SEEN_FILE), *second = strchr(b, '\n');
+    assert(!strncmp(b, "boot=", 5) && second && !strncmp(second - 6, " seq=9", 6));
+    return second + 1;
 }
 static int is(const char *text, const char *begins, const char *has) { if (!strncmp(text, begins, strlen(begins)) && strstr(text, has)) return 1; fprintf(stderr, "said: %s\n", text); return 0; }
 
 static void whole(void) {
-    const int me = (int)getpid();
-    assert(system("rm -rf '" RADIO_ROOT "' && mkdir -p '" RADIO_HOME_DIR "' '" RADIO_ROOT "/run/radio'") == 0);
-    radio_boot_id(RADIO_BOOT_ID, g_boot, sizeof g_boot);
-    assert(g_boot[0]);
-    assert(radio_text_store(RADIO_ROOT "/pair", "ground 11223344\nair a1b2c3d4\n") == 0);
-    dji(0, 0, g_boot, me);
-
-    T.w = packet(AIR, OURS, IDLE);
+    put("pair", "ground 11223344\nair a1b2c3d4\n", "w");
     T.at_slot = 300; /* switched on a moment later */
     T.count = 1000;
-    assert(is(run("lts", 0, 3000), "seen id=a1b2c3d4 channel=CH 15 mhz=5839 dbm=- age_ms=", "state=free name=\nend=ok listened_ms=")); /* long before 5 s */
+    assert(is(run("lts", 0, 3000, 0), "seen id=a1b2c3d4 channel=15 mhz=5839 age_ms=", "state=free\nend=ok listened_ms=")); /* long before 5 s */
     T.count = 2;
-    assert(is(run("lts", 0, 6500), "end=nothing listened_ms=", "\n")); /* too few in all the time */
+    assert(is(run("lts", 0, 6500, 0), "end=nothing listened_ms=", "\n")); /* too few in all the time */
     T.count = 1000;
-    T.w = packet(AIR2, THEIRS, IDLE);
-    assert(is(run("lts", 700, 1500), "end=stopped", "\n")); /* the home screen wants something else */
+    T.foreign = 1;
+    assert(is(run("lts", 700, 1700, 0), "end=stopped", "\n"));
+    assert(is(run("lts", -700, 1700, 0), "end=stopped", "\n") && there_is(TG_FPVOS_LEAVE_FILE));
+    assert(is(run("lts", 0, 6500, 0), "end=nothing", "\n")); /* that one is old now */
     T.silent = 1;
-    assert(is(run("lts", 700, 1500), "end=stopped", "\n"));
-    assert(is(run("lts", 0, 4000), "end=failed", "\n")); /* the radio sends nothing */
+    assert(is(run("lts", 700, 1700, 0), "end=stopped", "\n"));
+    assert(is(run("lts", 0, 4000, 0), "end=failed", "\n")); /* the radio sends nothing */
     T.silent = 0;
     T.stream_fails = 1;
-    assert(is(run("lts", 0, 2000), "end=failed", "\n"));
+    assert(is(run("lts", 0, 2000, 0), "end=failed", "\n"));
     T.stream_fails = 0;
     T.tune_fails = 1;
-    assert(is(run("lts", 0, 2000), "end=failed", "\n"));
+    assert(is(run("lts", 0, 2000, 0), "end=failed", "\n"));
     T.tune_fails = 0;
     T.load_fails = 1;
-    assert(is(run("ls", 0, 2000), "end=failed", "\n"));
+    assert(is(run("ls", 0, 2000, 0), "end=failed", "\n"));
     T.load_fails = 0;
 
-    /* the radio stays with DJI, unless its link is surely free */
-    dji(1, 0, g_boot, me);
-    assert(is(run("", 0, 2000), "end=failed", "\n") && strstr(fpvos_look_refused(), "drone connected"));
-    assert(radio_text_store(TAKEN_FILE, "") == 0); /* refused with a note that the radio is ours: not reset either */
-    g_noted = 1;
-    assert(is(run("", 0, 2000), "end=failed", "\n"));
-    g_noted = 0;
-    assert(unlink(TAKEN_FILE) == 0);
-    dji(0, 3, g_boot, me);
-    assert(is(run("", 0, 2000), "end=failed", "\n") && strstr(fpvos_look_refused(), "lost"));
-    /* Home keeps what the user answered: good for that loss only, and until the goggles are switched off */
-    char said[160];
-    static const struct { int lost, other_boot, goes; } A[] = { { 3, 0, 1 }, { 2, 0, 0 }, { 4, 0, 0 }, { 3, 1, 0 }, { 0, 0, 0 } };
-    for (size_t i = 0; i < sizeof A / sizeof *A; i++) {
-        snprintf(said, sizeof said, "boot=%s\nlost=%d\n", A[i].other_boot ? "another-boot" : g_boot, A[i].lost);
-        assert(radio_text_store(FILE_ANSWERED, said) == 0 && (fpvos_look_refused() == NULL) == A[i].goes);
-    }
-    snprintf(said, sizeof said, "boot=%s\nlost=3x\n", g_boot);
-    assert(radio_text_store(FILE_ANSWERED, said) == 0 && fpvos_look_refused());
-    snprintf(said, sizeof said, "boot=%s\nlost=3\n", g_boot);
-    assert(radio_text_store(FILE_ANSWERED, said) == 0);
-    dji(1, 3, g_boot, me);
-    assert(strstr(fpvos_look_refused(), "drone connected")); /* never while one is linked */
-    dji(0, 3, g_boot, me);
-    assert(unlink(FILE_ANSWERED) == 0 && fpvos_look_refused());
-    dji(-1, 0, g_boot, me);
-    assert(fpvos_look_refused());
-    dji(0, 0, "another-boot", me);
-    assert(fpvos_look_refused());
-    dji(0, 0, g_boot, 0);
-    assert(fpvos_look_refused());
-    const pid_t gone = fork(); /* DJI's UI has ended */
-    if (gone == 0) _exit(0);
-    assert(waitpid(gone, NULL, 0) == gone);
-    dji(0, 0, g_boot, (int)gone);
-    assert(fpvos_look_refused());
-    g_age = 7300; /* DJI's UI was slow for 5 s */
-    dji(0, 0, g_boot, me);
-    assert(!fpvos_look_refused());
-    g_age = 11000; /* it hangs: nobody knows, and an aircraft that was there is there */
-    dji(0, 0, g_boot, me);
-    assert(fpvos_look_refused() && strstr(fpvos_look_refused(), "unknown"));
-    dji(1, 0, g_boot, me);
-    assert(strstr(fpvos_look_refused(), "drone connected"));
-    g_age = 0;
-    char t[200];
-    snprintf(t, sizeof t, "boot=%s\npid=%d\nlinked=0\n", g_boot, me); /* cut short */
-    assert(radio_text_store(FILE_DJI, t) == 0 && fpvos_look_refused());
-    snprintf(t, sizeof t, "boot=%s\npid=%d\nlinked=0x\nlost=0\n", g_boot, me);
-    assert(radio_text_store(FILE_DJI, t) == 0 && fpvos_look_refused());
-    assert(radio_text_store(FILE_DJI, "") == 0 && fpvos_look_refused());
-    assert(unlink(FILE_DJI) == 0 && fpvos_look_refused());
-    dji(0, 0, g_boot, me);
-    assert(!fpvos_look_refused());
-    assert(radio_text_store(RADIO_ROOT "/" RADIO_FLYING_FILE, "1\n") == 0 && strstr(fpvos_look_refused(), "armed"));
-    assert(system("rm -rf '" RADIO_ROOT "'") == 0);
+    assert(!strcmp(get(TG_FPVOS_LOCK_FILE), FPVOS_LOCK_LOOKS "\n"));
+
+    /* the listener is lost: who watches it puts the radio back, and answers */
+    T.crash = 1;
+    assert(is(run("ls", 0, 2000, 0), "end=failed", "\n") && !there_is(TG_FPVOS_RADIO_FILE));
+    T.crash = 0;
+    T.deaf = 1; /* it hangs */
+    assert(is(run("ls", 500, 4000, 0), "end=stopped", "\n") && !there_is(TG_FPVOS_RADIO_FILE));
+    T.deaf = 0;
+
+    /* the radio stays as it is */
+    char p[128];
+    assert(close(open(FPVOS_BY_HOME, O_WRONLY | O_CREAT, 0644)) == 0); /* a home screen runs the product, and has not asked */
+    assert(is(run("", 0, 1000, 1), "end=failed", "\n") && unlink(FPVOS_BY_HOME) == 0);
+    put(TG_FPVOS_FLYING_FILE, "", "w");
+    assert(is(run("", 0, 1000, 1), "end=failed", "\n"));
+    in(p, TG_FPVOS_FLYING_FILE);
+    assert(unlink(p) == 0);
+    put(TG_FPVOS_RADIO_FILE, "", "w");
+    assert(is(run("", 0, 1000, 1), "end=failed", "\n") && there_is(TG_FPVOS_RADIO_FILE));
+    static const char *const all[] = { TG_FPVOS_RADIO_FILE, TG_FPVOS_SEEN_FILE, "events", "pair", TG_FPVOS_LOCK_FILE };
+    for (size_t i = 0; i < sizeof all / sizeof *all; i++) in(p, all[i]), (void)unlink(p);
+    assert(rmdir(g_dir) == 0);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    signal(SIGTERM, on_signal);
+    if (argc > 1 && !strcmp(argv[1], "probe")) {
+        const char *how = getenv("PROBE_TEST"), *dir = getenv("PROBE_DIR");
+        assert(how && dir && sscanf(how, "%d %d %d %d %d %d %d %d %d", &T.load_fails, &T.tune_fails, &T.stream_fails, &T.silent, &T.at_slot, &T.count, &T.foreign, &T.crash, &T.deaf) == 9);
+        snprintf(g_dir, sizeof g_dir, "%s", dir);
+        g_wire = T.foreign ? packet(AIR2, THEIRS, IDLE) : packet(AIR, OURS, IDLE);
+        return cmd_probe(argc, argv);
+    }
     recognises();
     broken();
     says();
+    strcpy(g_dir, "/tmp/fpvos_probe_XXXXXX");
+    assert(mkdtemp(g_dir));
     whole();
-    printf("fpvos_probe_test: OK\n");
+    printf("fpvos_probe_test: ok\n");
     return 0;
 }

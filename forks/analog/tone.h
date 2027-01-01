@@ -36,18 +36,31 @@ static inline int tone_numbers(const char *p, long *v, int n)
     return !*p || *p == '\n';
 }
 
-/* "camera=2" and "1=3 0 -2" (brightness, contrast, colour) a line; what is missing or not understood is 0 */
-static inline void tone_parse(tone_file_t *t, const char *text)
+/* One line into `t`: "camera=2", or "1=3 0 -2" (brightness, contrast, colour). 0: not understood, and `t` as it was */
+static inline int tone_read_line(tone_file_t *t, const char *p)
 {
+    long v[3];
+    if (!strncmp(p, "camera=", 7)) {
+        if (!tone_numbers(p + 7, v, 1) || v[0] < 1 || v[0] > TONE_CAMERAS) return 0;
+        t->camera = (int)v[0] - 1;
+        return 1;
+    }
+    if (*p < '1' || *p > '0' + TONE_CAMERAS || p[1] != '=' || !tone_numbers(p + 2, v, 3)) return 0;
+    t->set[*p - '1'] = (tone_set_t){ tone_step(v[0]), tone_step(v[1]), tone_step(v[2]) };
+    return 1;
+}
+
+/* What is missing or not understood is 0. How many lines are not understood */
+static inline int tone_parse(tone_file_t *t, const char *text)
+{
+    int bad = 0;
     memset(t, 0, sizeof *t);
     for (const char *p = text; p && *p;) {
-        long v[3];
-        if (!strncmp(p, "camera=", 7)) { if (tone_numbers(p + 7, v, 1) && v[0] >= 1 && v[0] <= TONE_CAMERAS) t->camera = (int)v[0] - 1; }
-        else if (*p >= '1' && *p <= '0' + TONE_CAMERAS && p[1] == '=' && tone_numbers(p + 2, v, 3))
-            t->set[*p - '1'] = (tone_set_t){ tone_step(v[0]), tone_step(v[1]), tone_step(v[2]) };
+        bad += *p != '\n' && !tone_read_line(t, p);
         p = strchr(p, '\n');
         if (p) p++;
     }
+    return bad;
 }
 
 /* The length, or -1 */

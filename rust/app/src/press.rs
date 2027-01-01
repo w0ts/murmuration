@@ -1,4 +1,6 @@
-//! The tile of an aircraft or a receiver on the first page: let go it opens, held it shows what can be done with it (tile.rs).
+//! The tile of an aircraft, a receiver or a recording on the first page: let go it opens, held it shows what can be done with it (tile.rs,
+//! recordings.rs).
+//! It is seen in the first picture after the press that the joystick is down on it; so with all others there, which act at once.
 //! Never without a press of now: it is forgotten when Home goes to another page, closes or is told to end, and when nobody has
 //! looked for a while.
 
@@ -8,7 +10,7 @@ use home_pages::home::Place;
 use home_pages::parts::HOME;
 
 use crate::card::HELD_MS;
-use crate::App;
+use crate::{App, On, Pressed};
 
 /// How far a press has come that is held, in thousandths. `told`: letting go of it may be told
 pub(crate) fn filled(pressed_at: Option<i64>, now: i64, told: bool) -> i32 {
@@ -31,16 +33,44 @@ impl App {
     }
 
     /// The switches as they are now: nobody may have been in Settings since Home began
-    fn look_at_own_settings(&mut self) {
+    pub(crate) fn look_at_own_settings(&mut self) {
         if let Some(own) = self.parts.place(HOME).and_then(|i| self.parts.list.get_mut(i)) {
             own.look_at_settings();
         }
     }
 
+    /// Nobody can say any more whether it was let go: that is no letting go, wherever the joystick was down
+    pub(crate) fn forget_press(&mut self) {
+        (self.pressed, self.recordings.shown.pressed_at) = (None, None);
+        if let Some(crop) = &mut self.crop {
+            crop.pressed_at = None;
+        }
+    }
+
+    /// Something happens when it is let go. Nothing else waits for one that has acted already
+    pub(crate) fn press_waits(&self) -> bool {
+        self.pressed.as_ref().is_some_and(|p| matches!(p.on, On::Tile(_))) || self.recordings.shown.pressed_at.is_some()
+    }
+
+    /// The first page is still there: what was pressed has done all that it does
+    pub(crate) fn has_acted(&mut self) {
+        if self.place == Place::Home && self.screen.is_some() && self.pressed.is_none() && self.focus.lifted.is_none() {
+            self.pressed = Some(Pressed { on: On::Done(self.focus), at: self.now, seen: self.now });
+        }
+    }
+
+    /// What waited to be let go or held, if the joystick is still on it. The picture shows it no longer as pressed
+    fn take_pressed(&mut self) -> Option<Tile> {
+        let p = self.pressed.take()?;
+        self.dirty = true;
+        let On::Tile(tile) = p.on else { return None };
+        let is_there = self.place == Place::Home && self.now - p.seen <= OLD_MS && self.tile_in_focus().as_ref() == Some(&tile);
+        is_there.then_some(tile)
+    }
+
     /// It is let go now
     pub(crate) fn tile_let_go(&mut self) {
-        let Some(p) = self.pressed.take() else { return };
-        if self.place != Place::Home || self.now - p.seen > OLD_MS || self.tile_in_focus() != Some(p.tile) {
+        if self.take_pressed().is_none() {
             return;
         }
         self.look_at_own_settings();
@@ -51,7 +81,7 @@ impl App {
 
     /// Where it is not told that it is let go, a second press in place of a long one
     pub(crate) fn is_second_press(&mut self) -> bool {
-        let is = self.pressed.as_ref().is_some_and(|p| self.now - p.at < HELD_MS) && !self.lets_go[1].may_be_told();
+        let is = self.pressed.as_ref().is_some_and(|p| matches!(p.on, On::Tile(_)) && self.now - p.at < HELD_MS) && !self.lets_go[1].may_be_told();
         if is {
             self.tile_held();
         }
@@ -59,21 +89,31 @@ impl App {
     }
 
     fn tile_held(&mut self) {
-        let Some(p) = self.pressed.take() else { return };
-        if self.tile_in_focus() != Some(p.tile) {
-            return;
-        }
+        let Some(tile) = self.take_pressed() else { return };
+        let is_clip = matches!(tile, Tile::Clip(_) | Tile::Clips);
         self.look_at_own_settings();
         let focus = self.focus;
-        let wish = self.with_home(|h| first::held(h, focus));
-        if !self.fleet.menu && wish.is_some() {
+        let wishes = self.with_home(|h| first::held(h, focus));
+        // known from now on, and not told any more: what holding does with a drone or a receiver
+        if !self.fleet.menu && !is_clip && !wishes.is_empty() {
             self.keep(Fleet { menu: true, ..self.fleet.clone() });
         }
-        self.grant_all(wish.into_iter().collect());
+        self.grant_all(wishes);
     }
 
     pub(crate) fn tile_fills(&self) -> i32 {
-        filled(self.pressed.as_ref().map(|p| p.at), self.now, self.lets_go[1].may_be_told())
+        let at = self.pressed.as_ref().filter(|p| matches!(p.on, On::Tile(_))).map(|p| p.at);
+        filled(at, self.now, self.lets_go[1].may_be_told())
+    }
+
+    /// The joystick is down on what is in focus on the first page, and how far that has come. Not on another one that is there by now
+    pub(crate) fn held_on_home(&mut self) -> Option<i32> {
+        let on = self.pressed.as_ref()?.on.clone();
+        let is_it = match on {
+            On::Tile(tile) => self.tile_in_focus() == Some(tile),
+            On::Done(focus) => self.focus == focus,
+        };
+        is_it.then(|| self.tile_fills())
     }
 
     /// Every round. `held`: the joystick is still pressed. Until something speaks against it, one that is down
@@ -81,7 +121,7 @@ impl App {
     pub(crate) fn pressed_tick(&mut self, held: bool) {
         let Some(p) = &mut self.pressed else { return };
         if self.place != Place::Home || self.search.is_open() || self.now - p.seen > OLD_MS {
-            self.pressed = None;
+            (self.pressed, self.dirty) = (None, true);
             return;
         }
         p.seen = self.now;

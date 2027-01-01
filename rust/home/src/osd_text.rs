@@ -13,6 +13,9 @@ const ROWS: usize = 20;
 const LINE: usize = 96;
 pub const FILE_MOST: u64 = (LINE + COLS * ROWS * 2) as u64;
 
+/// Letters that old are not shown any more, nor noted, whatever the user chose for the screen: OSD_OLD_MS of radio/osd_old.h
+const OLD_MS: i64 = 3000;
+
 const BATTERIES: std::ops::RangeInclusive<u8> = 0x90..=0x97;
 const VOLT: u8 = 0x06;
 /// Between a symbol and its number
@@ -76,9 +79,25 @@ pub fn parse(bytes: &[u8], source: &str) -> Option<(i64, Grid)> {
     Some((word("at")?.parse().ok()?, grid))
 }
 
+/// How many whole seconds ago letters came, both times in ms: noted as of then, or they would seem fresh for longer than they
+/// were on the screen. `None`: they are old
+pub fn since(then: i64, now: i64) -> Option<i64> {
+    let ago = now - then;
+    (0..OLD_MS).contains(&ago).then_some(ago / 1000)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn letters_are_noted_as_of_when_they_came() {
+        let at = |ago: i64| since(50_000, 50_000 + ago);
+        assert_eq!([0, 999, 1000, 2900].map(at), [Some(0), Some(0), Some(1), Some(2)]);
+        assert_eq!([3000, 3100, 90_000, -1].map(at), [None; 4]);
+        let header = include_str!("../../../mods/home/radio/osd_old.h");
+        assert!(header.contains(&format!("#define OSD_OLD_MS   {OLD_MS}\n")), "the screen's, as it comes");
+    }
 
     /// Each line a row; `{89}` is a symbol
     pub(crate) fn letters(cols: usize, lines: &[&str]) -> Vec<u8> {

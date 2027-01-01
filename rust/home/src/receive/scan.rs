@@ -4,47 +4,25 @@ use std::fs;
 
 use home_radio::{Because, Channel, Failure};
 
-use super::{can_scan, lower, scans_by, About, Crash, Doing, No, Receive, Turn};
+use super::{can_scan, lower, scans_by, About, Doing, No, Receive, Turn};
 use crate::channels::Source;
-use crate::home::{Place, Wish};
 use crate::levels::{self, Levels};
 use crate::notes::read;
+use crate::quietest;
 
 impl Receive {
     pub fn scan(&mut self, t: &mut Turn, source: Source) {
+        self.scans_for = source;
         if !can_scan(&t.a, source) {
             // its channels can be chosen all the same
             self.levels = Levels::default();
-            self.note = match source {
-                Source::Analog => "No scan with Raven".into(),
-                _ => "Scan not supported".into(),
-            };
+            self.note = "Scan not supported".into();
             return;
         }
         if !self.receives() && self.asks_first(t, About::Scan(source)) {
             return;
         }
         self.scan_now(t, source, Because::DjiFree);
-    }
-
-    /// Out of the picture: the channels with their levels, and Back brings the picture again
-    pub fn scan_picture(&mut self, t: &mut Turn) {
-        if self.doing != Doing::Running {
-            return;
-        }
-        let craft = self.running.clone();
-        self.doing = Doing::Idle;
-        self.scan_now(t, craft.source, Because::ReceiverHadIt);
-        if self.doing != Doing::Scanning {
-            self.doing = Doing::Running;
-            t.wishes.push(Wish::BarSay(self.note.clone()));
-            return;
-        }
-        self.crash = Crash::No;
-        self.revived_at = None;
-        t.wishes.push(Wish::Receiver(craft.source));
-        self.back = Some(craft);
-        t.go(Place::Channel, -1);
     }
 
     pub(super) fn scan_now(&mut self, t: &mut Turn, source: Source, because: Because) {
@@ -55,7 +33,11 @@ impl Receive {
         }
         // of an earlier scan; when it cannot be taken away the new one writes over it
         let _ = fs::remove_file(self.file("levels"));
-        self.note = match self.ask_for(t, scans_by(source).about().id, Channel::SCAN, 0, because) {
+        // by its own receiver in the order of the screen. Another one goes by MHz, as this one's list does, when it is told a channel
+        let by = scans_by(source);
+        let first = source.about().channels.iter().copied().flatten().next();
+        let mhz = first.filter(|_| by != source).map_or(0, |c| c.mhz);
+        self.note = match self.ask_for(t, by.about().id, Channel::SCAN, mhz, because) {
             Ok(()) => {
                 self.doing = Doing::Scanning;
                 self.ends = false;
@@ -70,7 +52,7 @@ impl Receive {
     }
 
     pub(super) fn scan_tick(&mut self, t: &mut Turn) {
-        if t.a.place != Place::Channel {
+        if !self.is_on_channels(t.a.place) {
             self.back = None;
             // left without a choice: the radio goes back. Refused: again in the next round
             if self.ask_for_dji(t).is_ok() {
@@ -94,10 +76,11 @@ impl Receive {
         let file = self.file("levels");
         let lives = self.pulse.beats(fs::metadata(&file).and_then(|m| m.modified()).ok(), t.a.now);
         let Some(levels) = read(&file, 2047).filter(|l| !l.is_empty()).map(|l| levels::parse(&l)) else { return };
-        let levels = if levels.live.is_empty() || lives { levels } else { levels.at_rest() };
+        let levels = if levels.live.is_empty() && levels.say.is_empty() || lives { levels } else { levels.at_rest() }.after(&self.levels);
+        let shown: Vec<i32> = self.scans_for.about().channels.iter().copied().flatten().map(|c| c.mhz).collect();
+        let levels = levels.with_quietest(&shown, quietest::ANALOG, &self.levels);
         if levels != self.levels {
             self.levels = levels;
-            t.wishes.push(Wish::Heard);
             t.dirty();
         }
     }

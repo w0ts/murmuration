@@ -55,8 +55,18 @@ uint32_t *tg_ui_pixels(tg_ui *ui) { ui->direct = 1; return ui->px; }
 int tg_ui_present_lines(tg_ui *ui, const uint64_t lines[TG_UI_LINES]) {
     enum { ACROSS = TG_UI_W / 16, ALL = ACROSS * TG_UI_H };
     const tg_popup_hdr *h = ui->popup_map;
-    /* only then a line of the canvas is one of the card, and nothing else was drawn */
-    const int exact = !ui->ndamage && ui->popup && h && h->w == TG_UI_W && h->h == TG_UI_H;
+    /* only then a line of the canvas is one of the card */
+    const int exact = ui->popup && h && h->w == TG_UI_W && h->h == TG_UI_H;
+    uint64_t all[TG_UI_LINES];
+    if (exact && ui->ndamage) {          /* what else was drawn on is told in the same way */
+        memcpy(all, lines, sizeof all);
+        for (int i = 0; i < ui->ndamage; i++) {
+            const ui_box b = ui->damage[i];
+            for (int y = b.y0; y < b.y1; y++)
+                for (int at = y * ACROSS + b.x0 / 16; at <= y * ACROSS + (b.x1 - 1) / 16; at++) all[at / 64] |= 1ull << (at % 64);
+        }
+        lines = all;
+    }
     int first = ALL, last = -1;
     for (int i = 0; i < TG_UI_LINES; i++) {
         if (!lines[i]) continue;
@@ -698,6 +708,7 @@ static int popup_present(tg_ui *ui) {
     /* a frame that was drawn whole is compared whole */
     if (!tg_popup_write_lines(h, ui->px + (size_t)h->y * TG_UI_W + h->x, TG_UI_W, 0, a, n, h->seq && !ui->direct ? ui->lines : NULL)) return 0;
     if (ui->popup_file) __atomic_store_n(&((tg_popup_hdr *)ui->popup_file)->seq, h->seq, __ATOMIC_RELEASE);   /* there is a picture */
+    tg_popup_wake(ui->popup_file ? ui->popup_file : h);
     (void)display_send(ui, 'f');   /* not taken: core.display looks every 20 ms anyway */
     if (!ui->pushed++) ui_log(ui, 'I', "first popup frame");
     return 0;
@@ -739,7 +750,8 @@ static int pointer_event(tg_ui *ui, int x, int y, int click) {
     int left_tab = ui->hover.zone == TG_UI_TAB;      /* its highlight goes */
     /* a click may open another screen: its target at the same zone and index is a new one */
     ui->hover = click ? (tg_ui_target){ 0 } : t;
-    if (!click && (same || (t.zone != TG_UI_TAB && t.zone != TG_UI_ITEM && !left_tab))) return TG_UI_NONE;
+    int target = t.zone == TG_UI_TAB || t.zone == TG_UI_ITEM || t.zone == TG_UI_CUSTOM;
+    if (!click && (same || (!target && !left_tab))) return TG_UI_NONE;
     ui->hit = t;
     ui->pointing = 1;
     /* a list the click opens goes under the clicked row, which may not be the drawn selection */
@@ -756,6 +768,8 @@ static void pointer_rest(tg_ui *ui) {
 
 void tg_ui_pointer(tg_ui *ui, int on) { ui->pointer = on; }
 tg_ui_target tg_ui_hit(const tg_ui *ui) { return ui->hit; }
+void tg_ui_target_add(tg_ui *ui, int x, int y, int w, int h, int id) { ui_hit_add(ui, x, y, w, h, TG_UI_CUSTOM, id); }
+void tg_ui_targets_clear(tg_ui *ui) { ui->nhits = 0; }
 
 #ifndef TG_HOST
 /* ---- device: DJI display HAL ------------------------------------------- */
@@ -1139,6 +1153,15 @@ static void keys_close(tg_ui *ui) {
     motion_close(ui);
 }
 
+/* The kernel notes the time of day, and that clock may be set meanwhile: then it is now */
+static void pressed(tg_ui *ui, const struct input_event *ev) {
+    struct timespec day, on;
+    clock_gettime(CLOCK_REALTIME, &day);
+    clock_gettime(CLOCK_MONOTONIC, &on);
+    const int64_t ago = ((int64_t)day.tv_sec - (int64_t)ev->time.tv_sec) * 1000000 + day.tv_nsec / 1000 - (int64_t)ev->time.tv_usec;
+    ui->pressed_us = (int64_t)on.tv_sec * 1000000 + on.tv_nsec / 1000 - (ago > 0 && ago < 10000000 ? ago : 0);
+}
+
 /* src: 0 the goggles' button, 1 the controller's; each holds on its own */
 static int back_key(tg_ui *ui, int src, int value) {
     if (value == 1) ui->back_down_ms[src] = tgc_mono_ms();
@@ -1185,12 +1208,12 @@ static int motion_read(tg_ui *ui, int dev) {
             moved |= r & TGM_MOVE;
             if (!(r & TGM_CLICK) || just_opened(ui, 0)) continue;
             int k = pointer_event(ui, ui->touch.press_x, ui->touch.press_y, 1);
-            if (k != TG_UI_NONE) return k;
+            if (k != TG_UI_NONE) { pressed(ui, &ev); return k; }       /* the trigger */
         } else {
             if (ev.type == EV_SYN && ev.code == SYN_DROPPED) ui->held = 0;
             if (ev.type != EV_KEY || just_opened(ui, dev == UI_MOTION_BACK && ev.code == TG_MOTION_BACK_CODE)) continue;
             int k = motion_key(ui, dev, &ev);
-            if (k != TG_UI_NONE) return k;
+            if (k != TG_UI_NONE) { pressed(ui, &ev); return k; }
         }
     }
     /* once per batch: the pointer reports 200 times a second, a redraw takes longer */
@@ -1234,15 +1257,20 @@ static int key_next(tg_ui *ui, int timeout_ms) {
                 return UI_KEY_BACK_HELD;
             }
         if (end >= 0 && now >= end) return TG_UI_NONE;
-        struct pollfd pf[3 + UI_MOTION_DEVS] = { { ui->key_fd[0], POLLIN, 0 }, { ui->key_fd[1], POLLIN, 0 },
+        struct pollfd pf[4 + UI_MOTION_DEVS] = { { ui->key_fd[0], POLLIN, 0 }, { ui->key_fd[1], POLLIN, 0 },
                                                  { ui->motion_watch, POLLIN, 0 } };
+        struct pollfd *const wake = &pf[3 + UI_MOTION_DEVS];
+        *wake = (struct pollfd){ ui->wake - 1, POLLIN, 0 };
         for (int i = 0; i < UI_MOTION_DEVS; i++) pf[3 + i] = (struct pollfd){ ui->motion_fd[i], POLLIN, 0 };
         int wait = end >= 0 && end - now < 100 ? (int)(end - now) : 100;
-        int r = poll(pf, 3 + UI_MOTION_DEVS, wait);
+        int r = poll(pf, 4 + UI_MOTION_DEVS, wait);
         if (r < 0 && errno != EINTR) return TG_UI_EXIT;
         if (r <= 0) continue;
         const int gone = (pf[0].revents | pf[1].revents) & (POLLERR | POLLHUP | POLLNVAL);
-        if (!gone && keys_not_ours(ui)) continue;
+        if (!gone && keys_not_ours(ui)) {
+            if (wake->revents) return TG_UI_NONE;
+            continue;
+        }
         for (int i = 0; i < 2; i++) {
             if (pf[i].revents & (POLLERR | POLLHUP | POLLNVAL)) return TG_UI_EXIT;
             if (!(pf[i].revents & POLLIN)) continue;
@@ -1253,8 +1281,8 @@ static int key_next(tg_ui *ui, int timeout_ms) {
                 for (size_t k = 0; k < sizeof KEYMAP / sizeof KEYMAP[0]; k++) {
                     if (strcmp(KEYMAP[k].dev, devs[i]) || KEYMAP[k].code != ev.code) continue;
                     if (KEYMAP[k].key == TG_UI_BACK) {
-                        if (back_key(ui, 0, ev.value)) return TG_UI_BACK;
-                    } else if (held_key(ui, KEYMAP[k].key, ev.code, ev.value)) return KEYMAP[k].key;
+                        if (back_key(ui, 0, ev.value)) { pressed(ui, &ev); return TG_UI_BACK; }
+                    } else if (held_key(ui, KEYMAP[k].key, ev.code, ev.value)) { pressed(ui, &ev); return KEYMAP[k].key; }
                 }
             }
         }
@@ -1278,6 +1306,7 @@ static int key_next(tg_ui *ui, int timeout_ms) {
             rescan = 1;
         }
         if (rescan) motion_scan(ui);
+        if (wake->revents) return TG_UI_NONE;    /* the buttons came first */
     }
     return TG_UI_EXIT;
 }
@@ -1367,8 +1396,9 @@ static int key_next(tg_ui *ui, int timeout_ms) {
             ui_state_poll(ui);
             int wait = end < 0 ? 100 : (int)(end - tgc_mono_ms());
             if (end >= 0 && wait <= 0) return TG_UI_NONE;
-            struct pollfd pf = { 0, POLLIN, 0 };
-            if (poll(&pf, 1, wait > 100 ? 100 : wait) <= 0) continue;
+            struct pollfd pf[2] = { { 0, POLLIN, 0 }, { ui->wake - 1, POLLIN, 0 } };
+            if (poll(pf, 2, wait > 100 ? 100 : wait) <= 0) continue;
+            if (!pf[0].revents) return TG_UI_NONE;
             char ch;
             if (read(0, &ch, 1) != 1) return TG_UI_EXIT;
             if (ch != '\n') { if (len < sizeof line - 1) line[len++] = ch; continue; }
@@ -1407,7 +1437,11 @@ int tg_ui_key(tg_ui *ui, int timeout_ms) {
     return k;
 }
 
+void tg_ui_wake(tg_ui *ui, int fd) { ui->wake = fd < 0 ? 0 : fd + 1; }
+
 int tg_ui_held(tg_ui *ui) { ui->holds = 1; return ui->held; }
+
+int64_t tg_ui_pressed_us(const tg_ui *ui) { return ui->pressed_us; }
 
 void tg_ui_key_sound(tg_ui *ui, int k) {
     if (ui->key_sounds && k >= TG_UI_UP && k <= TG_UI_BACK) {

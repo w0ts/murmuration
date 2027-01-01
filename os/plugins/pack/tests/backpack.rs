@@ -17,7 +17,7 @@ use tg_core::Phase;
 /// It has "changed the driver" while the file `changed` is there.
 const PROGRAM: &str = r#"#!/bin/sh
 echo "$1" >> "$TG_RUN_DIR/calls"
-if [ "$1" = down ]; then rm -f "$TG_RUN_DIR/changed"; exit; fi
+if [ "$1" = down ]; then rm -f "$TG_RUN_DIR/changed"; exit $(cat "$TG_RUN_DIR/down" 2>/dev/null || echo 0); fi
 echo $$ > "$TG_RUN_DIR/pid"
 touch "$TG_RUN_DIR/changed"
 trap 'rm "$TG_RUN_DIR/changed"; exit $(cat "$TG_RUN_DIR/code" 2>/dev/null || echo 0)' TERM
@@ -27,6 +27,7 @@ while :; do
     sleep 0.03
 done
 "#;
+const CHECK: &str = "Check bind phrase and radio setting Backpack > Telemetry > ESPNOW";
 const LISTENS: &str = "status green|Waiting|No radio yet\nlistens 1\n";
 
 struct Radio(Bench);
@@ -75,6 +76,10 @@ impl Radio {
         let rows = all.page.rows.iter();
         rows.map(|r| format!("{}: {}", r.label, r.value)).collect()
     }
+    fn note(&self) -> String {
+        let all = self.0.core.view().find(|p| p.id == "backpack").unwrap();
+        all.page.note.clone()
+    }
     fn settings(&self) -> PathBuf {
         self.0.dir.join("data/backpack/settings")
     }
@@ -115,6 +120,16 @@ fn network_comes_after_it_and_both_stay() {
     r.0.until("told", |_| {
         fs::read_to_string(&calls).unwrap().contains("recenter")
     });
+}
+
+#[test]
+fn it_says_that_it_only_listens() {
+    let mut r = Radio::new("bp-mute");
+    r.starts();
+    r.says(&format!("{LISTENS}head waits\nsends 0\n"));
+    r.is("No radio yet");
+    r.0.until("told", |b| b.status("backpack").detail == "Receive only");
+    assert!(r.rows().contains(&"Head tracking: Not available".into()));
 }
 
 #[test]
@@ -199,20 +214,42 @@ fn another_phrase_restarts_both_once_and_then_only_a_press() {
     phrase(&mut r, "a third");
     r.says(BUSY);
     r.nothing_restarts(2);
+    assert_eq!(r.note(), "Automatic Network restart: once in 10 min");
     r.0.core.press("backpack", "restart_network");
     r.both_again(3);
+    assert_eq!(r.note(), CHECK);
+}
+
+/// The program comes back beside a Network that runs. While it waits for that nothing is restarted, not even for a new phrase.
+#[test]
+fn it_comes_back_beside_network_by_itself() {
+    let mut r = Radio::both("bp-beside");
+    for phrase in ["another", "a third", "a fourth"] {
+        r.0.core.set("backpack", "bind_phrase", phrase).unwrap();
+        r.says("listens 0\nstatus amber|Not listening|Wi-Fi connecting\n");
+        r.is("Not listening");
+        assert_eq!(r.0.status("backpack").detail, "Wi-Fi connecting");
+        r.0.until("the page", |b| {
+            b.core
+                .view()
+                .any(|p| p.page.rows.iter().any(|row| row.value == "Not listening"))
+        });
+        r.listens();
+    }
+    assert_eq!((r.runs(), r.0.phase("network")), (1, Phase::On));
 }
 
 /// Somebody may be using the Wi-Fi, and a fault would come again without end.
 #[test]
 fn a_fault_or_a_drone_restarts_nothing_by_itself() {
     let mut r = Radio::both("bp-lost");
-    for why in ["The Wi-Fi was lost", "DJI drone connected"] {
+    for why in ["Wi-Fi fault", "DJI drone connected"] {
         r.says(&format!("listens 0\nstatus amber|Not listening|{why}\n"));
         r.is("Not listening");
         r.says(BUSY);
         r.is("Wi-Fi in use");
         r.nothing_restarts(1);
+        assert_eq!(r.note(), "", "nobody asked for one");
     }
     // not with a drone there, also when it is pressed
     let link = r.0.dir.join("data/tinkerglass/run/radio/dji");
@@ -253,6 +290,27 @@ fn what_the_radio_wants_goes_to_home() {
 }
 
 #[test]
+fn whether_the_drone_is_armed_goes_to_home() {
+    let mut r = Radio::new("bp-arm");
+    r.starts();
+    let file = r.0.dir.join("data/tinkerglass/run/radio/backpack.arm");
+    let read = || fs::read_to_string(&file).unwrap_or_default();
+    r.says(&format!("{LISTENS}arm none\n"));
+    r.0.until("nothing said", |_| read().contains("\narmed=-1\nat=0\n"));
+    assert!(read().starts_with("boot=abc\npid="));
+    r.says("arm 0 1 0\n");
+    r.0.until("disarmed", |_| read().contains("\narmed=0\n"));
+    r.says("arm 1 2 0\n");
+    r.0.until("armed", |_| read().contains("\narmed=1\n"));
+    r.0.core.set("backpack", "bind_phrase", "").unwrap();
+    r.0.until("no phrase", |_| !file.exists());
+    r.0.core.set("backpack", "bind_phrase", "made up").unwrap();
+    r.0.until("again", |_| file.exists());
+    r.0.off("backpack");
+    assert!(!file.exists());
+}
+
+#[test]
 fn what_it_leaves_is_given_back() {
     let mut r = Radio::new("bp-back");
     r.starts();
@@ -270,6 +328,20 @@ fn what_it_leaves_is_given_back() {
     let (changed, settings) = (r.own("changed"), r.settings());
     r.0.until("cleared", |_| !changed.exists() && !settings.exists());
     assert!(r.read("calls").ends_with("down\n"));
+    r.starts();
+    r.0.off("backpack");
+}
+
+#[test]
+fn what_could_not_be_given_back_is_said() {
+    let mut r = Radio::new("bp-stuck");
+    r.starts();
+    fs::write(r.own("down"), "3").unwrap();
+    let pid = r.read("pid");
+    let ended = Command::new("kill").args(["-9", pid.trim()]).status();
+    assert!(ended.unwrap().success());
+    r.0.fails("backpack", plugin_backpack::RESTART);
+    fs::remove_file(r.own("down")).unwrap();
     r.starts();
     r.0.off("backpack");
 }

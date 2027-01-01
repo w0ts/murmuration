@@ -142,6 +142,20 @@ describe("run in RAM", () => {
     }
   });
 
+  test("a detached start: \"started\" comes when run is in RAM, so a stop right after it is found there", async () => {
+    const r = root();
+    put(r, "stop.req", "stop\n");
+    const res = tgd(withEnv(r, { TG_TEST_SETTLE_MS: "20000", TG_TEST_STOCK_AGE_MS: "300" }), "start", "--detach");
+    assert.equal(res.detached, true);
+    assert.ok(inRam(r));
+    assert.doesNotMatch(log(r), /run stays on flash/);
+    assert.equal(existsSync(join(r.dir, RUN, "stop.req")), false, "the old one is gone");
+    assert.match(tgd(r, "start", "--detach").line, /^already running/);
+    assert.equal(tgd(r, "stop").ok, true);
+    assert.match(log(r), /stop requested before the stock UI was stopped/);
+    assert.equal(read(r, "ui.log"), "", "ours never ran");
+  });
+
   test("uninstall takes it off", async () => {
     const r = root();
     const c = session(r, "boot");

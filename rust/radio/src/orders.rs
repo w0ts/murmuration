@@ -47,13 +47,16 @@ struct World {
     now: i64,
     disk: Disk,
     disk_fails: bool,
+    /// It breaks off in the middle of a "none"
+    disk_halves: bool,
     rx: [Receiver; 2],
     armed: bool,
     hidden: Hidden,
     link: Link,
     /// As it was at the last choice
     then: Link,
-    reason: Option<(u32, usize)>,
+    /// true: only another channel is refused
+    reason: Option<(u32, usize, bool)>,
     home: Option<Switch>,
     /// From one to the other without DJI's firmware: switched on, and what the file says of it
     quick: bool,
@@ -83,7 +86,9 @@ enum Event {
     Dies(usize),
     Restored(usize),
     SaysWhy(usize),
+    Refuses(usize),
     DiskFails,
+    DiskHalves,
     DiskWorks,
     WantDamaged,
     HomeDies,
@@ -108,6 +113,7 @@ impl World {
             now: 1_000_000,
             disk: Disk::Nothing,
             disk_fails: false,
+            disk_halves: false,
             rx: [rx; 2],
             armed: false,
             hidden: Hidden::Nothing,
@@ -146,7 +152,7 @@ impl World {
         Look {
             places: vec![place(0), place(1)],
             flying: of(self.armed, self.hidden == Hidden::Flying),
-            reason: self.reason.map(|(seq, i)| Reason { seq, rx: Rx(i), text: "why".into() }),
+            reason: self.reason.map(|(seq, i, stays)| Reason { seq, rx: Rx(i), stays, text: "why".into() }),
             left: None,
             link: self.link,
             now: self.now,
@@ -177,16 +183,22 @@ impl World {
             }
         } else if let Some((seq, i, _)) = before {
             let holds = matches!(self.rx[i].runs, Runs::Yes | Runs::Hangs);
-            assert!(!holds || user || self.armed || self.reason == Some((seq, i)), "4: taken from one that runs");
+            assert!(!holds || user || self.armed || self.reason == Some((seq, i, false)), "4: taken from one that runs");
         }
-        if !self.disk_fails {
+        if self.disk_halves && want.to.is_none() {
+            (self.disk, self.next) = (Disk::Half { seq: want.seq }, None);
+            self.home = Some(pending.begun());
+            return;
+        }
+        let fails = self.disk_fails || self.disk_halves;
+        if !fails {
             if pending.request().forgets_the_end() {
                 self.reason = None;
             }
             self.next = pending.request().next().map(|rx| rx.0).filter(|_| self.quick);
             self.disk = Disk::Whole(want);
         }
-        self.home = Some(pending.answered(!self.disk_fails));
+        self.home = Some(pending.answered(!fails));
     }
 
     fn step(&mut self, step: Step, because: Event) {
@@ -198,10 +210,14 @@ impl World {
 
     /// radio_obey_step() in the receivers
     fn obeys(&mut self, i: usize) {
+        // not whole: the last one stands (radio_wanted_now), and one that has read none yet does nothing
+        if !matches!(self.disk, Disk::Whole(_)) {
+            return;
+        }
         let wanted = self.named().filter(|w| w.1 == i);
         // radio_between_step(): nobody comes any more, or the next one has said why it cannot
         let (straight_on, comes) = (self.next.is_some_and(|n| n != i), self.next.or(self.named().map(|n| n.1)).is_some());
-        let gave_up = self.named().is_some_and(|n| self.reason == Some((n.0, n.1)));
+        let gave_up = self.named().is_some_and(|n| self.reason == Some((n.0, n.1, false)));
         if self.rx[i].runs == Runs::Between && (!comes || gave_up) {
             self.rx[i].runs = Runs::No;
         }
@@ -306,10 +322,18 @@ impl World {
                 if named != i || !matches!(runs(self, i), Runs::Coming(_) | Runs::Yes) || self.reason.is_some() {
                     return false;
                 }
-                self.reason = Some((seq, i));
+                self.reason = Some((seq, i, false));
+            }
+            Refuses(i) => {
+                let Some((seq, named, _)) = self.named() else { return false };
+                if named != i || runs(self, i) != Runs::Yes || self.rx[i].served != seq || self.reason.is_some() {
+                    return false;
+                }
+                self.reason = Some((seq, i, true));
             }
             DiskFails => self.disk_fails = true,
-            DiskWorks => self.disk_fails = false,
+            DiskHalves => self.disk_halves = true,
+            DiskWorks => (self.disk_fails, self.disk_halves) = (false, false),
             WantDamaged => (self.disk, self.next) = (Disk::Damaged, None),
             HomeDies => self.home = None,
             HomeStarts if self.home.is_none() => {
@@ -344,11 +368,15 @@ impl World {
         });
         let disk = match &self.disk {
             Disk::Whole(w) => format!("{:?} {} {}", w.to, w.up, last == w.seq),
+            Disk::Half { seq } => format!("half {}", last == *seq),
             other => format!("{other:?}"),
         };
         let home = self.home.as_ref().map(|h| h.key(self.now));
-        let reason = self.reason.map(|(seq, i)| (number(seq), i));
-        format!("{disk} {} {:?} {rx:?} {} {:?} {:?} {reason:?} {home:?} {:?}", self.disk_fails, self.then, self.armed, self.hidden, self.link, self.next)
+        let reason = self.reason.map(|(seq, i, stays)| (number(seq), i, stays));
+        format!(
+            "{disk} {} {} {:?} {rx:?} {} {:?} {:?} {reason:?} {home:?} {:?}",
+            self.disk_fails, self.disk_halves, self.then, self.armed, self.hidden, self.link, self.next
+        )
     }
 
     /// 5: once disk and receivers behave, a few rounds later something runs or nothing does, and nothing is owed
@@ -372,13 +400,17 @@ impl World {
             w.apply(Calm);
         }
         w.apply(Late);
+        w.apply(Obeys(0));
+        w.apply(Obeys(1));
         w.apply(Round);
         let home = w.home.as_ref().unwrap();
         assert!(matches!(home.phase(), Phase::Off | Phase::Up | Phase::Failed) && !home.owes(), "5: does not settle: {w:?}");
-        assert!(home.phase() != Phase::Up || w.named().is_some_and(|n| n.2), "5: it does not say that it runs: {w:?}");
+        // a file that others have damaged, before the receiver has read the last request: the user's next word ends what runs
+        let unknown = w.disk == Disk::Damaged;
+        assert!(unknown || home.phase() != Phase::Up || w.named().is_some_and(|n| n.2), "5: it does not say that it runs: {w:?}");
         assert!(w.rx.iter().all(|r| r.runs != Runs::Between), "10: the radio stays without DJI's firmware: {w:?}");
         let running = w.rx.iter().filter(|r| r.runs.has_radio()).count();
-        assert!((running == 1) == (home.phase() == Phase::Up), "5: Home does not know what runs: {w:?}");
+        assert!(unknown || (running == 1) == (home.phase() == Phase::Up), "5: Home does not know what runs: {w:?}");
     }
 }
 
@@ -517,6 +549,40 @@ fn an_aircraft_in_between() {
         w.apply(Obeys(0));
         assert_eq!(w.rx[0].runs, Runs::No, "{came:?}");
     }
+}
+
+/// Another channel is refused, and the disk fails meanwhile
+#[test]
+fn a_refused_change() {
+    let n = with(&[Choose(0, "R2", Because::ReceiverHadIt), Refuses(0), DiskFails, DiskWorks, DjiUiStarts]);
+    println!("a refused change: {n} states");
+    let mut w = World::new(false);
+    for e in [Choose(0, "R1", Because::UserSaid), Round, Calm, Round, Obeys(0), Comes(0), Round, Choose(0, "R2", Because::ReceiverHadIt), Obeys(0), Round] {
+        w.apply(e);
+    }
+    let on = |w: &World| {
+        (w.named(), w.home.as_ref().and_then(|h| h.target()).map(|t| t.channel.name().to_owned()), w.home.as_ref().and_then(|h| h.refused()).is_some())
+    };
+    let asked = w.named().unwrap().0;
+    for e in [Refuses(0), DiskFails, Round, Round] {
+        w.apply(e);
+    }
+    assert_eq!(on(&w), (Some((asked, 0, true)), Some("R1".into()), true), "the last whole one stays");
+    w.apply(DiskWorks);
+    w.apply(Round);
+    assert_eq!(on(&w), (Some((asked + 1, 0, true)), Some("R1".into()), true));
+    w.apply(Obeys(0));
+    w.apply(Round);
+    assert_eq!((w.named(), w.rx[0].runs), (Some((asked + 1, 0, true)), Runs::Yes), "once");
+}
+
+/// "None" breaks off in the middle, over and over, and Home dies meanwhile
+#[test]
+fn a_none_by_halves() {
+    let n = with(&[DiskHalves, DiskWorks, DjiUiStarts, SaysWhy(0)]);
+    println!("a none by halves: {n} states");
+    let n = all_orders(&[&USUAL[..], &[DiskHalves, DiskWorks]].concat(), true);
+    println!("a none by halves, straight on: {n} states");
 }
 
 #[test]

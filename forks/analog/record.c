@@ -40,6 +40,7 @@
 #include "movtime.h"
 #include "record.h"
 #include "stock_ui.h"
+#include "recorder_end.h"
 #include "recorder_move.h"
 #include "tg_analog_contract.h"
 #include "tg_sym.h"
@@ -68,6 +69,8 @@ typedef struct {
 #define REC_PARAM_FPS (1u << 6)
 enum { RM_HANDLE = 0x18, RM_ID = 0x2c };        /* RecordManager: its media_recorder handle and record id */
 #define RATE_TRIES 3
+#define STOP_ASIDE_MS 100               /* so long the worker waits for a stop with the picture gone */
+#define STOP_TRIES 20                   /* rounds (5 s) a stop that DJI refuses is tried again once the picture goes */
 #define RATE_PAUSE 40                   /* rounds (10 s) between tries after that many failed */
 
 /* Under g_rate: a start's thread sets the rate, the worker gives it back */
@@ -205,6 +208,7 @@ static struct {
     unsigned dispatching;               /* admitted analog starts still inside setup or DJI */
     int64_t pending;                    /* a successful start awaiting recorder state, monotonic ns */
     int standard;                       /* RECORD_NTSC, RECORD_PAL or 0, from the worker */
+    int ended;                          /* record_end(): the picture goes */
 } F;
 static double g_field;                  /* worker only */
 static char g_last[64];                 /* worker only: the last file that is not the next recording's */
@@ -360,6 +364,10 @@ int record_home(int analog, const char *status)
 
 int record_is_homes(void) { return recorder_homes(&g_move.use) != NULL; }
 
+static void stop_ours(void);
+static recorder_closer g_closer = { .stop = stop_ours };       /* record_end() */
+static int64_t g_kept;                  /* Record was pressed while the receiver starts again: ms, 0: not */
+
 static int state(void) { return R.get ? state_of(R.get()) : IDLE; }
 static int runs_own(void) { int s = state(); return s == STARTING || s == RECORDING; }
 int record_runs(void)
@@ -397,7 +405,7 @@ static void capture_step(void *rm, int analog)
     const int s = state_of(rm);         /* before the lock, as in rate_step */
     pthread_mutex_lock(&g_rate);
     if (g_full_pause > 0) g_full_pause--;
-    else if (g_full && (!analog || (s == IDLE && !start_pending()))) {
+    else if (g_full && !(F_GET(F.ended) && (s == STOPPING || F_GET(g_ours))) && (!analog || (s == IDLE && !start_pending()))) {   /* a file that is closed gets its last pictures */
         const int r = capture_full(0);
         if (r == CAPTURE_LATER) g_full_pause = RATE_PAUSE;
         else { F_SET(g_full, 0); g_full_ours = 0; }
@@ -484,9 +492,32 @@ int record_active(void)
     return asked || start_pending() || record_runs();
 }
 
+/* Record while the old file is still being closed, or the receiver that is ending was chosen again: kept until it can begin. The next press takes
+ * it back */
+static int press_kept(int trigger, int long_press)
+{
+    if (record_wanted(trigger, long_press, 0) < 0 || (F_GET(F.ended) && !radio_is_wanted(HOME_ME))) return 1;      /* the pilot leaves */
+    const int on = !F_GET(g_kept) && F_GET(g_ask) != REC_ASK_START;
+    F_SET(g_ask, REC_ASK_NONE);
+    F_SET(g_kept, on ? recorder_end_now() : 0);
+    TG_LOG(H, TG_INFO, "recording: %s", on ? "begins as soon as it can" : "not begun after all");
+    return 1;
+}
+
+static void kept_step(void)
+{
+    const int64_t at = __atomic_exchange_n(&g_kept, 0, __ATOMIC_ACQ_REL);
+    if (!at) return;
+    if (recorder_end_now() - at > RECORDER_KEPT_MS) { TG_LOG(H, TG_WARN, "recording: not begun, the picture came too late"); return; }
+    F_SET(g_auto, AUTO_OUT);
+    F_SET(g_ask_at, now_ns(CLOCK_MONOTONIC));
+    F_SET(g_ask, REC_ASK_START);
+}
+
 int record_press(int trigger, int long_press)
 {
     if (!R.get || !own()) return 0;
+    if (F_GET(F.ended) || recorder_closes(&g_closer)) return press_kept(trigger, long_press);
     void *rm = R.get();
     const int s = state_of(rm);
     const int want = s == STOPPING ? -1 : record_wanted(trigger, long_press, s == STARTING || s == RECORDING);
@@ -514,6 +545,7 @@ int record_press(int trigger, int long_press)
 static int ask_done(int ask)
 {
     if (!R.get || !own()) return 1;
+    if (recorder_closes(&g_closer)) return 0;
     void *rm = R.get();
     if (!rm) return 1;
     const int starting = start_pending();       /* before the state: a start that is over by then shows in it */
@@ -542,7 +574,7 @@ static void ask_apply(void *arg)
 
 void record_request(int ask)
 {
-    if (ask == REC_ASK_NONE) return;
+    if (ask == REC_ASK_NONE || F_GET(F.ended)) return;
     if (recorder_homes(&g_move.use)) {
         if (recorder_ask(H, HOME_ME, ask == REC_ASK_START) != 0) TG_LOG(H, TG_WARN, "recording: the home screen does not take what another mod asks for");
         return;
@@ -711,21 +743,72 @@ static void retime_step(void *rm)
     }
 }
 
+/* The recorder was idle while its stop had not come back: what runs after that is DJI's own */
+static int g_over;
+
+/* What runs is ours, and the picture goes. By the worker, or on record_end()'s thread */
+static void stop_ours(void)
+{
+    static int refused;
+    F_SET(g_over, 0);
+    if (!__atomic_exchange_n(&g_ours, 0, __ATOMIC_ACQ_REL) || !runs_own()) return;
+    const int64_t from = now_ns(CLOCK_MONOTONIC);
+    const int r = R.stop(R.get());
+    const int64_t t = now_ns(CLOCK_MONOTONIC);
+    if (r == 0 && t - from > RECORDER_SLOW_MS * 1000000LL) F_SET(F.armed, 0);      /* its files keep DJI's times */
+    if (r == 0) F_SET(F.t1, t);
+    refused = r ? refused + 1 : 0;
+    if (r && refused < STOP_TRIES && !F_GET(g_over)) F_SET(g_ours, 1);        /* again next round: nobody else would end it */
+    else refused = 0;
+    TG_LOG(H, r ? TG_WARN : TG_INFO, "recording: stopped with analog: %d, after %d ms", r, (int)((t - from) / 1000000));
+}
+
+/* The picture has gone already. The worker starts the next one, so it does not wait for a card that hangs either; most stops are back at
+ * once. 1: DJI's recorder has not answered yet */
+static int stop_aside(void)
+{
+    if (recorder_close(&g_closer) != 0) stop_ours();        /* no thread for it */
+    for (int ms = 0; ms < STOP_ASIDE_MS && recorder_closes(&g_closer); ms++) usleep(1000);
+    return recorder_closes(&g_closer);
+}
+
+/* A start of ours that does not show yet: record_step() comes back for it */
+static int start_hides(void) { return start_pending() && state() == IDLE; }
+
+void record_end(int ms)
+{
+    const int homes = record_is_homes();
+    F_SET(F.ended, 1);
+    F_SET(g_ask, REC_ASK_NONE);
+    F_SET(g_kept, 0);
+    pthread_mutex_lock(&g_rate);
+    F_SET(M.until, 0);
+    pthread_mutex_unlock(&g_rate);
+    (void)record_home(0, NULL);             /* the home screen's recorder stops its own */
+    if (!recorder_closes(&g_closer)) {
+        if (!homes && start_hides()) return;
+        if (F_GET(g_ours)) {
+            if (recorder_close(&g_closer) != 0) { TG_LOG(H, TG_WARN, "recording: the picture goes before its file is closed"); return; }
+        } else if (!homes && state() != STOPPING) return;
+    }
+    recorder_end_wait(H, &g_closer, state, IDLE, ms);
+}
+
 void record_step(int analog, const char *status)
 {
+    if (analog) { F_SET(F.ended, 0); kept_step(); }
     if (analog && recorder_homes(&g_move.use)) return;      /* DJI's recorder is the home screen's */
     /* Retire our stop before any source calls can let a subsequent O4 clip start. */
-    if (!analog && __atomic_exchange_n(&g_ours, 0, __ATOMIC_ACQ_REL) && runs_own()) {
-        const int r = R.stop(R.get());
-        if (r == 0) F_SET(F.t1, now_ns(CLOCK_MONOTONIC));
-        TG_LOG(H, TG_INFO, "recording: stopped with analog: %d", r);
-    }
+    int closes = recorder_closes(&g_closer);
+    if (!analog && !closes && F_GET(g_ours) && !start_hides()) closes = stop_aside();
+    if (closes && state() == IDLE) F_SET(g_over, 1);
     void *rm = manager();
     const char *standard = status ? strstr(status, "\nstandard=") : NULL;
     const int pal = standard && !strncmp(standard, "\nstandard=PAL\n", 14);
     if (standard) g_field = pal ? REC_FIELD_PAL : REC_FIELD_NTSC;
     if (!g_field) g_field = REC_FIELD_NTSC;
     F_SET(F.standard, analog && standard ? (pal ? RECORD_PAL : RECORD_NTSC) : 0);
+    if (closes) { ask_step(analog); return; }       /* DJI's recorder has not answered: nothing of it is changed under the file */
     if (rm) rate_step(rm);
     capture_step(rm, analog);
     if (rm && F_GET(F.armed)) retime_step(rm);

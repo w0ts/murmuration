@@ -1,0 +1,40 @@
+# The third half of init's tests: a computer that stays connected and does not set USB up (here one that asks first), and goggles that hang.
+right() { if [ "$2" = "$3" ]; then echo "  ok: $1"; else echo "  FAILED: $1: '$2', expected '$3'"; fi; }
+added() { [ -L $G/configs/c.1/f11 ] && echo yes || echo no; }
+seen() { cat /sys/class/udc/$UDC/state; }
+fresh() { echo 0 > $KEPT/adds; }
+hub=$(ls -d /sys/bus/usb/devices/usb1)
+# from the next time on: 0 connected and not configured, 1 as ever
+sets_up() { echo $1 > $hub/authorized_default; }
+KEPT=/data/tinkerglass/data/usbnet; mkdir -p $KEPT /run/usbnet
+
+echo "== the computer does not set it up at first: off and on until it does"
+fresh; sets_up 0; lab serve 45 /run/usbnet > /tmp/said & L=$!
+sleep 12; right "connected, not configured" "$(seen)" default; sets_up 1; sleep 8
+right "configured" "$(seen)" configured; right "with ours" $(added) yes
+sleep 18; sets_up 0; wait $L; right "ours is out" $(added) no; right "out, not configured" "$(seen)" default
+sleep 3; sets_up 1; sleep 14; right "the script brought it back" "$(seen)" configured
+grep -E 'configured|computer back' /tmp/said; right "no mark stays" "$(ls $KEPT/in 2>/dev/null)" ""
+
+echo "== it never does with ours, then with the old ones"
+fresh; sets_up 0; lab serve 80 /run/usbnet > /tmp/said & L=$!
+sleep 37; sets_up 1; sleep 12; right "configured" "$(seen)" configured; right "without ours" $(added) no; right "no mark" "$(ls $KEPT/in 2>/dev/null)" ""
+wait $L; grep -E 'configured|computer back|no network adapter' /tmp/said
+
+echo "== it never does at all, and is said, and it comes later"
+fresh; sets_up 0; lab serve 80 /run/usbnet > /tmp/said & L=$!
+sleep 70; right "said" "$(grep -c 'computer back false' /tmp/said)" 1; right "USB is taken" "$([ -n "$(cat $G/UDC)" ] && echo yes)" yes
+for one in /sys/bus/usb/devices/1-1; do echo 1 > $one/authorized; done; sleep 2; right "said again" "$(grep -c 'computer back true' /tmp/said)" 1
+wait $L; sets_up 1; sleep 7
+
+echo "== ended by force while it is in, with a computer that does not come back: clear"
+fresh; lab serve 60 /run/usbnet > /dev/null & L=$!; sleep 9; right "in" $(added) yes; right "the mark" "$(cat $KEPT/in)" "$(cat /proc/sys/kernel/random/boot_id)"
+kill -9 $L; sets_up 0; lab clear; right "out" $(added) no; right "no mark" "$(ls $KEPT/in 2>/dev/null)" ""; sets_up 1; sleep 14; right "the script" "$(seen)" configured
+
+echo "== the goggles hung while it was in, long after the try: the mark of another start"
+fresh; echo another-start > $KEPT/in; lab serve 12 /run/usbnet > /tmp/said; right "not added" "$(grep -c 'is in USB' /tmp/said)" 0
+grep ready /tmp/said; right "the mark stays" "$(cat $KEPT/in)" another-start; lab clear; right "also after clear" "$(cat $KEPT/in)" another-start; rm $KEPT/in
+
+echo "== what the kernel said"
+dmesg | grep -iE 'warn|bug|oops|call trace|refcount|stall|unable' | head -20
+echo "== done"; poweroff -f

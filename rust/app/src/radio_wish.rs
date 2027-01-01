@@ -2,15 +2,19 @@
 //! (os/plugins/BACKPACK.md): DJI's radio is never taken; at once only for the receiver that runs, when the service says so; armed never;
 //! everything else is a question over the picture, with No first.
 
+use std::path::PathBuf;
+
 use home_pages::ask_bar;
+use home_pages::auto_record::Word;
 use home_pages::bar_recorder::trouble;
-use home_pages::channels::{part_of, Source};
+use home_pages::channels::Source;
 use home_pages::fleet::Craft;
 use home_pages::home::{Place, Wish};
 use home_pages::kit::TEXT;
-use home_pages::radio_wish::{channel_at, Want, What, Wishes};
+use home_pages::radio_wish::{self, channel_at, Want, What, Wishes};
 use home_pages::receive::Doing;
 use home_pages::recorder::card_free;
+use home_pages::start_on;
 use home_radio::Phase;
 use home_ui::{child, tg, Canvas, Key};
 
@@ -31,12 +35,14 @@ struct Question {
     from: Place,
     to: Craft,
     mhz: i32,
-    /// None runs: Analog is started for it
+    /// None runs: Analog is started for it, or the one that scans
     starts: bool,
 }
 
 pub(crate) struct RadioWishes {
     next: i64,
+    folder: PathBuf,
+    boot: String,
     channel: Wishes,
     record: Wishes,
     /// It waits until the user is back on the picture or the first page
@@ -47,8 +53,15 @@ pub(crate) struct RadioWishes {
 impl RadioWishes {
     pub(crate) fn new(places: &Places) -> Self {
         let boot = std::fs::read_to_string(&places.boot).unwrap_or_default();
-        let new = |what| Wishes::new(what, places.root.join("run/radio"), boot.trim());
-        Self { next: 0, channel: new(What::Channel), record: new(What::Record), waiting: None, question: None }
+        let (folder, boot) = (places.root.join("run/radio"), boot.trim().to_owned());
+        let new = |what| Wishes::new(what, folder.clone(), &boot);
+        let (channel, record) = (new(What::Channel), new(What::Record));
+        Self { next: 0, folder, boot, channel, record, waiting: None, question: None }
+    }
+
+    /// Armed or not, by the flight controller
+    pub(crate) fn telemetry(&self, now: i64, down: i64) -> Option<Word> {
+        radio_wish::telemetry(&self.folder, &self.boot, now, &child::is_there, down)
     }
 }
 
@@ -56,6 +69,8 @@ impl RadioWishes {
 enum Then {
     No(String),
     Tune(Craft),
+    /// Out of a scan
+    Start(Craft),
     Ask(Question),
 }
 
@@ -72,6 +87,7 @@ impl App {
             match self.channel_wanted(mhz, &name, &receiver, ask) {
                 Then::No(why) => self.channel_said(&why),
                 Then::Tune(to) => self.tune_for_radio(to),
+                Then::Start(to) => self.start_for_radio(to),
                 Then::Ask(question) => self.radio_wishes.waiting = Some((question, self.now + WAITS_MS)),
             }
         }
@@ -91,18 +107,34 @@ impl App {
         }
     }
 
+    /// Read this moment: the word may have come together with the wish. Not known is no "armed" (armed.rs)
+    fn is_surely_armed(&mut self) -> bool {
+        self.look_at_backpack();
+        self.is_any_armed()
+    }
+
     fn channel_wanted(&mut self, mhz: i32, name: &str, receiver: &str, ask: bool) -> Then {
-        if self.says_armed() {
+        if self.is_surely_armed() {
             return Then::No("Drone armed".into());
         }
         let shown = if name.is_empty() { format!("{mhz} MHz") } else { name.into() };
         let question = |to, starts| Then::Ask(Question { since: 0, from: Place::Home, to, mhz, starts });
+        if let Some(source) = self.scanned() {
+            if self.receive.lost_one() {
+                return Then::No("DJI drone lost".into());
+            }
+            let name_of = source.about();
+            let Some(label) = channel_at(source, mhz, name) else { return Then::No(format!("{}: no channel {shown}", name_of.name)) };
+            let to = Craft { source, channel: label.into(), ..Craft::default() };
+            return if !ask && receiver == name_of.id { Then::Start(to) } else { question(to, true) };
+        }
         if !self.receive.receives() {
             if let Some(why) = self.why_none_starts() {
                 return Then::No(why.into());
             }
-            let Some(label) = channel_at(Source::Analog, mhz, name) else { return Then::No(format!("Analog: no channel {shown}")) };
-            return question(Craft { source: Source::Analog, channel: label.into(), ..Craft::default() }, true);
+            let analog = Craft { source: Source::Analog, ..Craft::default() };
+            let Some(label) = channel_at(Source::Analog, mhz, name) else { return Then::No(format!("{}: no channel {shown}", analog.receiver())) };
+            return question(Craft { channel: label.into(), ..analog }, true);
         }
         if !self.runs_in_order() {
             return Then::No("Receiver busy".into());
@@ -112,7 +144,7 @@ impl App {
         }
         let running = self.receive.running.clone();
         let Some(label) = channel_at(running.source, mhz, name) else {
-            return Then::No(format!("{}: no channel {shown}", running.source.about().name));
+            return Then::No(format!("{}: no channel {shown}", running.receiver()));
         };
         if running.source.mhz(&running.channel) == Some(mhz) {
             return Then::No(format!("{} already set", running.channel));
@@ -124,6 +156,17 @@ impl App {
         } else {
             question(to, false)
         }
+    }
+
+    /// The receiver whose channels are open with a scan: the radio's channel is as good as a choice there
+    fn scanned(&self) -> Option<Source> {
+        let scans = self.receive.doing == Doing::Scanning && matches!(self.place, Place::Channel | Place::VtxAsk) && self.craft.is_none();
+        Some(self.receiver).filter(|source| scans && start_on::is_for(*source))
+    }
+
+    fn start_for_radio(&mut self, to: Craft) {
+        self.channel_said(&format!("{} {} starting", to.receiver(), to.channel));
+        self.grant(Wish::Start(to));
     }
 
     /// For what takes the radio from DJI. The start asks again by its own rules
@@ -155,7 +198,7 @@ impl App {
         if !self.receive.receives() || !self.runs_in_order() {
             return "No receiver for recording".into();
         }
-        let none = self.parts.find(part_of(&self.engine)).and_then(|p| p.field(FORMAT.0)).is_some_and(|f| f.value == FORMAT.1);
+        let none = self.parts.find(&self.engine).and_then(|p| p.field(FORMAT.0)).is_some_and(|f| f.value == FORMAT.1);
         match self.auto_record.recorder.records(&self.engine) {
             _ if none => return "Recording format: Off".into(),
             None => return "Recorder not available".into(),
@@ -182,13 +225,14 @@ impl App {
     /// It lies over the picture or the first page, never over a page that is being used
     fn may_ask(&self) -> bool {
         let is_seen = self.program.is_none() && !self.cover.away && self.cover.over.is_none();
-        is_seen && matches!(self.place, Place::Live | Place::Bar | Place::Home) && !self.search.is_open() && self.pressed.is_none()
+        let fits = matches!(self.place, Place::Live | Place::Bar | Place::Home) || self.place == Place::Channel && self.scanned().is_some();
+        is_seen && fits && !self.is_covered_page() && !self.press_waits()
     }
 
     fn question_tick(&mut self) {
         if let Some((question, until)) = self.radio_wishes.waiting.take() {
             if self.may_ask() && self.still_fits(&question) {
-                let from = if self.place == Place::Home { Place::Home } else { Place::Live };
+                let from = if matches!(self.place, Place::Home | Place::Channel) { self.place } else { Place::Live };
                 self.channel_said(&format!("{}: question on goggles", question.to.channel));
                 self.radio_wishes.question = Some(Question { since: self.now, from, ..question });
                 self.go(Place::VtxAsk, 0);
@@ -207,8 +251,10 @@ impl App {
 
     /// Looked at again until the press
     fn still_fits(&mut self, q: &Question) -> bool {
-        if self.says_armed() {
+        if self.is_surely_armed() {
             false
+        } else if let Some(source) = self.scanned() {
+            q.starts && source == q.to.source && !self.receive.lost_one()
         } else if q.starts {
             !self.receive.receives() && self.why_none_starts().is_none()
         } else {
@@ -222,7 +268,7 @@ impl App {
         if self.place == Place::VtxAsk {
             let from = question.as_ref().map_or(Place::Home, |q| q.from);
             let gone = from == Place::Live && !self.receive.receives();
-            self.go(if gone { Place::Home } else { from }, 0);
+            self.go(if gone { Place::Home } else { from }, if from == Place::Channel { -1 } else { 0 });
         }
         question
     }
@@ -240,8 +286,7 @@ impl App {
         }
         self.close_question();
         if question.starts {
-            self.channel_said(&format!("Analog {} starting", question.to.channel));
-            self.grant(Wish::Start(question.to));
+            self.start_for_radio(question.to);
         } else {
             self.tune_for_radio(question.to);
         }
@@ -263,7 +308,7 @@ impl App {
     pub(crate) fn vtx_ask_draw(&self, c: &mut impl Canvas) {
         let Some(q) = &self.radio_wishes.question else { return };
         let title = format!("{} ({} MHz) from radio?", q.to.channel, q.mhz);
-        let name = q.to.source.about().name;
+        let name = q.to.receiver();
         let (sub, yes) = if q.starts {
             (format!("{name} start. Drone on the ground only"), "Start")
         } else {

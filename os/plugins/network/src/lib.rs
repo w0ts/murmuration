@@ -2,8 +2,11 @@
 //!
 //! DJI's own Wi-Fi uses the same radio. While that is on, this refuses to start and touches nothing.
 
+mod again;
 mod air;
 mod band;
+mod channel;
+mod clock;
 pub mod command;
 mod control;
 mod ear;
@@ -17,11 +20,12 @@ mod neighbours;
 mod own;
 mod run;
 mod settings;
+mod sntp;
 mod system;
 mod video;
 
 use std::marker::PhantomData;
-use std::net::SocketAddrV4;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
@@ -29,6 +33,7 @@ use std::time::{Duration, Instant};
 
 use tg_plugin::{name, Core, Info, Need, Network, Page, Plugin, Result, Row, Tone};
 
+use clock::{Clock, Way};
 use known::Note;
 use link::{Event, Worker};
 use names::Named;
@@ -49,8 +54,12 @@ pub struct Places {
     pub patience: Duration,
     /// From the end of a video until 5 GHz comes back.
     pub calm: Duration,
+    /// Before the link is made anew when its program ended by itself: longer than DJI's software takes to load the Wi-Fi driver again.
+    pub again: Duration,
     /// Where the goggles answer to their names.
     pub group: SocketAddrV4,
+    /// Two that know the time.
+    pub time: [SocketAddrV4; 2],
 }
 
 pub trait Place {
@@ -66,8 +75,10 @@ impl Place for Goggles {
             root: "/".into(),
             poll: Duration::from_secs(1),
             patience: Duration::from_secs(20),
-            calm: Duration::from_secs(300),
+            calm: Duration::from_secs(60),
+            again: Duration::from_secs(5),
             group: tg_nearby::announce::GROUP,
+            time: clock::SERVERS,
         }
     }
 }
@@ -82,9 +93,16 @@ pub struct Wifi<P = Goggles> {
     up: Option<Network>,
     /// The name of that network, when it was joined.
     up_name: String,
+    /// Of that network.
+    router: Option<Ipv4Addr>,
+    clock: Clock,
+    /// The clock's minute on the page.
+    minute: i64,
     /// The network it is on, when it joins one.
     joined: String,
     notes: Vec<Note>,
+    /// A network is only on 5 GHz, which the user left out: a row allows it.
+    may_allow: bool,
     /// Of the link, without the known networks.
     page: Page,
     /// It runs with an older list of networks. The new one counts when this connection ends.
@@ -109,6 +127,7 @@ impl Running {
             root,
             poll,
             patience,
+            again,
             ..
         } = P::find(&folder);
         let (tell, events) = mpsc::channel();
@@ -124,6 +143,7 @@ impl Running {
             now,
             poll,
             patience,
+            again,
             video,
             tell,
         };
@@ -168,7 +188,6 @@ impl<P: Place> Plugin for Wifi<P> {
     fn start(core: &mut Core) -> Result<Self> {
         let link = read(core)?;
         let video = Video::new(P::find(core.folder()).calm);
-        video.want(core.setting(known::VIDEO) == "on");
         let running = Running::start::<P>(core, link.clone(), None, video.clone())?;
         Ok(Wifi {
             named: Named::default(),
@@ -177,8 +196,12 @@ impl<P: Place> Plugin for Wifi<P> {
             changed: None,
             up: None,
             up_name: String::new(),
+            router: None,
+            clock: Clock::new(core.folder()),
+            minute: clock::minute(),
             joined: String::new(),
             notes: vec![],
+            may_allow: false,
             page: Page::default(),
             older: false,
             now: None,
@@ -197,16 +220,25 @@ impl<P: Place> Plugin for Wifi<P> {
                     self.show(core);
                 }
                 Event::Joined(name, notes) => {
-                    (self.joined, self.notes) = (name, notes);
+                    (self.joined, self.notes, self.may_allow) = (name, notes, false);
                     self.show(core);
                 }
                 Event::Waits(waits) => self.wait(core, waits),
                 // the others may have got other numbers meanwhile
-                Event::Lost | Event::Nothing(..) if self.older => return self.restart(core),
-                Event::Nothing(why, notes) => self.nothing(core, &why, notes),
+                Event::Lost | Event::Nothing(..) | Event::Only(..) if self.older => {
+                    return self.restart(core)
+                }
+                Event::Nothing(why, notes) => {
+                    self.may_allow = false;
+                    self.nothing(core, None, &why, notes);
+                }
+                Event::Only(on, helps, why, notes) => {
+                    self.may_allow = helps;
+                    self.nothing(core, Some(&on), &why, notes);
+                }
                 Event::Lost => {}
-                Event::Up(network, name) => {
-                    self.up_name = name;
+                Event::Up(network, name, router) => {
+                    (self.up_name, self.router) = (name, router);
                     let host = self.host(core, &network);
                     self.named.start(&network, host, P::find(core.folder()));
                     self.give(core, Some(network));
@@ -219,6 +251,7 @@ impl<P: Place> Plugin for Wifi<P> {
                 }
             }
         }
+        self.look_at_the_clock(core);
         let news = self.named.news();
         if !news.is_empty() {
             news.iter().for_each(|line| core.log(line));
@@ -241,17 +274,27 @@ impl<P: Place> Plugin for Wifi<P> {
     }
 
     fn setting(&mut self, core: &mut Core, key: &str) {
-        self.video.want(core.setting(known::VIDEO) == "on");
         self.changed = Some(Instant::now());
         if known::is_login(key) {
             self.give(core, self.up.clone());
         }
     }
 
-    /// One of the known networks is joined now, or changes its place in the order. The connection that is there only ends for one
-    /// that can be searched for.
+    /// One of the known networks is joined now, or changes its place in the order. Or the clock is set.
     fn pressed(&mut self, core: &mut Core, row: &str) {
+        if row == clock::SET && matches!(self.link, Link::Join { .. }) {
+            let way = self.up.as_ref().map(|up| Way {
+                interface: up.interface.clone(),
+                router: self.router,
+            });
+            let Places { root, time, .. } = P::find(core.folder());
+            self.clock.press(root, way, time);
+            return self.show(core);
+        }
         if let Some(changes) = known::moved(row, |key| core.setting(key)) {
+            return core.change(changes);
+        }
+        if let Some(changes) = known::allowed(row).filter(|_| self.may_allow) {
             return core.change(changes);
         }
         let Some(one) = known::pressed(row, |key| core.setting(key)) else {
@@ -259,11 +302,6 @@ impl<P: Place> Plugin for Wifi<P> {
         };
         if one.name == self.joined {
             return;
-        }
-        let waits = one.band.reaches_5() && !self.video.is_low();
-        if !self.joined.is_empty() && waits && aircraft_is_near::<P>(core) {
-            self.page.note = air::WHY.into();
-            return self.show(core);
         }
         self.now = Some(one.name);
         self.restart(core);
@@ -287,12 +325,19 @@ impl<P: Place> Plugin for Wifi<P> {
     }
 }
 
-fn aircraft_is_near<P: Place>(core: &Core) -> bool {
-    let proc = P::find(core.folder()).root.join("proc");
-    air::is_near(system::home(core.folder()), &proc)
-}
-
 impl<P: Place> Wifi<P> {
+    fn look_at_the_clock(&mut self, core: &mut Core) {
+        let news = self.clock.news();
+        if let Some(text) = &news {
+            core.log(text);
+        }
+        let minute = clock::minute();
+        if news.is_some() || minute != self.minute {
+            self.minute = minute;
+            self.show(core);
+        }
+    }
+
     /// To the other plugins, with the name of now. The core tells them only what is new.
     fn give(&mut self, core: &mut Core, up: Option<Network>) {
         let named = up.clone().map(|network| {
@@ -325,6 +370,7 @@ impl<P: Place> Wifi<P> {
 
     fn wait(&mut self, core: &mut Core, waits: bool) {
         self.joined.clear();
+        self.may_allow = false;
         self.page = Page::default();
         if waits {
             self.give(core, None);
@@ -336,15 +382,19 @@ impl<P: Place> Wifi<P> {
         self.show(core);
     }
 
-    /// It goes on searching.
-    fn nothing(&mut self, core: &mut Core, why: &str, notes: Vec<Note>) {
+    /// It goes on searching. `only`: a network is only on a band that the user left out.
+    fn nothing(&mut self, core: &mut Core, only: Option<&str>, why: &str, notes: Vec<Note>) {
         (self.joined, self.notes) = (String::new(), notes);
         self.page = Page {
-            note: format!("{why}. Retrying"),
+            note: format!("{}. Retrying", only.unwrap_or(why)),
             rows: vec![],
         };
         self.give(core, None);
-        core.status(Tone::Warning, "Not connected", why);
+        let text = only.unwrap_or(match self.link {
+            Link::Join { .. } => "Not connected",
+            Link::Hotspot { .. } => "Hotspot down",
+        });
+        core.status(Tone::Warning, text, why);
         self.show(core);
     }
 
@@ -355,7 +405,11 @@ impl<P: Place> Wifi<P> {
 
     fn show(&self, core: &mut Core) {
         let mut rows = match &self.link {
-            Link::Join { .. } => known::rows(|key| core.setting(key), &self.notes, &self.joined),
+            Link::Join { .. } => {
+                let known = known::rows(|key| core.setting(key), &self.notes, &self.joined);
+                let allow = self.may_allow.then(known::allow_row);
+                allow.into_iter().chain(known).collect()
+            }
             Link::Hotspot { password, .. } if password.is_empty() => vec![],
             // only here, and only its own one: a status is shown and logged in other places too
             Link::Hotspot { password, own, .. } => vec![Row {
@@ -371,6 +425,10 @@ impl<P: Place> Wifi<P> {
             }],
         };
         rows.extend(self.page.rows.iter().cloned());
+        // a hotspot of the goggles has no internet
+        if matches!(self.link, Link::Join { .. }) {
+            rows.extend(self.clock.rows());
+        }
         core.page(Page {
             note: self.page.note.clone(),
             rows,
@@ -399,6 +457,7 @@ impl<P: Place> Wifi<P> {
             return Err("Wi-Fi stopped".into());
         }
         (self.joined, self.notes, self.page) = Default::default();
+        self.may_allow = false;
         self.older = false;
         self.running =
             Running::start::<P>(core, link.clone(), self.now.take(), self.video.clone())?;

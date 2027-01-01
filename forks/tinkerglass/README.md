@@ -1,3 +1,5 @@
+**In Murmuration this is changed, and for the bench only. What follows is the authors' text about their own version. Do not install that one over Murmuration.**
+
 <div align="center">
 
 <a href="https://tinkerglass.org">

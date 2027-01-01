@@ -12,6 +12,7 @@ use crate::logs::Level;
 use crate::parts::{said, Entry, Part, Parts, Press};
 use crate::rows::{Page, Row};
 use crate::services::{Service, Services, BACKPACK};
+use crate::streaming_page;
 
 const BACKPACK_ROW: i32 = 54;
 const BETAFLIGHT_ROW: i32 = 55;
@@ -33,7 +34,10 @@ pub enum Group {
 }
 
 /// Home does this itself: choosing a channel, and Home
-const NOT_HERE: [&str; 7] = ["core.settings.0", "home.0", "analog.0", "twotoz_analog.0", "fpvos.0", "open_ofdm.0", "open_ofdm.1"];
+const NOT_HERE: [&str; 8] = ["core.settings.0", "home.0", "analog.0", "fpvos.0", FPVOS_POWER, FPVOS_WIDTH, "open_ofdm.0", "open_ofdm.1"];
+/// Lists of its own for the two that are rows here (fpvos/held.rs)
+const FPVOS_POWER: &str = "fpvos.3";
+const FPVOS_WIDTH: &str = "fpvos.4";
 
 /// HDZero's own page shows more or less by it. Home shows what is not left out
 const DETAIL: &str = "ui_mode";
@@ -145,7 +149,7 @@ pub fn is_log(row: i32) -> bool {
 pub fn turn(part: usize, f: &Field, key: Key) -> Vec<Wish> {
     match f.next(key != Key::Left) {
         Some(v) if v != f.value => vec![Wish::Set(part, vec![(f.key.clone(), v)])],
-        None if key == Key::Ok => vec![typing(f, Typed::Part)],
+        None if key == Key::Ok && matches!(f.kind, Kind::Text | Kind::Secret) => vec![typing(f, Typed::Part(part))],
         _ => vec![],
     }
 }
@@ -186,7 +190,7 @@ fn open_program(h: &Home, id: &str) -> Vec<Wish> {
 
 pub fn sharing<'a>(h: &'a Home) -> Page<'a> {
     let note = if h.services.is_gone() { "Not available: program stopped. Retrying" } else { "" };
-    let mut page = Page::new("Network", note);
+    let mut page = Page { waits: !h.services.there, ..Page::new("Network", note) };
     page.rows = services(h, Place::Sharing).collect();
     if !h.services.has("pcdisplay") {
         page.rows.extend(program(h, PC, "pcdisplay", "PC display", "External display over USB"));
@@ -210,16 +214,17 @@ const BETAFLIGHT: &str = "betaflight";
 const BETAFLIGHT_PART: &str = "bfconfig";
 
 /// Where a service has its row
-pub fn page_of(s: &Service) -> Place {
+pub fn page_of(services: &Services, s: &Service) -> Place {
     match &*s.id {
         BACKPACK => Place::Receivers,
         BETAFLIGHT => Place::Drone,
+        _ if streaming_page::has(services, s) => Place::Service,
         _ => Place::Sharing,
     }
 }
 
 fn services<'a>(h: &'a Home, page: Place) -> impl Iterator<Item = Row<'a>> {
-    let all = (SERVICE..).zip(&h.services.list).filter(move |(_, s)| page_of(s) == page);
+    let all = (SERVICE..).zip(&h.services.list).filter(move |(_, s)| page_of(&h.services, s) == page);
     all.map(|(id, s)| Row::new(id, &s.name).help(&s.help).state(s.about()).value(s.word()).color(s.color()))
 }
 
@@ -279,10 +284,12 @@ pub fn part<'a>(p: &'a Part) -> Page<'a> {
     };
     // off as such is no news: the first row says it, or Home
     let mut page = Page::new(title_of(p), if note == "Off" { String::new() } else { note });
+    page.waits = p.fields.iter().any(|f| !is_left_out(p, f) && !is_listed(p, f));
     let entries = (ENTRY..).zip(&p.entries).filter(|(_, e)| is_here(e));
     page.rows.extend(entries.map(|(id, e)| Row::new(id, &e.label).help(&e.help).value(e.value()).turns(e.kind == Press::Switch)));
     let fields = (FIELD..).zip(&p.fields).filter(|(_, f)| is_listed(p, f));
-    page.rows.extend(fields.map(|(id, f)| Row::new(id, name_of(&p.id, f)).help(later(f, &f.help)).value(said(f)).of(f)));
+    let narrows = |f: &Field| p.region.as_ref().map_or(String::new(), |r| r.narrows(f));
+    page.rows.extend(fields.map(|(id, f)| Row::new(id, name_of(&p.id, f)).help(later(f, &f.help)).state(narrows(f)).value(said(f)).of(f)));
     page.rows.extend((LOG..).zip(&p.logs).map(|(id, _)| Row::new(id, "Log").value("›")));
     page
 }
@@ -311,6 +318,18 @@ mod tests {
 
     fn home(list: Vec<Part>) -> Home<'static> {
         Home { parts: all(list), ..Home::default() }
+    }
+
+    /// Their numbers are their places in the menu of its manifest
+    #[test]
+    fn fpvoss_own_lists_are_no_rows_beside_the_two() {
+        let menu = include_str!("../../../forks/fpvos/mod.json").split("\"menu\": [").nth(1).and_then(|t| t.split("\n  ]").next()).unwrap();
+        let all: Vec<&str> = menu.split("\"label\": ").skip(1).collect();
+        for (id, argument) in [(FPVOS_POWER, "--power"), (FPVOS_WIDTH, "--width")] {
+            let n: usize = id.strip_prefix("fpvos.").unwrap().parse().unwrap();
+            assert!(all[n].contains(&format!("\"args\": [\"{argument}\"]")), "{id}");
+            assert!(!is_here(&Entry { id: id.into(), ..Entry::default() }));
+        }
     }
 
     #[test]

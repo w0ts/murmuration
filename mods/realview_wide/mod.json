@@ -3,9 +3,9 @@
   "sdk": "^1.0.0",
   "id": "realview_wide",
   "name": "Camera view",
-  "version": "0.7.2",
-  "summary": "A wider view of the goggles' front cameras: Normal or Wide.",
-  "description": "Normal is DJI's camera view, about 39 x 22 degrees. Wide shows about 54 x 43 degrees at full size. The change restarts the cameras and loads code into DJI's camera and media services, in memory only. It waits while an aircraft is connected or may be flying, while a receiver runs and while the camera view is open. Based on Real View Wide 0.7.0 by Zuim, changed by w0ts.",
+  "version": "0.7.3",
+  "summary": "Blur behind Home's buttons over the front cameras.",
+  "description": "Gives Home a small picture of the front cameras for the blur behind its buttons, and clears DJI's small picture while Home lies over the camera view. Loads code into DJI's media service, in memory only. It waits while a DJI drone is connected or may be flying, while a receiver runs and while the camera view is open. Based on Real View Wide 0.7.0 by Zuim, changed by w0ts. Its wide view is not part of this version.",
   "authors": [
     {
       "name": "Zuim",
@@ -22,15 +22,13 @@
   },
   "maturity": "alpha",
   "capabilities": [
-    "wider Real View",
-    "restarts the camera service when the mode changes",
-    "loads code into DJI's camera and media server (ptrace)"
+    "blurs the front camera view behind Home's buttons",
+    "loads code into DJI's media server (ptrace)"
   ],
   "build": {
     "preload": {
       "src": [
         "rvw.c",
-        "camera.c",
         "display.c",
         "soft.c"
       ],
@@ -47,24 +45,5 @@
         ]
       }
     }
-  },
-  "config": {
-    "mode": {
-      "type": "enum",
-      "label": "Front camera FOV",
-      "options": [
-        "stock",
-        "wide"
-      ],
-      "default": "stock",
-      "live": true,
-      "help": "Wide: about 54 x 43 degrees"
-    }
-  },
-  "home": {
-    "order": 900,
-    "glyph": "picture",
-    "idle": "Normal",
-    "card": false
   }
 }

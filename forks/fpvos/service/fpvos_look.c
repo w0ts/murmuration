@@ -1,8 +1,8 @@
 /*
  * fpvos_look.c — a look for the paired air unit: who watches the one that listens (fpvos_probe.h).
  *
- * Whatever happens to the child, the radio is DJI's again afterwards, and there is an answer. If this process is killed too,
- * the preload does the first (preload/guard.c) and the home screen takes no answer for a failure.
+ * Whatever happens to the child, the radio is DJI's again afterwards, and there is an answer. If this process is killed too, the preload does the
+ * first (preload/guard.c), and no answer means a failure.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -21,17 +21,13 @@
 #include <sys/prctl.h>
 #endif
 
+#include "fpvos_by_home.h"
 #include "fpvos_channels.h"
-#include "fpvos_home.h"
 #include "fpvos_session.h"
 #include "fpvos_view_internal.h"
-#include "tg_dji.h"
-#include "tg_oom.h"
+#include "tg_fpvos_contract.h"
 
-#define POLL_MS   100
-#define FILE_SEEN RADIO_ROOT "/run/radio/seen"
-#define FILE_DJI  RADIO_ROOT "/run/radio/dji"
-#define FILE_ANSWERED RADIO_ROOT "/run/radio/answered" /* Home: the loss that the user has answered for (its ui/ground.h) */
+#define POLL_US 100000u
 
 static int64_t mono_ms(void) {
     struct timespec t;
@@ -39,60 +35,38 @@ static int64_t mono_ms(void) {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-static int is_look(const radio_want *w) { return !strcmp(w->source, FPVOS_HOME_ME) && !strcmp(w->channel, RADIO_PROBE); }
-
-int fpvos_look_wanted(void) {
-    if (!radio_managed()) return 0;
-    const radio_want w = radio_wanted_now();
-    return is_look(&w);
+static int there(const char *name) {
+    char path[320];
+    return fpvos_run_file(path, sizeof path, name) != 0 || access(path, F_OK) == 0;
 }
 
-/* A number of the file; `none` when it is not there or is no number */
-static int number(const char *text, const char *key, int none) {
-    char v[16], *end;
-    if (!radio_field(text, key, v, sizeof v) || !v[0]) return none;
-    const long n = strtol(v, &end, 10);
-    return *end ? none : (int)n;
-}
-
-/* The user said that all DJI aircraft are disarmed, after this loss. 0: they did not */
-static int answered_loss(const char *boot) {
-    char text[128], by[64];
-    if (radio_read(FILE_ANSWERED, text, sizeof text) <= 0 || !radio_field(text, "boot", by, sizeof by) || strcmp(by, boot)) return 0;
-    return number(text, "lost", 0);
-}
-
-const char *fpvos_look_refused(void) {
-    static const char unknown[] = "DJI drone status unknown";
-    char text[320], by[64], boot[64];
-    if (access(RADIO_ROOT "/" RADIO_FLYING_FILE, F_OK) == 0) return "Not available: drone armed";
-    radio_boot_id(RADIO_BOOT_ID, boot, sizeof boot);
-    if (!boot[0] || radio_read(FILE_DJI, text, sizeof text) <= 0) return unknown;
-    (void)tg_dji_weigh(text, tg_dji_now_ms()); /* an old word may warn, never clear */
-    if (!radio_field(text, "boot", by, sizeof by) || strcmp(by, boot)) return unknown;
-    const int pid = number(text, "pid", 0), linked = number(text, "linked", -1), lost = number(text, "lost", -1);
-    if (pid <= 0 || (kill(pid, 0) != 0 && errno != EPERM)) return unknown; /* DJI's UI has ended: what it said is old */
-    if (linked == 1) return "Not available: DJI drone connected";
-    if (linked != 0 || lost < 0) return unknown;
-    return lost && lost != answered_loss(boot) ? "DJI drone: connection lost" : NULL;
-}
+const char *fpvos_look_refused(void) { return there(TG_FPVOS_FLYING_FILE) ? "an O4 aircraft is armed" : fpvos_home_lets(fpvos_run_root(), 1) ? NULL : FPVOS_BY_HOME_WHY; }
 
 int fpvos_look_answer(unsigned seq, int end, const fpvos_probe_ear *e, int channel, int mhz, int64_t now_ms, int listened_ms) {
-    char text[FPVOS_PROBE_TEXT], boot[64];
-    radio_boot_id(RADIO_BOOT_ID, boot, sizeof boot);
-    if (!fpvos_probe_say(text, boot, seq, end, e, channel, mhz, now_ms, listened_ms)) return -1;
-    return radio_text_store(FILE_SEEN, text);
+    char text[FPVOS_PROBE_TEXT], boot[64] = "", path[320], part[340];
+    FILE *f = fopen("/proc/sys/kernel/random/boot_id", "re");
+    if (f) {
+        if (!fgets(boot, sizeof boot, f)) boot[0] = 0;
+        fclose(f);
+        boot[strcspn(boot, "\n")] = 0;
+    }
+    const int n = fpvos_probe_say(text, boot, seq, end, e, channel, mhz, now_ms, listened_ms);
+    if (!n || fpvos_run_file(path, sizeof path, TG_FPVOS_SEEN_FILE) != 0) return -1;
+    snprintf(part, sizeof part, "%s.new", path);
+    f = fopen(part, "we");
+    if (!f) return -1;
+    const int whole = fwrite(text, 1u, (size_t)n, f) == (size_t)n;
+    if (fclose(f) == 0 && whole && rename(part, path) == 0) return 0;
+    (void)unlink(part);
+    return -1;
 }
 
-/* The child's answer is there: it writes it whole, before it puts DJI's firmware back */
-static int answered(void) { return access(FILE_SEEN, F_OK) == 0; }
-
-static pid_t child_start(const char *assets, int channel, unsigned seq) {
-    char a[360], c[24], s[24];
-    snprintf(a, sizeof a, "--assets=%s", assets);
+static pid_t child_start(const char *data, int channel, unsigned seq) {
+    char d[360], c[24], s[24];
+    snprintf(d, sizeof d, "--data=%s", data);
     snprintf(c, sizeof c, "--channel=%d", channel);
     snprintf(s, sizeof s, "--seq=%u", seq);
-    char *argv[] = { (char *)"fpvos_view", (char *)"probe", (char *)"--session", a, c, s, NULL };
+    char *argv[] = { (char *)"fpvos_view", (char *)"probe", (char *)"--session", d, c, s, NULL };
     fflush(stdout);
     const pid_t parent = getpid(), pid = fork();
     if (pid == 0) {
@@ -100,15 +74,14 @@ static pid_t child_start(const char *assets, int channel, unsigned seq) {
         (void)prctl(PR_SET_PDEATHSIG, SIGTERM); /* it must not go on without us */
 #endif
         if (getppid() != parent) _exit(FPVOS_END_STOPPED);
-        tg_oom_raise(TG_OOM_RECEIVER);
         execv("/proc/self/exe", argv);
         _exit(127);
     }
     return pid;
 }
 
-/* Until it has ended. 1: it was told to stop, by the home screen or by a signal */
-static int child_wait(pid_t pid, unsigned seq) {
+/* Until it has ended. 1: we were told to stop before it had an answer */
+static int child_wait(pid_t pid) {
     const int64_t began = mono_ms();
     int64_t told = 0, answer_at = 0;
     int stopped = 0, killed = 0;
@@ -120,11 +93,10 @@ static int child_wait(pid_t pid, unsigned seq) {
             return stopped;
         }
         if (p < 0 && errno != EINTR) return stopped;
-        usleep(POLL_MS * 1000u);
+        usleep(POLL_US);
         const int64_t now = mono_ms();
-        const radio_want w = radio_wanted_now();
-        if (fpvos_session_left() || !is_look(&w) || w.seq != seq) g_stop = 1;
-        if (!answer_at && answered()) answer_at = now;
+        if (!answer_at && there(TG_FPVOS_SEEN_FILE)) answer_at = now; /* it is written before DJI's firmware is put back */
+        if (there(TG_FPVOS_LEAVE_FILE)) g_stop = 1;
         if (g_stop && !answer_at) stopped = 1;
         if (!told && (g_stop || (!answer_at && now - began >= FPVOS_LOOK_TERM_MS))) {
             told = now;
@@ -140,32 +112,44 @@ static int child_wait(pid_t pid, unsigned seq) {
     }
 }
 
-int fpvos_look(const char *assets) {
-    const radio_want w = radio_wanted_now();
+/* The lock is held. The exit code */
+int cmd_look(int argc, char **argv) {
     const fpvos_probe_ear nobody = { 0 };
-    int channel = fpvos_ch_fixed(assets);
-    for (int i = 0; i < FPVOS_NCH; i++) if (FPVOS_CH[i].mhz == w.mhz) channel = FPVOS_CH[i].index;
-    const int mhz = FPVOS_CH[fpvos_ch_row(channel)].mhz;
-    if (!is_look(&w)) return 0; /* taken back while we started */
-    (void)unlink(FILE_SEEN);    /* an earlier look's */
-
-    int stopped = 0;
-    const char *why = fpvos_look_refused();
-    if (!why && fpvos_radio_taken()) why = "DJI's radio is not back yet"; /* a killed session's: the preload puts it back once we have ended */
-    if (why) {
-        printf("look: not now: %s\n", why);
-        if (radio_why_say(FPVOS_HOME_ME, why) != 0) printf("look: the home screen cannot be told why: %s\n", strerror(errno));
-    } else {
-        const pid_t pid = child_start(assets, channel, w.seq);
-        if (pid < 0) printf("look: fork: %s\n", strerror(errno));
-        else stopped = child_wait(pid, w.seq);
+    const char *data = NULL;
+    char path[320], leave[320];
+    int channel = -1, stopped = 0;
+    unsigned seq = 0;
+    for (int i = 2; i < argc; i++) {
+        if (!strncmp(argv[i], "--data=", 7)) data = argv[i] + 7;
+        else if (!strncmp(argv[i], "--channel=", 10)) channel = atoi(argv[i] + 10);
+        else if (!strncmp(argv[i], "--seq=", 6)) seq = (unsigned)strtoul(argv[i] + 6, NULL, 10);
     }
-    /* A child that crashed or was killed left our firmware on the radio. Refused: nothing is touched, whatever a note says. With an
-     * aircraft on DJI's link a reset would cut its control */
-    const int stuck = !why && fpvos_radio_taken() && fpvos_radio_stock() != 0;
+    const int row = fpvos_ch_row(channel);
+    if (!data || row < 0 || fpvos_run_file(path, sizeof path, TG_FPVOS_SEEN_FILE) != 0) {
+        fprintf(stderr, "usage: fpvos_view look --data=DIR --channel=N --seq=N\n");
+        return 2;
+    }
+    char lock[320];
+    FILE *f = fpvos_run_file(lock, sizeof lock, TG_FPVOS_LOCK_FILE) == 0 ? fopen(lock, "we") : NULL;
+    if (f) { /* else DJI's UI takes it for a session, and shows nothing of its own link meanwhile */
+        (void)fputs(FPVOS_LOCK_LOOKS "\n", f);
+        (void)fclose(f);
+    }
+    (void)unlink(path); /* an earlier look's */
+    if (fpvos_run_file(leave, sizeof leave, TG_FPVOS_LEAVE_FILE) == 0) (void)unlink(leave);
+    /* A killed session's: the preload puts it back once we have ended */
+    const char *why = there(TG_FPVOS_RADIO_FILE) ? "DJI's radio is not back yet" : fpvos_look_refused();
+    if (why) printf("look: not now: %s\n", why);
+    else {
+        const pid_t pid = child_start(data, channel, seq);
+        if (pid < 0) printf("look: fork: %s\n", strerror(errno));
+        else stopped = child_wait(pid);
+    }
+    /* A child that crashed or was killed left our firmware on the radio. Refused: nothing is touched, whatever a note says */
+    const int stuck = !why && there(TG_FPVOS_RADIO_FILE) && fpvos_radio_stock() != 0;
     if (stuck) printf("look: DJI's radio firmware did not come back: restart the goggles\n");
-    if (!answered() && fpvos_look_answer(w.seq, stopped ? FPVOS_PROBE_STOPPED : FPVOS_PROBE_FAILED, &nobody, channel, mhz, 0, 0) != 0)
-        printf("look: no answer for the home screen: %s\n", strerror(errno));
-    printf("look: ended\n");
+    if (!there(TG_FPVOS_SEEN_FILE) &&
+        fpvos_look_answer(seq, stopped ? FPVOS_PROBE_STOPPED : FPVOS_PROBE_FAILED, &nobody, channel, FPVOS_CH[row].mhz, 0, 0) != 0)
+        printf("look: the answer cannot be written: %s\n", strerror(errno));
     return stuck || why ? 1 : 0;
 }

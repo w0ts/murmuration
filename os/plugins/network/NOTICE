@@ -2,7 +2,8 @@ Network for tinkerglass's goggles system: a plugin in Rust.
 
 Converted from https://github.com/tinkerglass-org/tinkerglass-mod-network 0.4.0
 by dmitrii-galantsev (AGPL-3.0-or-later). The behaviour, the settings, the files for hostapd, wpa_supplicant and
-dnsmasq, the rules for DJI's Wi-Fi and video, and the tests are taken from it.
+dnsmasq, the rules for DJI's Wi-Fi and video, and the tests are taken from it. The rule for the automatic channel
+(src/channel.rs) is from its branch users/dgalants/auto-channel, "Set clock" (src/clock.rs, src/sntp.rs) from users/dgalants/ntp.
 The notice of the original follows unchanged.
 
 ===============================================================================

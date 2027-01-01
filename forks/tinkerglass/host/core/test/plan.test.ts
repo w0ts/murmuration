@@ -7,7 +7,7 @@ import { linuxC } from "../../testing.ts";
 import { fileURLToPath } from "node:url";
 import { buildHostTgd } from "../../../device/runtime/tgd/test/hostbuild.ts";
 import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
-import { validateManifest, configText, hiddenSettings, needsReload, parseConfig, type Manifest } from "../src/mod/manifest.ts";
+import { checkSettingValue, validateManifest, configText, hiddenSettings, needsReload, parseConfig, type Manifest } from "../src/mod/manifest.ts";
 import { compareVersions, defaultSelection, downgradeFor, makePlan, menuText, resolveSelection, settingsText, updateFor } from "../src/plan.ts";
 import { tmpDir } from "../../leftovers.ts";
 import { device } from "../src/contract.ts";
@@ -208,6 +208,17 @@ test("tgd accepts the index the planner writes (TS ↔ C contract)", async () =>
   assert.equal(readlinkSync(join(root, "vendor/tinkerglass/current")), p.dir);
 });
 
+test("a text that would damage the settings file is refused, and never gets into it", () => {
+  const f = { type: "string" };
+  for (const bad of ["a\0b", "a\nb", "a\tb", "\x1b[1m", "\x7f", "\x85", "\ud83d"]) assert.equal(checkSettingValue(f, bad).ok, false, JSON.stringify(bad));
+  for (const good of ["", "Caf\u00e9", "\u{1f681} one", "a|b = #c"]) assert.deepEqual(checkSettingValue(f, good), { ok: true, value: good });
+  const m = validateManifest({
+    schema: 2, id: "xy", name: "x", version: "1", summary: "s", build: { preload: { src: ["a.c"] } },
+    config: { name: { type: "string", label: "Name", default: "" }, on: { type: "bool", label: "On", default: true } },
+  });
+  assert.equal(configText(m, { name: "a\0b\nc\ud83d" }), "name=a b c \non=1\n");
+});
+
 test("config text round trip", () => {
   const m = validateManifest({
     schema: 2, id: "xy", name: "x", version: "1", summary: "s", build: { preload: { src: ["a.c"] } },
@@ -333,4 +344,19 @@ test("compareVersions: numeric parts, a pre-release below its release", () => {
   assert.ok(compareVersions("0.1.0", "0.1.0-pr-3") > 0);
   assert.equal(compareVersions("0.1.0-pr-3-aaaaaaa", "0.1.0-pr-3-fffffff"), 0);
   assert.equal(compareVersions("0.1.0-pr-3-fffffff", "0.1.0-pr-3-aaaaaaa"), 0);
+});
+
+test("unsure: the value while nobody can tell what was stored, a valid one, right after the live mark", () => {
+  const base = { schema: 2, id: "tool", name: "Tool", version: "1", summary: "s", build: { bins: { b: { src: ["b.c"] } } } };
+  const field = { type: "bool", label: "GPS", default: true };
+  const of = (f: Record<string, unknown>) => validateManifest({ ...base, config: { gps: { ...field, ...f } } }).config!.gps.unsure;
+  assert.equal(of({ unsure: false }), false);
+  assert.equal(of({}), undefined);
+  assert.equal(of({ type: "enum", default: "200 mW", options: ["25 mW", "200 mW"], unsure: "25 mW" }), "25 mW");
+  for (const wrong of [{ unsure: "0" }, { unsure: 0 }, { type: "enum", default: "a", options: ["a", "b"], unsure: "c" }, { type: "int", default: 5, unsure: 5 }, { type: "string", default: "", unsure: "x" }])
+    assert.throws(() => of(wrong), /unsure/, JSON.stringify(wrong));
+  const config = { gps: { ...field, live: true, unsure: false, help: "In files" }, p: { type: "enum", label: "P", default: "b", options: ["a", "b"], unsure: "a" } };
+  const text = settingsText([{ manifest: validateManifest({ ...base, config }), files: [] }]);
+  assert.match(text, /\nlive\t\S+\tgps\nunsure\t\S+\tgps\t0\nhelp\t/);
+  assert.match(text, /\nenum\t[^\n]*\nunsure\t\S+\tp\ta\n/);
 });

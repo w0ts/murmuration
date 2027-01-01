@@ -29,9 +29,7 @@
 #endif
 #ifdef __ANDROID__
 #include <sys/system_properties.h>
-#include "console.h"
 #include "fpvos_l1c_lite.h"
-#include "radio_start.h"
 #include "tg_contract.h"
 #include "tg_fpvos_contract.h"
 _Static_assert((uint32_t)TG_S2DSP_L1C_LITE_MAGIC == FPVOS_L1C_MAGIC, "l1c_lite_magic mismatch");
@@ -99,7 +97,10 @@ static const struct { const char *part, *file; } k_stage[] = {
 
 static int read_pwr_region_slice(uint32_t region_blk, uint8_t out[FPVOS_TX_PWR_BLOCK_BYTES]) {
     if (region_blk > FPVOS_TX_REGION_MAX) return -1;
-    int f = open(FW_DIR "pwr.bin", O_RDONLY | O_CLOEXEC);
+    /* Prefer the pinned personality set's pwr.bin (e.g. za530_pro/pwr.bin) over top-level
+     * FW_DIR/pwr.bin, which dji_sdrs_agent hard-links to whichever aircraft was last paired. */
+    int f = open(SET_DIR "pwr.bin", O_RDONLY | O_CLOEXEC);
+    if (f < 0) f = open(FW_DIR "pwr.bin", O_RDONLY | O_CLOEXEC);
     if (f < 0) return -1;
     uint8_t hdr[4] = { 0 };
     if (pread(f, hdr, 4u, 0) != 4 || memcmp(hdr, "SDRH", 4u) != 0) {
@@ -117,42 +118,49 @@ static int read_pwr_region_slice(uint32_t region_blk, uint8_t out[FPVOS_TX_PWR_B
     return 0;
 }
 
+/* Read two-letter ISO country code from a cp_nvram.bin SDRH container (+0x52..+0x53). */
+static int read_cp_nvram_cc(const char *path, char cc[4]) {
+    int f = open(path, O_RDONLY | O_CLOEXEC);
+    if (f < 0) return 0;
+    uint8_t hdr[4] = { 0 }, raw[2] = { 0 };
+    int ok = pread(f, hdr, 4u, 0) == 4 && memcmp(hdr, "SDRH", 4u) == 0 &&
+             pread(f, raw, 2u, 0x52) == 2 &&
+             ((raw[0] >= 'A' && raw[0] <= 'Z') || (raw[0] >= 'a' && raw[0] <= 'z')) &&
+             ((raw[1] >= 'A' && raw[1] <= 'Z') || (raw[1] >= 'a' && raw[1] <= 'z'));
+    close(f);
+    if (ok) {
+        cc[0] = (char)raw[0];
+        cc[1] = (char)raw[1];
+    }
+    return ok;
+}
+
+/* The "FCC power" setting (mod.json "config"): off unless the file says it is on. */
+static int fcc_power_set(void) {
+    const char *path = getenv("FPVOS_SETTINGS"); /* tests */
+    FILE *f = fopen(path && *path ? path : TG_PATH_CONFIG "/" TG_FPVOS_SETTINGS_FILE, "re");
+    char line[128];
+    int on = 0;
+    while (f && fgets(line, sizeof line, f))
+        if (!strncmp(line, TG_FPVOS_FCC_POWER_KEY "=", sizeof TG_FPVOS_FCC_POWER_KEY)) on = line[sizeof TG_FPVOS_FCC_POWER_KEY] == '1';
+    if (f) fclose(f);
+    return on;
+}
+
 uint32_t s2_detect_region_block(char cc_out[4]) {
     char cc[4] = { 0, 0, 0, 0 };
-    /* 1. Live cp_nvram.bin region string at +0x52 (0x50-byte SDRH header + 2-byte prefix + ISO CC). */
-    int f = open(CALI_DIR "cp_nvram.bin", O_RDONLY | O_CLOEXEC);
-    if (f >= 0) {
-        uint8_t hdr[4] = { 0 }, raw[2] = { 0 };
-        if (pread(f, hdr, 4u, 0) == 4 && memcmp(hdr, "SDRH", 4u) == 0 &&
-            pread(f, raw, 2u, 0x52) == 2 &&
-            ((raw[0] >= 'A' && raw[0] <= 'Z') || (raw[0] >= 'a' && raw[0] <= 'z')) &&
-            ((raw[1] >= 'A' && raw[1] <= 'Z') || (raw[1] >= 'a' && raw[1] <= 'z'))) {
-            cc[0] = (char)raw[0];
-            cc[1] = (char)raw[1];
-        }
-        close(f);
-    }
-    /* 2. Fallback to Android region properties if cp_nvram had no country string. */
-    if (!cc[0]) {
-        static const char *const k_props[3] = {
-            "persist.sys.country", "ro.boot.country", "ro.product.locale.region"
-        };
-        for (size_t i = 0u; i < 3u; i++) {
-            char v[PROP_VALUE_MAX] = { 0 };
-            if (__system_property_get(k_props[i], v) >= 2 &&
-                ((v[0] >= 'A' && v[0] <= 'Z') || (v[0] >= 'a' && v[0] <= 'z')) &&
-                ((v[1] >= 'A' && v[1] <= 'Z') || (v[1] >= 'a' && v[1] <= 'z'))) {
-                cc[0] = v[0];
-                cc[1] = v[1];
-                break;
-            }
-        }
-    }
+    /* DJI's live cp_nvram.bin or nothing. The copies DJI keeps for each kind of air unit can be of another day, and Android's
+     * settings only say the language: without a country the lowest limits hold. */
+    (void)read_cp_nvram_cc(CALI_DIR "cp_nvram.bin", cc);
     if (cc_out) {
         cc_out[0] = cc[0] ? cc[0] : '-';
         cc_out[1] = cc[1] ? cc[1] : '-';
         cc_out[2] = 0;
         cc_out[3] = 0;
+    }
+    if (TG_S2DSP_BOARD_N3 && fcc_power_set()) { /* the Goggles 3 stay within the limits of the country, whatever the file says */
+        fprintf(stderr, "s2_loader: \"FCC power\" is on: FCC power block\n");
+        return FPVOS_TX_REGION_FCC;
     }
     return fpvos_tx_region_from_cc(cc);
 }
@@ -206,7 +214,6 @@ static int usb_find(int vid, int pid, char path[64]) {
 
 static int usb_wait(int vid, int pid, int ms, const volatile int *stop) {
     uint64_t end = mono_us() + (uint64_t)ms * 1000u;
-    const unsigned step = radio_quick("poll") ? 10000u : 50000u;
     do {
         char path[64];
         if (usb_find(vid, pid, path)) {
@@ -215,7 +222,7 @@ static int usb_wait(int vid, int pid, int ms, const volatile int *stop) {
             if (fd >= 0 && (pid == 0x1020 || ioctl(fd, USBDEVFS_CLAIMINTERFACE, &iface) == 0)) return fd;
             if (fd >= 0) close(fd);
         }
-        usleep(step);
+        usleep(50000);
     } while (mono_us() < end && (!stop || !*stop));
     return -1;
 }
@@ -290,6 +297,12 @@ static int fb_file(int fd, const char *part, const char *path) {
     size_t n = 0;
     uint8_t *b = slurp_file(path, 0xfffffu, &n);
     if (!b) return s2_fail("cannot read %s", path);
+    /* Guard against the 58,176 B legacy ACPU SCP image shipped in wa020/wa520/wa521/wa530/universal
+     * (incompatible MMIO); real Sparrow2 Cortex-M0 scp.img containers are 46,816 B. */
+    if (!strcmp(part, "modem-sparrow-scp") && n > 52000u) {
+        free(b);
+        return s2_fail("refusing incompatible %zu B scp.img at %s (expected <= 52000 B Sparrow2 M0 image)", n, path);
+    }
     int r = fb_send(fd, part, b, n);
     free(b);
     return r < 0 ? s2_fail("fastboot flash:%s failed", part) : 0;
@@ -309,9 +322,25 @@ static int lk_open(void) {
     return fd;
 }
 
-#define LK_QUIET_MS 20
-static console_count g_said; /* of this load */
-static int g_quick_console;  /* set at each reset: the file is not read for every command */
+static int lk_read_prompt(int fd, char *out, size_t max, int ms) {
+    uint64_t end = mono_us() + (uint64_t)ms * 1000u;
+    size_t n = 0;
+    while (mono_us() < end) {
+        struct pollfd p = { .fd = fd, .events = POLLIN };
+        if (poll(&p, 1, TG_S2DSP_LK_QUIET_MS) <= 0) { /* this long silent after a prompt: LK is done */
+            if (n >= 2 && !memcmp(out + n - 2, "] ", 2)) return 1;
+            continue;
+        }
+        ssize_t k = read(fd, out + n, max - 1u - n);
+        if (k > 0) n += (size_t)k;
+        if (n > max - 256u) {
+            memmove(out, out + n - 256u, 256u);
+            n = 256u;
+        }
+        out[n] = 0;
+    }
+    return 0;
+}
 
 static int lk_cmd(int fd, char *out, size_t max, const char *fmt, ...) {
     char buf[96];
@@ -319,13 +348,11 @@ static int lk_cmd(int fd, char *out, size_t max, const char *fmt, ...) {
     va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof buf - 1u, fmt, ap);
     va_end(ap);
-    char echo[96];
-    memcpy(echo, buf, (size_t)n + 1u);
     buf[n++] = '\r';
     tcflush(fd, TCIFLUSH);
     out[0] = 0;
     if (write(fd, buf, (size_t)n) != n) return -1;
-    return console_read(fd, out, max, 600, LK_QUIET_MS, g_quick_console ? echo : NULL, &g_said, mono_us) ? 0 : s2_fail("LK timeout (%.*s)", n - 1, buf);
+    return lk_read_prompt(fd, out, max, 600) ? 0 : s2_fail("LK timeout (%.*s)", n - 1, buf);
 }
 
 static int lk_read_word(int fd, uint32_t addr, uint32_t *val) {
@@ -366,14 +393,10 @@ static int set_agent(int on, int ms) {
     char v[PROP_VALUE_MAX];
     if (__system_property_set(AGENT_PROP, on ? "1" : "0") != 0)
         return s2_fail("cannot %s dji_sdrs_agent", on ? "start" : "stop");
-    const int step = radio_quick("poll") ? 10 : 50;
-    for (int t = 0;; t += step) {
-        if (__system_property_get(AGENT_SVC, v) > 0 && !strcmp(v, on ? "running" : "stopped")) {
-            radio_start_mark(on ? "stock-asked" : "stock-stopped");
-            return 0;
-        }
+    for (int t = 0;; t += 50) {
+        if (__system_property_get(AGENT_SVC, v) > 0 && !strcmp(v, on ? "running" : "stopped")) return 0;
         if (t >= ms) return -1;
-        usleep((unsigned)step * 1000u);
+        usleep(50000);
     }
 }
 
@@ -395,15 +418,11 @@ static int reset_radio(int wait_ms) {
     ok &= write(fd, "1", 1) == 1;
     close(fd);
     char path[64];
-    const int step = radio_quick("poll") ? 5 : 20;
-    g_quick_console = radio_quick("console");
-    g_said = (console_count){ 0 };
-    for (int i = 0; i < wait_ms / step &&
+    for (int i = 0; i < wait_ms / 20 &&
          (usb_find(0x2ca3, 0x1020, path) || usb_find((int)TG_S2DSP_USB_VID, (int)TG_S2DSP_USB_PID, path));
          i++) {
-        usleep((unsigned)step * 1000u);
+        usleep(20000);
     }
-    radio_start_mark("reset");
     return ok ? 0 : -1;
 }
 
@@ -418,15 +437,6 @@ int s2_radio_stock(int wait) {
     return 0;
 }
 
-int s2_radio_rest(void) {
-    if (set_agent(0, AGENT_MS) < 0 || reset_radio(2000) < 0) return -1;
-    const int fd = usb_wait(0x2ca3, 0x0040, 3000, NULL);
-    if (fd < 0) return s2_fail("its ROM did not come");
-    close(fd);
-    radio_start_mark("at-rest");
-    return 0;
-}
-
 int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
     if (!plan || !plan->ap || plan->ap_len < 256u || plan->ap_len > (size_t)TG_S2DSP_AP_STANDALONE_MAX ||
         !plan->l1c || plan->l1c_len < 256u || plan->l1c_len > S2_L1C_MAX) {
@@ -437,14 +447,12 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
 
     int fd = usb_wait(0x2ca3, 0x0040, 8000, stop);
     if (fd < 0) return s2_fail("Sparrow2 ROM did not enumerate");
-    radio_start_mark("rom");
     int r = send_bootloader(fd);
     close(fd);
     if (r < 0) return -1;
 
     fd = usb_wait(0x18d1, 0xd00d, 8000, stop);
     if (fd < 0) return s2_fail("Sparrow2 LK fastboot did not enumerate");
-    radio_start_mark("bootloader");
 
     int tty = lk_open();
     char out[1024];
@@ -453,7 +461,7 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
 
     for (int i = 0; i < 8 && r < 0; i++) {
         if (write(tty, "\r", 1) != 1) break;
-        r = console_read(tty, out, sizeof out, 300, LK_QUIET_MS, NULL, &g_said, mono_us) ? 0 : -1;
+        r = lk_read_prompt(tty, out, sizeof out, 300) ? 0 : -1;
     }
     if (r < 0) { s2_fail("no LK console prompt"); goto done; }
     r = -1;
@@ -511,9 +519,8 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
     /* Confirm standalone L1C mailbox magic, version, and advancing heartbeat via single aligned dw. */
     uint32_t magic = 0u, ver = 0u, hb0 = 0u, hb1 = 0u;
     int alive = 0;
-    const int hb_step = radio_quick("poll") ? 10 : 50; /* a second in all, both ways */
-    for (int i = 0; i < 1000 / hb_step && (!stop || !*stop); i++) {
-        usleep((unsigned)hb_step * 1000u);
+    for (int i = 0; i < 20 && (!stop || !*stop); i++) {
+        usleep(50000);
         uint32_t m = 0u, v = 0u, h = 0u;
         if (lk_read_3words(tty, l1c_dtcm, &m, &v, &h) == 0) {
             magic = m; ver = v; hb1 = h;
@@ -543,7 +550,7 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
     fprintf(stderr, "s2_loader: standalone L1C alive (%zu B -> 0x%08x, ver=%u hb=%u->%u afe=%u)\n",
             plan->l1c_len, l1c_itcm, ver, hb0, hb1, afe_ok);
 
-    /* Optional standalone CP (416 MHz Cortex-M7) per-subcarrier 4-ant MRC/IRC coprocessor.
+    /* Optional standalone CP (624 MHz Cortex-M7) per-subcarrier 4-ant MRC/IRC coprocessor.
      * Non-fatal if omitted or unresponsive: AP detects magic/ready at 0x70200100 and falls back
      * seamlessly to wideband combining if CP is absent. */
     if (plan->cp && plan->cp_len >= 256u && plan->cp_len <= 65536u) {
@@ -568,9 +575,8 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
                         lk_write_word(tty, (uint32_t)TG_S2DSP_CP_SYS_GATE0, 0u) == 0;
         uint32_t cmagic = 0u, cver = 0u, cready = 0u, chb0 = 0u, chb1 = 0u;
         int cp_alive = 0;
-        const int cp_step = radio_quick("poll") ? 10 : 40; /* 480 ms in all, both ways */
-        for (int i = 0; cp_kicked && i < 480 / cp_step && (!stop || !*stop); i++) {
-            usleep((unsigned)cp_step * 1000u);
+        for (int i = 0; cp_kicked && i < 12 && (!stop || !*stop); i++) {
+            usleep(40000);
             uint32_t m = 0u, v = 0u, rdy = 0u, h = 0u;
             if (lk_read_3words(tty, cp_ctrl, &m, &v, &rdy) == 0 &&
                 lk_read_word(tty, cp_ctrl + 0x0cu, &h) == 0) {
@@ -613,8 +619,6 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
     fprintf(stderr, "s2_loader: chaining standalone DWC3 AP at 0x400 (standalone L1C)...\n");
     tcflush(tty, TCIFLUSH);
     if (write(tty, "chain 0x400\r", 12) == 12) r = 0;
-    fprintf(stderr, "s2_loader: %u answers of the boot loader, %u of them waited for silence\n", g_said.asked, g_said.silent);
-    if (r == 0) radio_start_mark("loaded");
 
 done:
     if (tty >= 0) close(tty);
@@ -624,7 +628,6 @@ done:
     int live = usb_wait((int)TG_S2DSP_USB_VID, (int)TG_S2DSP_USB_PID, 8000, stop);
     if (live < 0) return s2_fail("Sparrow2 standalone DWC3 USB3 (1209:5332) did not enumerate after volatile load");
     close(live);
-    radio_start_mark("usb-up");
     fprintf(stderr, "s2_loader: standalone Sparrow2 DWC3 USB 3.0 (%04x:%04x) ready\n",
             (unsigned)TG_S2DSP_USB_VID, (unsigned)TG_S2DSP_USB_PID);
     return 0;
@@ -1543,6 +1546,12 @@ int s2_bridge_tx_loopback(uint8_t lane, uint8_t tx_gain, int fast_retrigger, int
     return tx_pwr_rpc(FPVS_TX_PWR_OP_LOOPBACK, args, 3u, out, timeout_ms);
 }
 
+int s2_bridge_set_ant_sw(uint32_t b2_arg, uint32_t flags, uint32_t gain_arg,
+                         struct fpvos_l1c_tx_tlm *out, int timeout_ms) {
+    uint32_t args[3] = { b2_arg, flags, gain_arg };
+    return tx_pwr_rpc(FPVS_TX_PWR_OP_ANT_SW, args, 3u, out, timeout_ms);
+}
+
 #else /* Non-Android host stub */
 
 int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
@@ -1550,8 +1559,6 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
     fprintf(stderr, "s2_loader: Sparrow2 hardware unavailable on host\n");
     return -1;
 }
-
-int s2_radio_rest(void) { return -1; }
 
 int s2_radio_stock(int wait) {
     (void)wait;
@@ -1735,6 +1742,12 @@ int s2_bridge_tx_loopback(uint8_t lane, uint8_t tx_gain, int fast_retrigger, int
                           int32_t rx_gain_db, struct fpvos_l1c_tx_tlm *out, int timeout_ms) {
     (void)lane; (void)tx_gain; (void)fast_retrigger; (void)do_stop; (void)rx_dcoc_byp;
     (void)dma_mode; (void)cw_khz; (void)cw_amp; (void)rx_gain_db; (void)out; (void)timeout_ms;
+    return -1;
+}
+
+int s2_bridge_set_ant_sw(uint32_t b2_arg, uint32_t flags, uint32_t gain_arg,
+                         struct fpvos_l1c_tx_tlm *out, int timeout_ms) {
+    (void)b2_arg; (void)flags; (void)gain_arg; (void)out; (void)timeout_ms;
     return -1;
 }
 

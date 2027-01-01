@@ -11,6 +11,7 @@ use home_ui::tg;
 
 use super::{Doing, Receive, Turn};
 use crate::channels::Source;
+use crate::fleet::Craft;
 use crate::home::Wish;
 use crate::notes::{of_boot, read, store_for_good};
 
@@ -44,16 +45,18 @@ impl Receive {
     }
 
     /// Once per power-on. Whether the last receiver was to be started: then nothing else takes the radio by itself, also when the
-    /// start is skipped
+    /// start is skipped. One that is not in what is loaded is not to be started, and stays the last one
     pub fn at_power_on(&mut self, t: &mut Turn) -> bool {
         let left = self.guard.left;
         if left {
             self.guard_goes();
         }
-        let wanted = t.fleet.resume && t.fleet.last.as_ref().is_some_and(|last| last.source != Source::Dji) && !self.receives();
+        let is_ours = |last: &Craft| last.source != Source::Dji && (t.a.engine)(last.source).is_some();
+        let wanted = t.fleet.resume && t.fleet.last.as_ref().is_some_and(is_ours) && !self.receives();
         if wanted && left {
             t.wishes.push(Wish::Warn("auto-start skipped: the last one did not end in order".into()));
             t.say("Auto-start skipped: last start failed");
+            self.fell_now(t);
         } else if wanted {
             self.resume(t.a.now);
         }
@@ -71,6 +74,7 @@ impl Receive {
         self.guard_goes();
         t.wishes.push(Wish::Warn(format!("auto-start skipped: storage error: {why}")));
         t.say("Auto-start skipped: storage error");
+        self.fell_now(t);
         false
     }
 

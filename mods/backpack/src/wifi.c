@@ -126,6 +126,12 @@ static int insert_copy(const char *run, const driver_word_t *words, size_t count
 
 int wifi_driver_loaded(void) { return module_loaded(TG_BACKPACK_RADIO_MODULE_NAME); }
 
+/* The kernel makes the module's folder anew with each loading, and gives it the next number */
+uint64_t wifi_driver_id(void) {
+    struct stat st;
+    return stat("/sys/module/" TG_BACKPACK_RADIO_MODULE_NAME, &st) ? 0 : (uint64_t)st.st_ino;
+}
+
 int wifi_driver_fits(void) {
     struct stat st;
     return stat(TG_BACKPACK_RADIO_MODULE, &st) == 0 && (size_t)st.st_size == TG_BACKPACK_RADIO_MODULE_SIZE &&
@@ -318,12 +324,12 @@ void wifi_select(int second) {
     snprintf(g.ifname, sizeof g.ifname, "%s", second ? TG_BACKPACK_RADIO_SECOND_INTERFACE : g.first_name);
 }
 
-int wifi_second_add(int fd) {
+int wifi_second_add(int fd, int client) {
     msg_t m;
     start(&m, g.nl80211, NL80211_CMD_NEW_INTERFACE);
     put32(&m, NL80211_ATTR_IFINDEX, (uint32_t)g.first);
     put(&m, NL80211_ATTR_IFNAME, TG_BACKPACK_RADIO_SECOND_INTERFACE, (int)sizeof TG_BACKPACK_RADIO_SECOND_INTERFACE);
-    put32(&m, NL80211_ATTR_IFTYPE, NL80211_IFTYPE_STATION);
+    put32(&m, NL80211_ATTR_IFTYPE, client ? NL80211_IFTYPE_P2P_CLIENT : NL80211_IFTYPE_STATION);
     put(&m, NL80211_ATTR_SOCKET_OWNER, NULL, 0);
     if (ask(fd, &m, NULL, NULL) || !(g.second = (int)if_nametoindex(TG_BACKPACK_RADIO_SECOND_INTERFACE))) return -1;
     wifi_select(1);

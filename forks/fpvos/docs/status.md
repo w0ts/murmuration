@@ -1,4 +1,8 @@
-# Status (2026-12-23)
+**In Murmuration this receiver is locked: it does not transmit and no session starts. What follows is the authors' text about their own version, which transmits. Do not install that one over Murmuration.**
+
+# Status
+
+The summary below is of 2026-12-23. Later entries have their own dates.
 
 The goggles pair with a BETAFPV P1 AIO running fpvOS kestrel-air and link to it, and the link holds. The air unit steps
 its rate up to MCS 10 (6,463 kbps), and its video shows live on the panel: the first picture within the first second, about
@@ -10,6 +14,8 @@ The replies are made on the modem since 2026-12-23 ("Replies" below). The measur
 recorded ones.
 
 How it works: [architecture.md](architecture.md).
+
+**Goggles N3:** this file is about the Goggles 3. The N3 port, its bench runs and what is open: [n3.md](n3.md).
 
 ## Running it
 
@@ -33,36 +39,44 @@ Not tried yet:
 
 1. Air unit off and on again while the picture shows: how long until the next one (the radio is loaded anew).
 2. While it waits for the air unit, ending it by the row of the aircraft DJI's UI has. (By the ANALOG row it works, and BACK does not end it.)
-3. With an armed O4 aircraft, and with Analog on: it is refused, and Home says why.
+3. With an armed O4 aircraft: it is refused, and Home says why. With Analog on it asks, stops Analog and starts (works on an N3, 2026-12-31; not tried on a Goggles 3).
 4. Another aircraft than the one DJI's UI has: DJI asks and switches after the session ended.
 5. Pair from its row on the mod's page. The same pairing from the bench works and goes on into the video (2026-12-24, "Pairing" below).
 6. Record: the REC sign, a file on the card, and that it is closed when the session ends. And by itself (`recording: armed` in tinkerglass's log):
-   from arming to disarming, two files with a loss of the link of more than 6 s in between, none with DJI's setting off.
+   from arming to 3 s after disarming, one file through a loss of the link, none with DJI's setting off, and one started by hand goes on after disarming.
+   And that it lasts as long as it took ("A recording's times" below).
+   The tones (2026-12-29, host tests only): one as it starts, two as it ends, three without a card. Static analysis of
+   `libapp_util.so` (`BuzzerManager::initAudioFile2EffectMappings`) shows only 9 UI WAV cues (navigation, connect,
+   and low-battery/sleep warnings) with no recording-start/stop WAV, though still worth a quick listen on hardware.
 7. The row next to OPENOFDM.
 8. Air unit power and Low power while disarmed: that the air unit takes them, the message, and arming, when its signal gets up to
    9 dB stronger at once. The P1 cannot pretend to be armed: it takes its flight controller, props off.
+
+9. The reception HUD (2026-12-29, host tests only): the strip at the top over a picture; that the levels follow each antenna when a hand covers it; that DJI's battery icon goes
+   and comes back under a menu; whether the strip covers something of the flight controller's OSD (a 16:9 picture fills the screen, "HUD position" moves it down).
 
 On the bench:
 
 ```sh
 fpvos_view tx-safe audit                                              # zero-emission TX cal/safety audit (PA OFF)
 fpvos_view join --assets=DIR --live-tx --seconds=20 --bind            # pair
-fpvos_view join --assets=DIR --live-tx --seconds=16                   # link, 5 MHz (stock-calibrated +12.5 dBm default)
+fpvos_view join --assets=DIR --live-tx --seconds=16                   # link, 5 MHz (auto dynamic TX TPC default)
 fpvos_view join --assets=DIR --live-tx --seconds=16 --width=auto:20   # as the menu starts it
 python3 test/bench_eval.py --serial SERIAL --tg-dir /path/to/tinkerglass          # auto 5->20->40 MHz + live 1080p frame snap/check
 python3 test/bench_eval.py --attach --serial SERIAL --tg-dir /path/to/tinkerglass # check running goggles UI session + live 1080p frames
 ```
 
-- Live TX uses stock-calibrated power limits, live `scp.img` thermal protection, cold-switching RFC order, and PA-OFF
-  internal-loopback TX IQMC/LO calibration ([tx_power_and_cal.md](tx_power_and_cal.md)); `--region=auto|ce|fcc|0..14`,
-  `--tx-power=DBM`, `--tx-cap=DBM`, and `--no-tx-cal` override the defaults.
+- Live TX uses stock-calibrated power limits, AP-side closed-loop dynamic TX power control (`--tx-power=auto` default),
+  live AP SARADC thermal protection, cold-switching RFC order, and PA-OFF internal-loopback TX IQMC/LO calibration
+  ([tx_power_and_cal.md](tx_power_and_cal.md)); `--region=auto|ce|fcc|0..14`, `--tx-power=auto|DBM`, `--tx-min=DBM`,
+  `--tx-cap=DBM`, and `--no-tx-cal` override the defaults.
 
 - Start the pairing run, then press the air unit's button. The other way round, wait 8 s after its `pairing: start`: before
   that it cannot be locked to. It pairs on CH 15 only.
 - Without `--live-tx` nothing is transmitted. The other defaults are what the menu uses, but for the width.
 - `--ant=1` is the default: on the bench antennas 0 and 2 clip the converter. It is what the search for the rhythm from samples listens to; once
   the DSP runs, antennas 0 and 1 are added up. `--no-both` keeps to the one.
-- At 20 and 40 MHz the channel follows the pilots within a burst ("Open items"; flown at 20 and 40 MHz). With `--quad` across **10, 20, and 40 MHz**, standalone `fpvos_cp.bin` on Sparrow2's 416 MHz CP Cortex-M7 upgrades combining to per-subcarrier 4-antenna MRC + regularized 4x4 MMSE-IRC with per-antenna pilot tracking (`FPVOS_NO_CP_MRC=1` forces wideband fallback; `FPVOS_NO_IRC=1` disables off-diagonal interference nulling). On 40 MHz, software-pipelined CEVA-XC radix-4 FFTs + fused post-FFT `sub_mrc_side` + 24-symbol `CP_STASH` (`0x731c0000`) run at ~48.5 us/sym on silicon (matching the 48.57 us/sym on-air symbol rate) with zero post-lock ring overruns.
+- At 20 and 40 MHz the channel follows the pilots within a burst ("Open items"; flown at 20 and 40 MHz). With `--quad` across **10, 20, and 40 MHz**, standalone `fpvos_cp.bin` on Sparrow2's Cortex-M7 CP (boosted to stock 624 MHz via `PMU 0x40004114`, up from LK's 416 MHz default) upgrades combining to per-subcarrier 4-antenna MRC + regularized 4x4 MMSE-IRC with per-antenna pilot tracking (`FPVOS_NO_CP_MRC=1` forces wideband fallback; `FPVOS_NO_IRC=1` disables off-diagonal interference nulling). On 40 MHz, software-pipelined CEVA-XC radix-4 FFTs + fused post-FFT `sub_mrc_side` + 24-symbol `CP_STASH` (`0x731c0000`) run at ~48.5 us/sym on silicon (matching the 48.57 us/sym on-air symbol rate) with zero post-lock ring overruns.
   - Offline moving-multipath benchmark (`ar8030_burst_fade 4 20 8 -10 100 30 40 0 20`, 4-ant 20 MHz MCS 8, 100 ns delay spread, 20 m/s): wideband `by pilots` loses 32.5 / 47.5 % of half-bursts (2.75 passes), oracle wideband `known` loses 0.0 / 2.5 % (1.29 passes), while per-subcarrier CP-MRC loses **0.0 / 0.0 %** (0.90 passes). Under a +12 dB co-channel interferer (`fpvos_cp_mrc_test` & `build_fpvos_burst.py --cp-mrc`), pure MRC fails all 64..96 words while 4x4 MMSE-IRC recovers **0 failed words** (+17.1 dB SINR gain).
   - Live DJI Goggles 3 bench (CH 15, P1 air unit, `--live-tx --quad`, 2026-12-26): CP boots at 416 MHz (`ver=1`, zero faults), completes header 4x4 MMSE-IRC + weights in **439–530 us** and scattered-pilot updates in **284 us**, sustaining 0 missed bursts / 0 picture errors / `duty_rej=0` across all widths:
     - **10 MHz CP-MRC+IRC:** `2,452` halves (`1,218` bursts, `missed=0`, `over=0`, `longest=153 us`), CP `10,219/10,219` jobs (`hdr=439 us`), `468/468` pictures (0 errors).
@@ -170,20 +184,32 @@ in `run/fpvos/told`. After Rotate the video mode is sent again, because the pict
 go to the modem with the policy (`FPVOS_POLICY_PROFILE`). As in fpvOS, MCS 10 at 40 MHz is for "Quality" only, and "Low latency" waits 10 to 80 s before a rate that failed is tried again. Power is a list of its own (`channels --power`, kept in the data directory's `power`) with what the last air unit linked has, by its model as in fpvOS's own receiver
 (`fpvos_air_offer()`, the session's note in `run/fpvos/vtx`); before one has said it, 25, 100 and 200 mW. An air unit gets the next lower one of a level it does not have (`fpvos_air_fit()`), since it would take an unknown one for "up to 500 mW".
 
-The defaults are fpvOS's too: 25 mW, up to 40 MHz, Balanced, 2 strips. Power, video mode and the camera's settings are kept for each air unit (`fpvos_unit.h`), the others count for all, as there.
-Host tests only, neither the exchange with a second air unit nor these defaults have run on the goggles. An air unit without a `power` file gets 25 mW, **so choose more in "Air unit power" before a flight**.
-Left out: fixed levels of power (at the user's word), "Auto" as a bandwidth (it is the same as 40 MHz with kestrel-air), MCS 1, 2, 4, 7, 9 and 11 (the radio has no such rates; it takes the next lower one) and 10 (the same as no limit).
+The defaults are fpvOS's too: 25 mW, Balanced; but strips are off here and 2 there, and the width goes up to 20 MHz here and 40 there: in the flight of 2026-12-29 all 6 breaks
+of the picture (47 to 63 ms, in 33 s) came at 40 MHz. A flight at 20 MHz to compare is still to come. Power, video mode and the camera's settings are kept for each air unit (`fpvos_unit.h`), the others count for all, as there.
+Host tests only, neither the exchange with a second air unit nor these defaults have run on the goggles. An air unit for which nothing was chosen gets 25 mW, **so choose more in "Air unit power" before a flight**. Its power and the bandwidth are held by the session (`fpvos_power_held.h`), not by the settings page.
+Left out: fixed levels of power, "Auto" as a bandwidth (it is the same as 40 MHz with kestrel-air), MCS 1, 2, 4, 7, 9 and 11 (the radio has no such rates; it takes the next lower one) and 10 (the same as no limit).
 
 Seen in the log of 2026-12-28: a P1 names itself and gets its list of power (25, 100, 150, 200 mW); all 12 settings it has were sent once, at their defaults,
 and not again after two restarts of the receiver. Reported to work, without a log of it: Saturation at 10, 720p 60, Rotate, the channel move as it was then. An air unit that
 starts anew gets all of them again, also if it is back before the link counts as gone (that case in the host test only). Open: Max MCS and the profiles in flight; any other air unit, so also the GT Pro's 1 to 4 W.
 
+**The video starts anew without the receiver** (2026-12-29, from the n3 branch; [architecture.md](architecture.md), "Video decoder"). **Not run on the goggles.** Another video mode or number of strips, and a decoder
+that fails, no longer take the radio and the link down. Host test (`fpvos_video_out_test.c`, with `duml_stub.c` in place of DJI's library): other sizes, 2 to 4 strips, a decoder that crashes, 12 times in
+a row; the last picture stays, and there are never decoders in two processes. The n3 branch's author measured 92 to 105 ms for a new decoder on the N3 with a test program. DJI's library on the Goggles 3 (01.00.1600) has the calls for passing buffers, with the same arguments.
+To check on the bench: change the video mode, then strips off to 2 and back only if a restart of the goggles does not matter; the log should say `join: video: ...: starting anew` and `video_out: the decoder's program anew`, with
+no new start of the radio. Compare `decoder` in the latency line with before: every picture now passes through one more process.
+
+**OSD frozen or missing** (2026-12-29, from the n3 branch, host test only). The length of the air unit's MSP messages counts the type byte, so the parser took one byte too many of each. That put a 0 into every screen
+cut over two messages (more than 172 bytes), whose checksum then failed: the last good screen stayed, or none came.
+
 **Strips and Refresh Sync** (2026-12-28, from the n3 branch; [architecture.md](architecture.md)). **Tried on the bench only, not in flight**, with a P1 that kept overheating,
 so in runs of 20 to 45 s. Against a stand-in for DJI's library on a computer, 2, 3 and 4 strips come together right, also enlarged and with strips missing, and no decoder opens beside one that decodes.
-- "Strips" is 2, as in fpvOS. Live with 2 at 1080p 60, 720p 60 and 1408x1056 50, and with 3 at 1080p 60: no decoder errors, no tearing seen, no restart of the goggles. Delay at 1080p 60, median: 39.6 ms
+- **"Strips" is off by default and marked experimental**; fpvOS has 2. Live with 2 at 1080p 60, 720p 60 and 1408x1056 50, and with 3 at 1080p 60: no decoder errors, no tearing seen. Delay at 1080p 60, median: 39.6 ms
   whole, 34.1 with 2 (41 s), some 33 with 3 (62 s). 4 has not run. Some strips are dropped as a link starts, while the decoders open.
-- DJI's decoder driver has restarted the N3 when a decoder began beside one that already decoded. The order of things here avoids that, but the fault itself was not found.
-- If a try does not end well (`strips_try` in the data directory outlasts it), the next start takes whole pictures until another number is chosen.
+- DJI's decoder driver has restarted the N3 when a decoder began beside one that already decoded. The order of things here is meant to avoid that, but
+  **the Goggles 3 restarted too**, on 2026-12-28 with 2 strips on the bench: a kernel panic in that driver as the second strip's decoder opened, after 7 good starts. The cause was not found, and
+  it can also happen when the video starts anew in flight, which would mean no picture until the goggles are back.
+- If a try does not end well (`strips_try` in the data directory outlasts it), the next one takes whole pictures until another number is chosen.
 - "Refresh Sync" is on, as in fpvOS, whose AUTO is LEAD for a screen like ours. It does something at 50 and 100 pictures a second only: the log says `lead: the camera is in step`.
   Live on 2026-12-28 with a P1 at 1408x1056 50: it locked, twice. It makes the delay steady rather than shorter: 42 to 44 ms from second to second, against 33 to 48
   while the camera drifted past the refreshes. `panel` stays at some 6 ms, because the radio's delay varies by nearly a refresh from picture to picture; 5 to 8 % of the pictures still came one refresh late.
@@ -198,6 +224,14 @@ running link and also while armed; how, in architecture.md, "Session" and "Chang
   half burst sent again at five of them. The first three had the picture running; then the air unit stopped sending pictures at 95 °C, see below.
 - **There is no time to give away in the header at 40 MHz.** Checking the signs of symbol 0 ahead of every estimate, 72 us, made a third of all bursts late (393 of 1,200). They are checked only after a burst that was not surely
   the air unit's (`fpvos_cp_pick_signs()`), it is always one estimate, and being late leaves the carrier alone. The header takes 509 to 519 us, 635 at the most.
+- **A lost air unit no longer restarts the receiver** (2026-12-29, host test only: `test/fpvos_relink_test.c`). The radio is loaded anew as before, but the
+  last picture stays, and the decoders, the OSD's connection and the HUD go on (architecture.md, "Air unit away"). To check on the bench: switch the air unit off and on
+  again. The log should say `join: the link begins anew`, `TX power solved` once more, `the radio is ready again after N ms`, then `took us`, and the picture should come back
+  whole. Also: leave it off for some minutes (every 30 s the same, with no growth of memory), and end the session while it waits.
+- **Steps up to 40 MHz lost bursts, now fewer; not proven clean.** In the first flight (2026-12-28, 170 s) 4 of 5 steps up lost some 4 bursts or more, a stutter each. The first burst after the step had more to do in its header
+  (the noise's directions, the check for half a symbol) than the ring leaves time for. Now it does without the first, and the check comes once the samples are safe (`burst_first40()`). In a timing model: 1 to 4 late bursts
+  before, none now. On the bench with a P1: none late at the two steps up that were seen, but one of them still broke the picture for 67 ms, and a step down for 107 ms, neither explained; the run ended after one of six rounds.
+  Never flown. Also new, for every burst at 40 MHz: the data's symbols are still tried with one symbol of the ring to spare, not four.
 - AUTO took its own air unit on 5839 MHz for noise and moved: before the link its pauses do not show in the levels (105 dB, 99 in the quietest eighth of a millisecond). It now waits up to 10 s for the signal over the noise
   that the modem measures between the bursts of a link of 10 MHz and more, and stays from 25 dB on: on the bench 53 dB, and it stayed. A link that stays at 5 MHz goes by the levels alone, as before.
 - **The air unit ran hot in these runs.** On the bench a P1 at 25 mW went from 78 to 95 °C within half a minute at 40 MHz. In two runs it stopped its encoder there and said so (`stopped` in the log's `air=`), while the link
@@ -245,6 +279,7 @@ correction passes a half burst at each step. `passes=` in the status line is the
 - **Damaged pictures** keep the hardware decoder busy for ~50 ms each, and it leaves their plane sizes at zero. A
   picture dropped because of that damages the next ones: one run showed only every third picture for 13 s. So when the
   decoder falls behind, `join` empties its queue, asks for a keyframe and goes on with that (1.5 s at most).
+  A picture whose end is lost to damage is let go at 1 MB, what the decoder takes at once, and a keyframe is asked for (`AR8030_STREAM_MAX_AU`, host test only).
 
 ## Measurements
 
@@ -322,7 +357,7 @@ That is about 170,000 of a 40 MHz burst's 1.6 million, which some ten more passe
 `--no-follow` is gone with it: the 20/40 MHz program always follows the pilots. Left to do, by size: the header's sums, the pilots' sum, the nodes and the division in `emit_follow()`, `emit_pack`.
 
 **No waiting for the DMA** (2026-12-25, numbers from the simulator, never run on the goggles): every fetch was waited for, about 600 us a burst with four antennas at 40 MHz. The packets alone
-did not tell: with 2.25 GB/s in, 3.3 out and 832 M packets/s they give what the logs have (four symbols: 152 us with two antennas, 186 with four). Now the next antenna's window comes while one is added
+did not tell: the simulator models 2.25 GB/s in, 3.3 out and 832 M packets/s (silicon DSP PLL runs at 819 MHz = 63 × 26 MHz / 2) and matches what the logs have (four symbols: 152 us with two antennas, 186 with four). Now the next antenna's window comes while one is added
 up, the next symbol's first two while a symbol is at work (if the job has another one), and the next pair's table while a pair is corrected. No job ends with a DMA at work.
 The products' packets also take the load, the store or the shift that the SDK's transforms have beside theirs (`Sched.beside`), and `still_seek` was written anew for that. Bit for bit as before.
 The simulator's DMA takes its time now, and what is not there yet reads as something else; the check runs one to four symbols a job, as the bridge does.
@@ -361,6 +396,34 @@ A new instruction in a kernel is right only once the kernel itself ran on the go
 
 **On the bench** (2026-12-25 18:46, the bench unit, four antennas, 25 mW, 70 C): 5 MHz 0 of 1,424 half bursts failed at MCS 8 and 6 after the link's first second (in it 5 of 306, with the decoder of before 2 of 304), 40 MHz MCS 8 0 of 950. With the signal fading to nothing, against the decoder of before: 40 MHz MCS 8 265 of 5,230
 (337 of 5,178), 5 MHz 1 of 3,562 (9), 20 MHz 5 of 3,932. A pass with its check takes 11.6 us at MCS 8 (some 18 to 20), and about as much at MCS 10. `BURST_PASS_US` is still 20: until it is lowered the time saved is not used for more passes.
+
+### A recording's times
+
+**Nothing here was measured with this mod yet**; the correction (`preload/rec_times.c`, 2026-12-29) ran in host tests only.
+
+- Measured by others: OpenOFDM's files were 8 to 11 % slow at 100 Hz, with 2 to 20 % of the frames lost; Analog's 4 to 6 % slow at every second refresh
+  of 59.94 Hz and 1.3 % at every one.
+- The rule (gaps rounded to the grid, at least one slot) gives all three with 2.5 to 6 ms of jitter in a simulation. With 1 to 6 ms and up to 20 % lost it
+  gives for us, as DJI writes the file and corrected:
+
+| panel | grid 48 | grid 50 | grid 60 | corrected |
+|---|---|---|---|---|
+| 100 Hz | +4 to +12 % | 0 to +10 % | -17 to +6 % | 0.0 to +0.3 % |
+| 90 Hz (720p 90) | -6 to +6 % | -10 to +5 % | -23 to +3 % | -0.1 to +0.3 % |
+
+- The length is known to some 0.5 s, whatever it is: the file says only the second it was made in.
+- Two of DJI's own O4 recordings of 2026 (H.264, a grid of 60) have the layout the code expects; copies were rewritten, 48 and 18 bytes differed.
+- OpenOFDM saw in flight that the panel does not take a new timing while DJI's recorder runs. Then 720p 90 is not locked if the recording begins first, and
+  the panel goes dark for each try. If its rate does change on the way, the file is as long as it should be, but a part of it is off: 3 s after half of
+  2 minutes at 100 and half at 90 Hz.
+
+- The Goggles N3 does not use it: its panel gives the recorder 60 pictures a second and DJI's recorder stands at 50, so it is set to 60 for a recording
+  and back afterwards (`recording: rate 60, was 50: 0` in the log). **Not measured with this build.**
+
+To measure: a running stopwatch before the camera, 3 minutes each at 1080p 60, 1080p 100 and 720p 90, first with a build without the correction, then with
+it; noting the wall time from press to press. Then `ffprobe -v error -show_entries format=duration FILE`, and for the gaps
+`ffprobe -v error -select_streams v:0 -show_entries packet=duration_time -of csv=p=0 FILE | sort | uniq -c`. The log has a line for each file
+(`recording: ... was ... (... ms a frame, was a grid of ...)`). Once also right after an O4 aircraft of 60 pictures a second, and one of 48 or 50.
 
 ## Open items, in order
 
@@ -641,6 +704,136 @@ A new instruction in a kernel is right only once the kernel itself ran on the go
     unreadable, though they were read, and count whether their packet comes again within 10 blocks (`join: bench: made unreadable and come again`). At 20 MHz: 38 of 38 first halves and
     31 of 31 second halves, 3 blocks later, no broken picture. At 40 MHz: 0 of 34 and 0 of 47, 13 and 17 decoder errors in 25 s. The reply was spoilt at 20 MHz's time, 1.3 ms after its
     header had gone. With the window moved by the reply's time: 36 of 36 and 43 of 43, no decoder error.
+    **The first half of a burst that is damaged whole did not come again: changed, not on the goggles yet** (2026-12-29). In the logs of all flights since the second halves are asked for, by the blocks whose number could be read:
+    of bursts with both halves damaged the first half came again 1 time of 9 at 40 MHz and 10 of 42 at 20, the second 9 of 9 and 28 of 32. At 20 MHz those that failed after few passes came back, those with some 40 and more did not.
+    About 8 of the 21 breaks in the picture in the flight of 2026-12-28 were such bursts. The cause: the reply was spoilt only once all of the half had been through the correction. At 40 MHz that begins 2,186 to 2,251 us
+    after the burst's begin (234 bursts traced on the bench) and the reply's header goes out at 2,249, so it was always too late. How it is now: architecture.md, "What it repeats".
+    In the timing model of the bridge at 40 MHz the reply was spoilt for 0 of 174 hopeless first halves before, and for all 174 now if one of the first 10 of 16 pairs is wrong; if only a later one is, still for none. No overrun.
+    **Flown 2026-12-29 (3743f60): asking at the first wrong pair and blanking the reply's data does not work at 40 MHz.** 0 of 11 first halves with a readable number came again, also
+    where two replies in a row had their data blanked: the air unit goes by the header alone. The blanking is taken out again.
+    **The first half is looked at before its reply's header goes out: built 2026-12-29, not on the goggles yet.** How: architecture.md, "Only the header counts". In short: the DSP
+    transforms the first ten data symbols while the CP reads the header and joins them afterwards, which gives the bridge 0.55 ms before the second half's samples have to be out
+    of the ring; in it the first half is unpacked and its first pairs corrected. The limits for "more passes will not do" are in `fpvos_early.h`, from 34,000 replayed first halves.
+    Timing model with the bridge's own code, job times from the trace of 2026-12-28 and from the emulator, the correction's results from the replayed halves (new against old, 5,286 bursts a case):
+
+    | 40 MHz, every 5th first half damaged whole | header taken away in time, new | old | bursts not read | ring overruns | first half kept at | burst through at |
+    |---|---|---|---|---|---|---|
+    | MCS 6, strong signal | 1,062 of 1,062 | 279 | 0 | 0 | 1,069 us (old 1,325) | 3,047 us (old 3,290) |
+    | MCS 8, strong signal | 1,062 of 1,062 | 279 | 0 | 0 | 1,069 | 3,047 |
+    | MCS 10, strong signal | 1,062 of 1,062 | 282 | 0 | 0 | 1,069 | 3,439 (old 3,681) |
+    | MCS 6, 30 % of the halves at the edge | 1,073 of 1,092 | 374 | 0 | 0 | 1,069 | 3,352 |
+    | MCS 8, the same | 1,062 of 1,062 | 282 | 0 | 0 | 1,069 | 3,219 |
+    | MCS 10, the same | 1,062 of 1,064 | (1,050 of 2,032) | 0 | 0 | 1,069 | 3,677 |
+
+    A damaged first half is known 1,420 us after the burst's begin (latest 1,491; the header's limit is 2,189). No half that was right was asked for, no header taken away without cause.
+    From the third burst after a search on (before that the place is not sure, and nothing is transformed ahead). With the DSP's symbol jobs 10 % slower: the same. 20 % slower, where
+    keeping a symbol takes longer than the next one takes to come: no overrun either, the look then leaves the ring more time (`keep_bb`), and finds about half.
+    **What it does not do:** on a weak signal, without damaged bursts, it finds few of the first halves that fail (MCS 8 at the level where most fail: 136 of 389 in time, old 157 of 625;
+    MCS 10 there: 252 of 930, as before), because there a half fails in one late pair or for lack of time for passes. It brings back halves; it does not make a weak signal better.
+    A side effect in the model: the burst is through some 240 us sooner, so fewer halves fail for lack of time (MCS 10 at the edge: 4 against 4,074 first halves).
+    **Limits met on the way, none of them the chip's:** the wide DSP image was exactly as large as its slot (the slot now begins 32 KiB lower, at 0x731F8000: `dsp_burst_base`);
+    the 1.0 ms of the four-antenna ring is the 700 KiB it was given of the 3 MiB (a ring that held a whole burst, 1.4 ms, needs some 1 MiB in one piece, or lanes at different
+    strides: not done). **Door 2 takes a longer ring (tried 2026-12-29, goggles, no air unit, receiving only):** with 67,584 words an antenna from 0x732F0000
+    (1.51 ms) and with 71,680 from 0x732E0000 (1.60 ms), both ending at 0x733F8000, every word of all four rings changed between three reads 30 ms apart, the 8 KiB
+    below stayed as filled, and the count of written samples ran at 44.8 MS/s (`~/fpvos-bench/long-ring-2026-12-29`: `mk.sh` builds a copy of the mod with the ring so
+    and a `ring-test` command, `run.sh`, `look.py`). Not seen with noise: that the samples go on without a gap where a ring wraps. **Built into the mod 2026-12-29, not yet run on a link:**
+    at 44.8 MS/s the four antennas' rings are 71,680 samples each (1.6 ms; a burst of 40 MHz is 1.4), from `iq_ring_base` 0x732E0000 up to the control block at
+    0x733F8000, 286,720 bytes apart at every rate (`rxdfe_door2_lane_stride`); at 11.2 and 22.4 MS/s they stay 44,800 samples (4 and 2 ms), and so does the bench
+    recorder's at 44.8 (it does not ask for the long one, and copies the rings next to each other before it sends them). The bridge asks with `FPVOS_L1C_FLAG_LONG`
+    and reads the length back from the L1C's mailbox (`burst_captures()`). What lay there moved down into the free 0x73140000..0x73180000: the second piece of the
+    pairs' tables (`dsp_maps2_base`), both DSP start stubs and the thin rates' tables. Seen on the goggles without an air unit: both M7s and the DSP start from the
+    moved places, the search runs on four antennas, the stock radio comes back. Not seen: a link, so neither the long ring under the burst code nor the tables at
+    their new place under the decoder, nor the recorder's copy. Timing simulator on the bridge's code as it is, long against short ring (`sim_long`, `sim_short`):
+    ring overruns at the start 0 against 4, and more first halves known in time on a weak signal (MCS 8 where most fail: 246 of 402 against 81 of 389; MCS 6 at
+    the highest level replayed: 54 of 90 against 15 of 90); on a strong signal the same.
+    **What would get every lost first half known in time (replay, 2026-12-29, `~/fpvos-bench/breadth-2026-12-29`):** not the order of the pairs and not the
+    limits. At the levels where some halves are lost and some not, with 1,000 us for the correction, the order as it is knows 72 % (MCS 6), 85 % (MCS 8) and
+    83 % (MCS 10) of the lost ones. A few passes on every pair first and then the open ones is worse (66 to 79 %: such a round costs 400 to 600 us); the pair with
+    the most failing checks first gives 3 to 5 points if finding it costs no more than 4 us a pair; giving a hopeless pair up at any pass, or looser limits, 1
+    point. A shorter pass does it: 9 us a pass 87, 95 and 89 %, 6.5 us 96, 99.7 and 95 %. The halves that stay unknown have slow but good pairs first and the
+    wrong one late, and only the whole half corrected in time finds that.
+    **Where a pass's time goes beyond its kernel:** the check after every pass (711 packets against a pass of 5,503 at rate 2/3 in the emulator, 11 to 13 % on
+    top), not the loop around it (some 70 packets). Reckoned on the replay, not built: the check left out when the one before left a word far from right saves 15 to
+    31 % of the checks (2 to 3 % of a pass) with no pair seen right late; failing rows counted inside the pass, and a check only when few are left, up to 9 %;
+    pairing words of like difficulty nothing that can be had. A half at the edge needs 77 (MCS 8) to 121 (MCS 10) passes of a pair, three quarters of its time.
+    A pair without passes took 8.75 us on the chip in the trace of 2026-12-28 where its packets say 3.6 to 7: not split up yet.
+    **A half burst's correction jobs alone on the DSP (goggles, no air unit, 2026-12-29, `~/fpvos-bench/pair-time-2026-12-29`: a bench copy whose bridge
+    runs the jobs of a half as on a link over soft values dumped from the emulator, timed with the M7's cycle counter):** a pair without passes 7.1 to 7.7 us at
+    MCS 6 and 8 and 8.7 to 9.4 at MCS 10 (two a job; one a job 0.3 more each); a pass with its check 8.6 us at MCS 6, 8.9 at MCS 8, 8.4 at MCS 10. The emulator
+    says 4 % less for the pairs and 11 % less for the passes, so nothing is hidden on the chip: a pair's fixed work is as long as a pass. The bridge reckoned 12
+    and 13 us; it now reckons 9 (11 at MCS 10) and 10 (`BURST_PAIR_US`, `BURST_PAIR10_US`, `BURST_PASS_US`). Timing simulator with the chip's times: the old
+    numbers left the time unused (MCS 10, half the bursts weak: 880 first halves wrong, 856 of them only for lack of passes), the new ones 492 wrong, and the burst
+    is through 144 us before the next at the latest. Lost first halves known in time, with the chip's times: MCS 6 at the edge 90 of 90, MCS 8 weak 317 of 360.
+    Not on a link yet: `over=` and lost bursts at 40 and 20 MHz decide whether 10 and 9 hold.
+    **Bench with the air unit, 2026-12-29 (temporary folder, `FPVOS_HURT=0`: every 61st first half made unreadable; logs `b1-*`, `b2-*` in
+    `~/fpvos-bench/first-half-check-2026-12-29/logs`):** 40 MHz, this tree: 23 first halves made unreadable, 16 counted as come again, no broken picture,
+    `over=0`, no burst missed; the build before: 23, 0, 21 broken pictures, `over=1`. 20 MHz: 20 of 20 in both, `over=0`. The 7 not counted are the bench's
+    count, not losses: a first half made unreadable before it is unpacked has no packet number, the bench takes the second half's less one, and that is not
+    always it. The timestamps (a second run, 19 and 13): header back from the CP at 798 us, symbols 3 to 14 kept at 1,134, unpacked by 1,452, corrected by
+    1,614, told at 1,646, asked again at 1,482 (the limit is 2,189); burst through at 2,733 (latest 3,093, the next begins at 4,234). A job of two pairs takes
+    16 us and 4 to the next. The look's own counter stays 0 on a strong signal: it counts jobs whose passes the ring capped, and the burst's own budget is the
+    smaller one. Not shown: a weak signal (passes), so `BURST_PASS_US` 10 is confirmed on the chip alone.
+    **The CP's header, stage by stage (goggles, no air unit, 2026-12-29, `~/fpvos-bench/cp-header-2026-12-29`: a bench copy whose CP notes its cycle count at
+    13 places, fed a four-antenna header made by the host test; the chip's signs, rate and sums equal the PC's):** 509 us, the same every run. In us: noise matrix
+    16, symbols 1 and 2 turned at the 108 anchor tones 69, first estimate 38, smoothing 16, votes 34, smoothing 28, weights 94, coherence and slope 32, the tones
+    for the bridge 128 (101 of them the sway's 96 tones of three symbols), rate 9, weights to the shared memory 40 to 45. A single read of the shared memory costs
+    the CP 23 cycles, a word in a burst of eight 3.9; the header makes some 2,700 single reads, 150 us of it. With the sway's tones and the hop after a first answer,
+    weights and numbers could be out at about 400 us. **But that is not what holds the first half up:** with the header's results 100 us sooner the timing
+    simulator keeps the first half 64 us sooner (1,005 against 1,069 us: the DSP's own work bounds it) and knows a few more lost first halves in time at MCS 8
+    (266 of 373 against 246 of 402), none more at MCS 6 and 10. At MCS 10 where most fail, 906 of 930 wrong first halves are wrong only for lack of passes: the
+    burst's time for correction is the limit there, and of that the pairs' fixed work is 576 us (48 pairs of 12 us).
+    **Timestamps for the bench (`~/fpvos-bench/trace-2026-12-29`, never in the repository):** `mk.sh trace` patches a copy of the checkout so that the bridge notes,
+    in every 16th burst, each job to the DSP and when it sees it done, the header to and from the CP (with the CP's own count), pilots, replies, what it tells
+    the host, and each round of its loop over 20 us; `bench.sh` with `pk-trace` pulls them, `trace.py` prints a burst step by step or the summary (DSP idle between
+    which jobs, the CP's header as the bridge waits against the CP's count, the longest round). In the simulator the marks change nothing (times within 1 us).
+    To check on the bench: `FPVOS_HURT=0` at 40 MHz, which now makes the first half unreadable before anything looks at it (the symbols transformed ahead are shifted down to nothing),
+    and `made unreadable and come again`, `looks at the first half before its reply`, `over=`; then at 20 MHz, where nothing has changed but the blanking; then a flight.
+    **A pass of the error correction is over a fifth shorter: built 2026-12-29, timed on the goggles, no link tried.** The DSP's data memory is four blocks of 128 KiB
+    (from 0, 0x20000, 0x40000, 0x60000), and a block takes one access a cycle: two vector loads of a packet from one block cost a packet time, and a store wants a cycle
+    in which its block is not loaded from. The decoder had all but its columns between 0x20000 and 0x40000. Now the columns and state A are below 0x20000, what the rows said
+    and the edges' values above it, state B and the in-between minima at the end of the fourth block (`Place` in `ldpc_kernel.py`, `Pairs` in `build_fpvos_burst.py`); no
+    packet has changed, and the emulator's cases give the same bits. A pass alone, with the image's addresses, on the goggles (packet times of 1.19 ns; the same image timed over 200 and over 400 passes, which takes out the 62,000 packet times an image costs once):
+
+    | rate | packets | before | now |
+    |---|---|---|---|
+    | 1/2 | 5,691 | 7,880 (9.4 us) | 6,272 (7.5 us) |
+    | 3/4 | 5,787 | 8,250 (9.8 us) | 6,380 (7.6 us) |
+    | 2/3 | 5,503 | 7,720 (9.2 us) | 6,056 (7.2 us) |
+
+    ("Before" was timed over 100 passes only; the once-an-image cost is taken off it by reckoning.)
+    **`BURST_PASS_US` is still 13**: until a bench run shows what the bridge sees for a job of two pairs (11.6 to 11.8 us before), the time saved is not handed out as passes.
+    **What is left over the packets is some 590 packet times a pass (10 %), and nearly all of it is the two state buffers.** Timed with classes of operations taken out of
+    the same packets (`build_wait20.py`, `build_wait21.py`, rate 3/4, the once-an-image cost taken off): 13 without stores, 17 without vector loads, 80 without the stores
+    to the state buffers alone, 210 without the loads of state and in-between minima, 450 without the stores of the values, 505 without the columns' loads. An edge reads the
+    state from the buffer the edge before stored to, and state A shares its block with the columns that are loaded.
+    **Other blocks for the state buffers gain 2 % at most, and want room the image does not have** (`build_wait28.py`: state A, state B and the minima in each of the four
+    blocks, 64 layouts at rate 3/4): ours 6,374; best 6,235, with the two states in the third and fourth block, one each, and the minima in either. State A below 0x20000
+    as now costs 135 over that, state B there 55, the minima there 410; anything in the second block (what the rows said, the values) 550 to 890; both states in one block
+    520. The third block is all soft values in the image, so this belongs to a new memory map. Some 450 packet times stay in every layout. Not tried: the state kept in
+    registers from edge to edge.
+    **The scalar steps, the loops and the branches cost nothing:** 21 packet times a pass with every vector operation taken out. Each timed alone and free as well: entering
+    and turning a hardware loop (bodies of 8, 31 and 62 packets, 1 to 250 turns), a word load, a vector load, a store or a pointer write at any place in a loop's body, long
+    packets, a unit that reads another's fresh result, the pass at other places in the program memory.
+    **A slip in the timing, found 2026-12-29 and corrected above:** a probe image costs some 43,500 packet times once, plus 9 for each word of its code, and over the 100
+    passes of the earlier runs that read as 620 packet times a pass. The 1,200 "waits" (21 %) and the 520 "of the skeleton" reported before were half that slip. Differences
+    between images of the same size stand (the layout's gain, the orders, the slack).
+    Not a matter of the packets' order (30 other valid orders of the first round: within 7 below and 320 above ours, 7 of the second: within 7 below and 63 above) or of slack
+    (6 or 7 packets a vector in the first round, 5 or 6 in the second: the pass gets longer).
+    The rules, the probes and what is not understood about stores: s2-docs chapter 11, "Data Memory Timing"; `~/fpvos-bench/pass-wait-2026-12-29`. `ceva_sim.py` counts the
+    two sure rules now (`stalls`).
+    **A new memory map for the symbol jobs: looked into 2026-12-29, not built, and not worth building on its own.** A four-antenna burst at 40 MHz is 2.18 million packets in
+    the emulator; 60,440 of them load twice from one block (2.8 %), and 64,992 store and load in one (cost not known). The double loads: the samples with the rotation table
+    15,900; the transform's tables with its buffers some 19,000; the transpose 9,900 and the transform's first stage 8,400, both two lines of the transform's own 16 KiB;
+    the combining 3,200; the rest 4,000. All of it is below 0x20000, and nothing can leave: from 0x1F780 to 0x2AA00 the symbol's rows and the decoder's row messages take
+    turns, 0x25900 to 0x2AA00 are the CP's weights, and from 0x2C000 to 0x7D000 lie the planes, 324 KiB of the 512, full at 40 MHz. Within the first two blocks a
+    rearrangement could end perhaps half the double loads, 1 to 1.5 % of the burst's packets, by moving the buffers of every stage. Soft values of 8 bits would free
+    half the planes; the user decided against them (2026-12-29).
+    **First move, taken back (2026-12-29):** the three rows of a symbol's values went into the 8 KiB behind the rotation table (0x12000) and the window of
+    samples into the second block. With two antennas the rotation table is 16 KiB, not 8: the rows lay over it, and from the second data symbol on every
+    two-antenna wide burst came out unreadable. The check did not see it: it only printed how far the DSP's transform is from the C one (881 to 2,319 against 13)
+    and compared the bits with a C decoder fed the same rows. It now asserts that distance, and that the table lies over nothing. Four antennas were not
+    affected. The gain had been 13,000 double loads of 2.18 M packets in the emulator, never timed on the goggles.
+    The 5 MHz program's decoder keeps its old places.
     **Changes of width after that:** 48 changes between 20 and 40 MHz in two runs (the setting switched every 2 to 3 s; `FPVOS_AIR=1` has a bench run follow the settings' width and
     power), no block lost at any, no decoder error. Before, about 6 of 96 lost a burst. The step up to 40 MHz now wants 0.5 passes a pair at most (`FPVOS_WIDTH_UP40`), not 0.9.
     **Full power squashes the signal's peaks** (2026-12-25, bench, air unit disarmed, no motors; this corrects an earlier entry here that ruled full power out). Air unit the bench unit, MCS 8, live:
@@ -817,7 +1010,7 @@ A new instruction in a kernel is right only once the kernel itself ran on the go
     0.42 % at 40 MHz both ways, 0.05 % at 20 MHz (now), where 22 dBm loses none. It is one gap of some 45 ms until the air unit is back at full power.
     *Assumed:* 1 dB less from the air unit is 1 dB less here; the amplifier's curve between 13 and 22 dBm; four recorded channels stand for all at 40 MHz. The thresholds are from the P1, not tried for others.
     *Its highest level by the model* (2026-12-27, host tests only, nothing live): "Up to 500 mW" on a P1 now counts as 23 dBm, not 26. To see in the log: "air unit: BETAFPV P1 Air, up to 22 dBm" within 2 s of the link.
-    To do, on both P1s (they differ), with a fan and short runs: `FPVOS_AIR=1 join --air-power=DBM` (bench: holds one level; the setting must be "Up to" a higher one) at 13, 16, 18, 20, 22: does it take
+    To do, on both P1s (they differ), with a fan and short runs: `FPVOS_AIR=501 join --air-power=DBM` (bench: holds one level; FPVOS_AIR is the power, "up to" 500 mW, and must not be lower) at 13, 16, 18, 20, 22: does it take
     the request, squashing and passes at each; then automatic with a fade and a recovery. Before any install the transmitter checks of PR 11.
     1, 2 and 4 W air units are not in the menu: the model has to be read first, and someone has to test it.
 

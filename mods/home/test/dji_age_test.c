@@ -37,7 +37,7 @@ int main(void) {
         memcpy(part, FREE, cut);
         part[cut] = 0;
         const char *left = at(part, 100000);
-        CHECK(!strstr(left, "linked=0") && !strstr(left, "armed=0") && !strstr(left, "lost=0") && !strstr(left, "owes=") && !strstr(left, "heard="), part);
+        CHECK(!strstr(left, "linked=0") && !strstr(left, "armed=0") && !strstr(left, "lost=0") && !strstr(left, "aloft=") && !strstr(left, "owes=") && !strstr(left, "heard="), part);
     }
     char small[16] = "linked=0\n";
     CHECK(tg_dji_stamp(small, sizeof small, 123456) == -1 && !strcmp(small, "linked=0\n"), "no room for the time: the text stays, and is an old one");

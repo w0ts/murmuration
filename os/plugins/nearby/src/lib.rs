@@ -1,5 +1,5 @@
 //! How phones and computers in the network find the goggles: a service, for every plugin that offers one (AirPlay, the web page,
-//! Recordings share), and the addresses `goggles.local` and `<name>.local`, for the plugin that makes the network.
+//! Recordings share), and the addresses `<name>.local`, for the plugin that makes the network.
 
 pub mod announce;
 mod direct;

@@ -39,6 +39,8 @@ pub struct Reason {
     /// Of the request that it is about
     pub seq: u32,
     pub rx: Rx,
+    /// Only another channel is refused: the picture that was on goes on
+    pub stays: bool,
     pub text: String,
 }
 
@@ -185,7 +187,12 @@ impl Look {
 
     /// It has given up this very request
     pub fn gave_up(&self, rx: Rx, seq: u32) -> Option<Gone<'_>> {
-        self.reason.as_ref().filter(|r| r.rx == rx && r.seq == seq).map(|r| Gone { rx, reason: Some(&r.text) })
+        self.reason.as_ref().filter(|r| r.rx == rx && r.seq == seq && !r.stays).map(|r| Gone { rx, reason: Some(&r.text) })
+    }
+
+    /// It cannot change to the channel of this very request, and goes on with the one before
+    pub fn stays(&self, rx: Rx, seq: u32) -> Option<&str> {
+        self.reason.as_ref().filter(|r| r.rx == rx && r.seq == seq && r.stays).map(|r| r.text.as_str())
     }
 
     /// `then`: DJI's link when the user chose, or was asked

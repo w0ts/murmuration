@@ -79,6 +79,12 @@ int main(void) {
     fpvos_lat_arrived(&L, 2000000u, 1000500u, 18000u, 2009000u); /* whole: nothing to take out */
     assert(fpvos_lat_shown(&L, 2000000u, 14000u, 8000u) == 1 && L.last.worst[FPVOS_LAT_DECODER] == 14000u);
 
+    /* the HUD's figure: the last one stays when the status line has just cleared them, and goes once the caller says so */
+    const int figure = fpvos_lat_figure(&L.last, -1);
+    assert(figure > 0 && figure == (int)(fpvos_lat_ms(&L.last, FPVOS_LAT_SUM, 50u) + 0.5));
+    fpvos_lat_clear(&L.last);
+    assert(fpvos_lat_figure(&L.last, figure) == figure && fpvos_lat_figure(&L.last, -1) == -1);
+
     printf("fpvos_latency_test: ok\n");
     return 0;
 }

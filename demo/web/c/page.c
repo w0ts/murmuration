@@ -125,7 +125,7 @@ static void noise(void) {
 
 /* ---- a landscape: a recording, or the room in front of the goggles (scene.h) ---- */
 
-enum { SW = W / 2, SH = H / 2, CELL = SW / BH_SW };
+enum { SW = W / 2, SH = H / 2 };
 static uint32_t g_scene[SW * SH];
 
 static uint32_t half(uint32_t a, uint32_t b) { return (a & b) + ((a ^ b) >> 1 & 0x7f7f7f); }
@@ -159,64 +159,41 @@ static int text_of(const char *name, char *out, size_t n) {
     return got > 0;
 }
 
-/* The tiny soft picture that DJI's video service gives home_over: here from g_scene. px: how far it is spread, one standard deviation */
-static void soften(bh_small *s, int px, int64_t now) {
-    static float cell[3][BH_SH][BH_SW], across[3][BH_SH][BH_SW];
-    enum { REACH = 5 };
-    float part[REACH + 1], all = 0;
-    /* the cells alone make it about 15 soft */
-    const float wide = px > 15 ? __builtin_sqrtf((float)(px * px - 15 * 15)) / BH_CELL : 0.2f;
-    for (int i = 0; i <= REACH; i++) { part[i] = __builtin_expf(-(float)(i * i) / (2 * wide * wide)); all += i ? 2 * part[i] : part[i]; }
-    for (int y = 0; y < BH_SH; y++)
-        for (int x = 0; x < BH_SW; x++) {
-            uint32_t r = 0, g = 0, b = 0;
-            for (int j = 1; j < CELL; j += 3) for (int i = 1; i < CELL; i += 3) {
-                const uint32_t p = g_scene[(size_t)(y * CELL + j) * SW + (size_t)(x * CELL + i)];
-                r += p >> 16; g += p >> 8 & 255; b += p & 255;
-            }
-            cell[0][y][x] = (float)r / 25; cell[1][y][x] = (float)g / 25; cell[2][y][x] = (float)b / 25;
+/* The small picture that DJI's video service gives home_over (mods/realview_wide, soft.c): here from g_scene, whose pixels are 2 px of
+ * the screen. fine: a cell for each of them, as for a small radius on the goggles */
+static void small_room(bh_small *s, int fine, int64_t now) {
+    const int step = fine ? 1 : 2, cols = SW / step, rows = SH / step;
+    for (int y = 0; y < rows; y++)
+        for (int x = 0; x < cols; x++) {
+            const uint32_t *at = g_scene + (size_t)(y * step) * SW + x * step;
+            const uint32_t p = fine ? *at : half(half(at[0], at[1]), half(at[SW], at[SW + 1]));
+            const int r = p >> 16 & 255, g = p >> 8 & 255, b = p & 255;     /* BT.709, 16 to 235, as bh_rgb() reads it */
+            s->luma[y][x] = (uint8_t)(16 + ((47 * r + 157 * g + 16 * b + 128) >> 8));
+            if ((y | x) & 1) continue;
+            s->uv[y / 2][x] = (uint8_t)(128 + ((-26 * r - 86 * g + 112 * b + 128) >> 8));
+            s->uv[y / 2][x + 1] = (uint8_t)(128 + ((112 * r - 102 * g - 10 * b + 128) >> 8));
         }
-    for (int c = 0; c < 3; c++) {
-        for (int y = 0; y < BH_SH; y++) for (int x = 0; x < BH_SW; x++) {
-            float sum = 0;
-            for (int i = -REACH; i <= REACH; i++) sum += part[i < 0 ? -i : i] * cell[c][y][x + i < 0 ? 0 : x + i >= BH_SW ? BH_SW - 1 : x + i];
-            across[c][y][x] = sum / all;
-        }
-        for (int y = 0; y < BH_SH; y++) for (int x = 0; x < BH_SW; x++) {
-            float sum = 0;
-            for (int i = -REACH; i <= REACH; i++) sum += part[i < 0 ? -i : i] * across[c][y + i < 0 ? 0 : y + i >= BH_SH ? BH_SH - 1 : y + i][x];
-            cell[c][y][x] = sum / all;
-        }
-    }
-    for (int y = 0; y < BH_SH; y++) for (int x = 0; x < BH_SW; x++) {      /* BT.709, 16 to 235, as bh_rgb() reads it */
-        const float r = cell[0][y][x], g = cell[1][y][x], b = cell[2][y][x], l = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-        s->luma[y][x] = (uint8_t)(16.5f + l * 219 / 255);
-        if (!(y & 1) && !(x & 1)) {
-            s->uv[y / 2][x] = (uint8_t)(128.5f + (b - l) / 1.8556f * 224 / 255);
-            s->uv[y / 2][x + 1] = (uint8_t)(128.5f + (r - l) / 1.5748f * 224 / 255);
-        }
-    }
     s->magic = BH_MAGIC;
+    s->cell = W / cols;
+    s->cols = cols;
     s->seq += 2;
     s->at = now;
 }
 
-/* What is soft behind Home's buttons. The room moves slowly: ten times a second is enough, and at once when it is new */
-enum { SOFT_MS = 100 };
+/* What is blurred behind Home's buttons. The room moves slowly: ten times a second is enough, and at once when it is new */
+enum { SOFT_MS = 100, FINE_PX = 4 };
 static void behind(int64_t now, int is_new) {
     static bh_small small;
     static int64_t made;
     if (!is_new && now - made < SOFT_MS) return;
     made = now;
     char text[2048];
-    g_behind.n = text_of("buttons", text, sizeof text) ? bh_parse(text, now, g_behind.rect) : 0;
+    uint32_t page;                      /* its page is always the one that is shown next: nothing to wait for */
+    g_behind.n = text_of("buttons", text, sizeof text) ? bh_parse(text, now, g_behind.rect, &g_behind.px, &page) : 0;
     if (!g_behind.n) return;
-    g_behind.much = bh_share(text);
-    int px = 0;
-    const char *at = text_of("room", text, sizeof text) ? strstr(text, "\npx=") : NULL;
-    if (at) px = atoi(at + 4);
-    soften(&small, px, now);
-    if (!bh_take(&g_behind, &small, now)) g_behind.n = 0;
+    small_room(&small, g_behind.px <= FINE_PX, now);
+    if (bh_take(&g_behind, &small, now)) bh_blur(&g_behind);
+    else g_behind.n = 0;
 }
 
 /* A recording's small picture, as home_player --picture writes it (rust/home/src/previews.rs). page_small_size() bytes */
@@ -259,7 +236,7 @@ static void lay(const tg_popup_hdr *h, const bh_t *soft) {
  * early or too late: the two waits are shorter than what they are for */
 #define DEAR_MS 7.0
 enum { EACH_MS = 10, SECOND_MS = 26 };
-/* The room stands when nobody has pressed for as long, as Home's flock does (IDLE_MS) */
+/* The room stands when nobody has pressed for two minutes */
 #define RESTS_MS 120000
 /* From here on a landscape has half as many columns, for as long as it is there */
 #define SPARE_MS 13.0

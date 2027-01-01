@@ -13,6 +13,7 @@ int wifi_daemons(void);
 
 /* The driver */
 int wifi_driver_loaded(void);           /* 1: DJI's or the copy, which have the same name */
+uint64_t wifi_driver_id(void);           /* the loaded one's number, another one each time one is loaded; 0 none */
 int wifi_driver_fits(void);             /* 1: DJI's file and the chip's program are those the contract's numbers hold for */
 int wifi_driver_prepare(void);          /* what it needs before it loads: the board file, cfg80211 */
 int wifi_driver_remove(void);           /* also when none is loaded; it may take 2 s while something uses it */
@@ -38,7 +39,7 @@ int wifi_mhz(int fd);                   /* the channel wlan* is on, 0 none or no
 
 /* A second interface beside wlan*, of the driver's own making. The calls above mean the one that is selected; wifi_look
  * selects wlan*. It belongs to fd: the kernel removes it when that socket closes, a crash included */
-int wifi_second_add(int fd);            /* a station, down; selected when it is there */
+int wifi_second_add(int fd, int client);    /* a station or a P2P client, down; selected when it is there */
 int wifi_second_remove(int fd);         /* 0 also when there is none; wlan* is selected */
 void wifi_select(int second);
 int wifi_ap_start(int fd, const uint8_t uid[6]);

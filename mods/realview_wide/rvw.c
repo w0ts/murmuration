@@ -1,14 +1,12 @@
 /*
  * realview_wide — the preload half in dji_glasses: start the mod's program.
  *
- * The program (main.c) applies the settings and keeps them applied. It is started here when
- * the UI starts with anything but stock set, and whenever a setting changes (they are "live":
- * no UI reload; the program waits until nothing is in the way, gate.h), with the settings as read here and
- * when they were read (CLOCK_BOOTTIME ms). Starting it again is always safe: the newest request
+ * The program (main.c) puts our part into DJI's media server. It is started here when the UI starts and Home wants the
+ * room behind it soft, and whenever that changes (the program waits until nothing is in the way, gate.h), with the wish and
+ * when it was read (CLOCK_BOOTTIME ms). Starting it again is always safe: the newest request
  * takes over from the running one, an older one that arrives late is ignored.
  *
- * This library also carries camera.c and display.c, for the injection into the
- * camera and the media server; nothing of them runs in the UI.
+ * This library also carries display.c and soft.c, for the injection into the media server; nothing of them runs in the UI.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -41,7 +39,7 @@ static const tg_host *H;
 /* ---- the program ---------------------------------------------------------------------------- */
 
 /* 0 once the program runs, -1 if it could not be started. */
-static int start_program(const char *mode, const char *stamp, const char *pip, const char *room) {
+static int start_program(const char *stamp, const char *pip, const char *room) {
     char files[256], run[256], data[256], cfg[256], exe[300];
     if (H->path(TG_PATH_KIND_FILES, NULL, files, sizeof files) < 0 || H->path(TG_PATH_KIND_RUN, NULL, run, sizeof run) < 0 ||
         H->path(TG_PATH_KIND_DATA, NULL, data, sizeof data) < 0 || H->path(TG_PATH_KIND_CONFIG, NULL, cfg, sizeof cfg) < 0) {
@@ -70,7 +68,7 @@ static int start_program(const char *mode, const char *stamp, const char *pip, c
     envp[k++] = e_data;
     envp[k++] = e_cfg;
     envp[k++] = e_root;
-    char *argv[] = {exe, (char *)mode, (char *)stamp, (char *)pip, (char *)room, NULL};
+    char *argv[] = {exe, (char *)stamp, (char *)pip, (char *)room, NULL};
 
     /* The children report a failed fork or exec through the pipe; a successful exec closes it
      * (close-on-exec), so an empty read means the program runs. */
@@ -118,7 +116,7 @@ static int start_program(const char *mode, const char *stamp, const char *pip, c
     return rc;
 }
 
-/* A program that had to end while the camera could not be restarted: its state file still names the camera. Or the crop
+/* An earlier version, with its wide mode, had to end while the camera could not be restarted: its state file still names the camera. Or the crop
  * may still be on the plane. */
 static bool left_over(void) {
     char run[256], path[300];
@@ -141,16 +139,15 @@ static bool soft_wanted(void) {
 
 /* -1 only when the program was needed and could not be started. */
 static int apply(int changed) {
-    char mode[16] = "stock", stamp[24];
-    H->cfg_get(NULL, "mode", mode, sizeof mode);
+    char stamp[24];
     struct timespec t;
     clock_gettime(CLOCK_BOOTTIME, &t);
     snprintf(stamp, sizeof stamp, "%lld", (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000);
     g_soft = soft_wanted();
-    if (!strcmp(mode, "stock") && !g_soft && !changed && !left_over()) return 0;   /* stock at start: nothing to undo */
-    TG_LOG(H, TG_INFO, "mode %s%s", mode, g_soft ? ", the room soft" : "");
+    if (!g_soft && !changed && !left_over()) return 0;  /* nothing to do, and nothing to undo */
+    TG_LOG(H, TG_INFO, "the room %s", g_soft ? "soft" : "sharp");
     /* DJI's layout of the small picture: the other one is no setting of ours */
-    return start_program(mode, stamp, "cameras", g_soft ? "soft" : "sharp");
+    return start_program(stamp, "cameras", g_soft ? "soft" : "sharp");
 }
 
 /* DJI's media server crashes when the camera restarts under an open Real View (it keeps buffers
@@ -244,5 +241,5 @@ __attribute__((visibility("default"))) int tg_mod_init(const tg_host *host) {
 
 __attribute__((visibility("default"))) void tg_mod_changed(int what) {
     if (!H) return;
-    if (what & TG_CHANGED_CONFIG || ((what & TG_CHANGED_DATA) && soft_wanted() != g_soft)) apply(1);
+    if ((what & TG_CHANGED_DATA) && soft_wanted() != g_soft) apply(1);
 }

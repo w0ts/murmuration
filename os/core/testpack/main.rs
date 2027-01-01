@@ -124,6 +124,9 @@ impl Plugin for Net {
             ..Network::default()
         }));
     }
+    fn pressed(&mut self, core: &mut Core, _: &str) {
+        core.fail("No signal");
+    }
 }
 
 struct Drop;
@@ -139,6 +142,22 @@ impl Plugin for Drop {
             .clone();
         core.status(Tone::Good, &address, "");
         Ok(Drop)
+    }
+}
+
+/// Serves the network while there is one, and also runs without.
+struct Uses;
+impl Plugin for Uses {
+    fn info() -> Info {
+        Info::new("Uses", "").uses_network()
+    }
+    fn start(core: &mut Core) -> Result<Self> {
+        Uses.network(core);
+        Ok(Uses)
+    }
+    fn network(&mut self, core: &mut Core) {
+        let address = core.network().map_or("none", |n| &n.address).to_string();
+        core.status(Tone::Good, &address, "");
     }
 }
 
@@ -172,6 +191,32 @@ impl Plugin for First {
         if core.folder().join("go").exists() {
             core.status(Tone::Good, "there", "");
         }
+    }
+}
+
+/// The network does not come without it. With the file `slow` it takes a while, with `broken` it fails, and it notes each start.
+struct Guard;
+impl Plugin for Guard {
+    fn info() -> Info {
+        Info::new("Guard", "").guards_network()
+    }
+    fn start(core: &mut Core) -> Result<Self> {
+        let folder = core.folder().to_path_buf();
+        let starts = std::fs::read_to_string(folder.join("starts")).unwrap_or_default();
+        std::fs::write(folder.join("starts"), starts + "+")?;
+        if folder.join("slow").exists() {
+            sleep(Duration::from_millis(700));
+        }
+        if folder.join("hangs").exists() {
+            sleep(LONG);
+        }
+        if folder.join("broken").exists() {
+            return Err("Broken".into());
+        }
+        Ok(Guard)
+    }
+    fn pressed(&mut self, _: &mut Core, _: &str) {
+        std::process::abort();
     }
 }
 
@@ -308,6 +353,8 @@ fn main() -> ExitCode {
         ("feed", tg_plugin::run::<Stays>),
         ("net", tg_plugin::run::<Net>),
         ("drop", tg_plugin::run::<Drop>),
+        ("uses", tg_plugin::run::<Uses>),
+        ("guard", tg_plugin::run::<Guard>),
         ("tv", tg_plugin::run::<Sends<true>>),
         ("share", tg_plugin::run::<Sends<false>>),
         ("first", tg_plugin::run::<First>),

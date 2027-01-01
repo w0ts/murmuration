@@ -250,8 +250,10 @@ static void test_says(void) {
             row[1728u + i] = ((uint32_t)lround(9000.0 * cos(b)) & 0xffffu) | (uint32_t)lround(9000.0 * sin(b)) << 16;
         }
         assert(deg > 25 || !fpvos_wide_half(row, deg % 2 ? 1u : 4u));
+        assert(deg > 25 || !fpvos_wide_half_sway(row, deg % 2 ? 1u : 4u));
     }
     assert(fpvos_wide_half(row + 1728, 4u) && fpvos_wide_half(row + 1728, 1u));
+    assert(fpvos_wide_half_sway(row + 1728, 4u) && fpvos_wide_half_sway(row + 1728, 1u));
 }
 
 /* What the bridge puts into the DSP's job, and where the channel follows the pilots: at 20 and 40 MHz */

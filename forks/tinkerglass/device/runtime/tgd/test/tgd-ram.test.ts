@@ -1,7 +1,7 @@
 // Host tests for tgd: RAM tries, the directory tree and the hub. Fixtures in tgd.fixture.ts.
 // Run: pnpm test (or tsx --test device/runtime/tgd/test/tgd-ram.test.ts)
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { device } from "../../../../host/core/src/contract.ts";
 import { FAKE_HUB, FAKE_LINK } from "./hostbuild.ts";
@@ -162,6 +162,74 @@ describe("tree", () => {
     assert.equal(res.ok, false);
     assert.match(String(res.error), /not a directory \(symlink\)/);
     assert.equal(read(r, "ui.log"), "", "no session");
+  });
+
+  test("the temp folder: only root may write there; its contents are left alone", async () => {
+    const r = makeRoot(), tmp = join(r.dir, "data/tinkerglass/tmp");
+    mkdirSync(tmp, { recursive: true });
+    chmodSync(tmp, 0o777);                       // as a umask-000 shell leaves it
+    assert.equal(tgd(r, "commit", stage(r)).ok, true);
+    assert.equal(mode(r, "data/tinkerglass/tmp"), "755");
+    writeFileSync(join(tmp, "keep"), "x");
+    chmodSync(join(tmp, "keep"), 0o600);
+    chmodSync(tmp, 0o777);
+    assert.match(String(tgd(r, "status").tree), /tmp has mode 777, not 755/);
+    assert.equal(mode(r, "data/tinkerglass/tmp"), "777", "status changes nothing");
+    const res = tgd(r, "start", "--detach");
+    assert.equal(res.ok, true, JSON.stringify(res));
+    await until(() => mode(r, "data/tinkerglass/tmp") === "755");
+    assert.equal(mode(r, "data/tinkerglass/tmp/keep"), "600");
+    assert.equal(tgd(r, "status").tree, null);
+    rmSync(tmp, { recursive: true });
+    assert.equal(tgd(r, "status").tree, null, "missing: made when it is needed");
+    tgd(r, "stop");
+  });
+
+  test("the temp folder of another owner is reported; when it cannot be given to root, the session starts all the same", async () => {
+    const r = makeRoot(), tmp = join(r.dir, "data/tinkerglass/tmp");
+    tgd(r, "commit", stage(r));
+    const other = withEnv(r, { TG_TEST_TMP_OWNER: "12345" });
+    const cannot = process.getuid!() !== 0;       // root can give it away
+    assert.match(String(tgd(other, "status").tree), new RegExp(`tmp belongs to user ${statSync(tmp).uid}, not 12345`));
+    const res = tgd(other, "start", "--detach");
+    assert.equal(res.ok, true, JSON.stringify(res));
+    await until(() => read(r, "ui.log").includes("start"));
+    if (cannot) assert.match(read(r, "data/tinkerglass/log/tinkerglass.log"), /chown .*tmp: Operation not permitted/);
+    tgd(r, "stop");
+  });
+
+  test("the temp folder is taken back from system while a file in it is being written; the file stays as it is", { skip: process.getuid!() !== 0 && "only root can give a folder away" }, () => {
+    const r = makeRoot(), tmp = join(r.dir, "data/tinkerglass/tmp");
+    tgd(r, "commit", stage(r));
+    mkdirSync(join(tmp, "host-1"));
+    const file = join(tmp, "host-1/part"), fd = openSync(file, "w", 0o600);
+    writeSync(fd, "one ");
+    for (const p of [tmp, join(tmp, "host-1"), file]) chownSync(p, 1000, 1000);
+    chmodSync(tmp, 0o771);
+    assert.match(String(tgd(r, "status").tree), /tmp (belongs to user 1000, not 0|has mode 771)/);
+    assert.equal(statSync(tmp).uid, 1000, "status changes nothing");
+    assert.equal(tgd(r, "commit", stage(r, { version: "0.2.0" })).ok, true);
+    writeSync(fd, "two");
+    closeSync(fd);
+    const s = statSync(tmp), f = statSync(file);
+    assert.deepEqual([s.uid, s.gid, s.mode & 0o7777, f.uid, f.mode & 0o7777], [0, 0, 0o755, 1000, 0o600]);
+    assert.equal(readFileSync(file, "utf8"), "one two");
+    assert.equal(tgd(r, "status").tree, null);
+  });
+
+  test("something else where the temp folder belongs is reported, not followed, and the session starts", async () => {
+    const r = makeRoot(), tmp = join(r.dir, "data/tinkerglass/tmp");
+    tgd(r, "commit", stage(r));
+    rmSync(tmp, { recursive: true, force: true });
+    mkdirSync(join(r.dir, "elsewhere"));
+    chmodSync(join(r.dir, "elsewhere"), 0o777);
+    symlinkSync(join(r.dir, "elsewhere"), tmp);
+    const res = tgd(r, "start", "--detach");
+    assert.equal(res.ok, true, JSON.stringify(res));
+    await until(() => read(r, "ui.log").includes("start"));
+    assert.match(String(tgd(r, "status").tree), /tmp is not a directory \(symlink\)/);
+    assert.equal(mode(r, "elsewhere"), "777");
+    tgd(r, "stop");
   });
 
   test("boot does not touch the tree when not armed", async () => {

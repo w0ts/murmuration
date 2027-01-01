@@ -64,12 +64,16 @@ pid_t test_waitpid(pid_t pid, int *status, int flags) {
 #define BYPASS_POLL_MS tmo("TG_TEST_BYPASS_MS", TG_LIMIT_BYPASS_POLL_MS)
 #define RESPAWN_MS tmo("TG_TEST_RESPAWN_MS", 2000)
 #define LASTED_MS tmo("TG_TEST_LASTED_MS", FAST_LASTED_MS)
+#define SET_LASTED_MS tmo("TG_TEST_SET_LASTED_MS", 120000)
+#define CRASH_WINDOW_MS tmo("TG_TEST_CRASH_WINDOW_MS", TG_LIMIT_CRASH_WINDOW_S * 1000L)
 #define STOCK_UI_WAIT_MS tmo("TG_TEST_STOCK_WAIT_MS", TG_LIMIT_STOCK_UI_WAIT_S * 1000L)
 #else
 #define UI_SETTLE_MS (TG_LIMIT_UI_SETTLE_S * 1000L)
 #define BYPASS_POLL_MS TG_LIMIT_BYPASS_POLL_MS
 #define RESPAWN_MS 2000
 #define LASTED_MS FAST_LASTED_MS
+#define CRASH_WINDOW_MS (TG_LIMIT_CRASH_WINDOW_S * 1000LL)
+#define SET_LASTED_MS 120000            /* a set of modules that stays healthy for so long is the last good one */
 #define STOCK_UI_WAIT_MS (TG_LIMIT_STOCK_UI_WAIT_S * 1000L)
 #endif
 
@@ -137,8 +141,17 @@ static void boot_ok(const char *what) {
     char p[TGC_PATH_MAX];
     statef(p, sizeof p, TG_FILE_ATTEMPTS);
     if (count_write(p, 0) < 0) tgc_log('E', "tgd", "cannot give the attempt back: this start counts as a failed one");
+    modules_give_back();
     rescue_clear();
     set_last_boot(what);
+}
+
+/* Nothing ran: not an attempt, and no try of the modules. */
+static int give_back(long attempts) {
+    char p[TGC_PATH_MAX];
+    statef(p, sizeof p, TG_FILE_ATTEMPTS);
+    modules_give_back();
+    return count_write(p, attempts);
 }
 
 static int g_lock_held;  /* another session holds session.lock: the screen is its, not ours to restore */
@@ -154,6 +167,15 @@ static int acquire_lock(void) {
         return -1;
     }
     return fd;   /* held for the life of the session */
+}
+
+/* The supervisor pid in run/session, 0 when there is none yet or it does not parse. */
+static pid_t session_supervisor(void) {
+    char p[TGC_PATH_MAX], line[256];
+    int pid = 0;
+    runf(p, sizeof p, TG_FILE_SESSION);
+    if (tgc_read(p, line, sizeof line) <= 0) return 0;
+    return sscanf(line, "mode=%*s tgd=%d", &pid) == 1 && pid > 1 ? (pid_t)pid : 0;
 }
 
 #define MAX_AFTER 8
@@ -211,7 +233,7 @@ static void clear_child_files(void) {
     }
 }
 
-/* "mods/<id>/..." → id, "core/<n>.so" → core.<n>, loader → loader */
+/* "mods/<id>/..." and a module's "modules/<id>/<version>/..." → id, "core/<n>.so" and the module core's <n>.so → core.<n>, loader → loader */
 static void mod_of_path(const char *path, char *out, size_t n) {
 #ifdef TG_FLAT
     /* by its name in /vendor (host/core/src/flat.ts, flatLibName) */
@@ -222,11 +244,14 @@ static void mod_of_path(const char *path, char *out, size_t n) {
     if (!strncmp(f, "core_", 5)) snprintf(out, n, "core.%.*s", (int)l - 5, f + 5);
     else snprintf(out, n, "%.*s", (int)l, f);
 #else
-    const char *s = strstr(path, "/mods/");
+    char root[TGC_PATH_MAX];
+    P(root, TGC_PATH_MODULES "/");
+    const char *s = strncmp(path, root, strlen(root)) ? strstr(path, "/mods/") : path + strlen(root) - 6;
     if (s) {
         s += 6;
-        const char *e = strchr(s, '/');
+        const char *e = strchr(s, '/'), *lib = strrchr(s, '/');
         snprintf(out, n, "%.*s", e ? (int)(e - s) : (int)strlen(s), s);
+        if (lib && !strcmp(out, TGC_MODULE_CORE)) snprintf(out, n, "core.%.*s", (int)strcspn(lib + 1, "."), lib + 1);
         return;
     }
     s = strstr(path, "/core/");
@@ -242,16 +267,17 @@ static void mod_of_path(const char *path, char *out, size_t n) {
 }
 
 /* Most likely culprit of a death: the module whose init was running, else the
- * library the crash address was in. */
+ * library the crash address was in, else (no crash) the module that did not start. */
 static void find_suspect(char *suspect, size_t n, char *detail, size_t dn) {
-    char p[TGC_PATH_MAX], buf[512];
+    char p[TGC_PATH_MAX], bc[512], buf[512];
     snprintf(suspect, n, "unknown");
     detail[0] = 0;
     runf(p, sizeof p, TG_FILE_BREADCRUMB);
-    if (tgc_read(p, buf, sizeof buf) > 0 && !strncmp(buf, "init ", 5)) {
-        buf[strcspn(buf, "\n")] = 0;
-        mod_of_path(buf + 5, suspect, n);
-        snprintf(detail, dn, "died during init of %s", buf + 5);
+    if (tgc_read(p, bc, sizeof bc) <= 0) bc[0] = 0;
+    bc[strcspn(bc, "\n")] = 0;
+    if (!strncmp(bc, "init ", 5)) {
+        mod_of_path(bc + 5, suspect, n);
+        snprintf(detail, dn, "died during init of %s", bc + 5);
         return;
     }
     runf(p, sizeof p, TG_FILE_CRASH);
@@ -265,6 +291,11 @@ static void find_suspect(char *suspect, size_t n, char *detail, size_t dn) {
             mod_of_path(path, suspect, n);
         }
         snprintf(detail, dn, "%s", buf);
+        return;
+    }
+    if (!strncmp(bc, "refused ", 8)) {
+        mod_of_path(bc + 8, suspect, n);
+        snprintf(detail, dn, "%s did not start (see the log)", bc + 8);
     }
 }
 
@@ -323,10 +354,15 @@ int stop_requested(void) {
 
 static pid_t g_left[16];   /* killed and not collected yet, 0 for a free place */
 
+/* A program of ours that ends by itself, or with the apps (stop_apps). */
+void left_running(pid_t pid) {
+    for (size_t i = 0; i < sizeof g_left / sizeof *g_left; i++) if (!g_left[i]) { g_left[i] = pid; return; }
+}
+
 void reap_left(void) {
     for (size_t i = 0; i < sizeof g_left / sizeof *g_left; i++) {
         if (!g_left[i] || waitpid(g_left[i], NULL, WNOHANG) == 0) continue;
-        tgc_log('I', "tgd", "pid %d has ended after all", (int)g_left[i]);
+        tgc_log('I', "tgd", "pid %d has ended", (int)g_left[i]);
         g_left[i] = 0;
     }
 }
@@ -386,8 +422,10 @@ static const char *own_program(const char *exe) {
     P(root, TG_FLAT_PREFIX);
     return strncmp(exe, root, strlen(root)) ? NULL : exe + strlen(root);
 #else
-    P(root, TG_PATH_VENDOR_ROOT);
-    return strncmp(exe, root, strlen(root)) || exe[strlen(root)] != '/' ? NULL : strrchr(exe, '/') + 1;
+    P(root, TG_PATH_VENDOR_ROOT "/");
+    int ours = !strncmp(exe, root, strlen(root));
+    P(root, TGC_PATH_MODULES "/");
+    return ours || !strncmp(exe, root, strlen(root)) ? strrchr(exe, '/') + 1 : NULL;
 #endif
 }
 void stop_apps(void) {
@@ -539,13 +577,60 @@ static int back_used(void) {
     return plat_key_bypass(TG_BYPASS_KEY_CODE, BYPASS_POLL_MS, 0) != 0;
 }
 
+/* Was Back tapped since power-on, or is it held now? The look for its events sees only what comes while it looks, and DJI's protection may
+ * refuse this count: so it is asked again once that is off (`last`, the only one that can see a held key). Only for the start at power-on:
+ * later the count holds the presses of every day.
+ *
+ * The number counts edges, not presses: a press and its release are two, and the driver takes the line before it waits for bounces, so
+ * these may count too. In 7 starts on record it was still 0 at 17 s. From 6 on: three taps, and one press by chance is none, also with
+ * three bounces.
+ *
+ * It must never go round: a line that reports by itself, or a stuck key, would open the menu at every power-on. BACK_NOTE has the number
+ * that acted last and how many starts in a row did, written before anything of it runs. The same number again does nothing, nor does
+ * any number after 3 starts in a row; a start without Back takes the note away. */
+#define BACK_COUNTS_S 60
+#define BACK_FROM 6
+#define BACK_HELD 1
+#define BACK_IN_A_ROW 3
+#define BACK_NOTE "back_count"          /* in state/: the number * 10 + starts in a row */
+static int back_since_power_on(const char *when, int last) {
+    char p[TGC_PATH_MAX], dir[TGC_PATH_MAX], up[32] = "";
+    if (tgc_read(tgc_path(p, sizeof p, "/proc/uptime"), up, sizeof up) <= 0 || atol(up) >= BACK_COUNTS_S) {
+        tgc_log('I', "tgd", "boot: Back's count not used %s: %ld s after power-on", when, atol(up));
+        return 0;
+    }
+    const long n = plat_back_count();
+    if (n < 0) tgc_log('W', "tgd", "boot: Back's count cannot be read %s", when);
+    else tgc_log('I', "tgd", "boot: Back's count %s: %ld", when, n);
+    const long now = n >= BACK_FROM ? n : last && plat_key_bypass(TG_BYPASS_KEY_CODE, 0, 0) ? BACK_HELD : 0;
+    statef(p, sizeof p, BACK_NOTE);
+    P(dir, TG_PATH_STATE);
+    if (!now) {
+        /* one that stays only makes the count act less often */
+        if (last && tgc_exists(p) && (unlink(p) < 0 || tgc_fsync_dir(dir) < 0)) tgc_log('W', "tgd", "boot: cannot remove %s: %s", BACK_NOTE, strerror(errno));
+        return 0;
+    }
+    const long before = tgc_exists(p) ? tgc_read_long(p, -1) : 0;
+    if (before < 0 || before / 10 == now || before % 10 >= BACK_IN_A_ROW) {
+        tgc_log('W', "tgd", "boot: Back's count %ld does nothing: the start before had %s", now, before / 10 == now ? "the same" : "one too, and those before it");
+        return 0;
+    }
+    const long note = now * 10 + before % 10 + 1;
+    if (tgc_write_long(p, note) < 0 || tgc_fsync_dir(dir) < 0 || tgc_read_long(p, -1) != note) {
+        tgc_log('E', "tgd", "boot: Back's count does nothing: it cannot be noted");
+        return 0;
+    }
+    return 1;
+}
+
 /* Stop the stock UI for the modded one. -1 when there is none to take over from. 1 (stock UI
  * untouched) when a stop is requested while it settles: a host that starts and then stops right
  * away (the app's Stop while the mods are starting) must not get the stock UI stopped, a modded UI
  * started and, after that one has settled too, the stock UI back (half a minute of a dark or
  * changing screen). settle: how old it must be, in ms. keys_until: 0, or 3 (stock UI untouched) if Back is used before the
- * stop, which does not come before this time. held: or before this many looks in a row could read which keys are down */
-static int stop_stock(long settle, int64_t keys_until, int held) {
+ * stop, which does not come before this time. held: or before this many looks in a row could read which keys are down.
+ * count: 3 also if Back was tapped since power-on, or is held */
+static int stop_stock(long settle, int64_t keys_until, int held, int count) {
     char st[32];
     long age = stock_ui_age_ms(NULL);
 #ifdef TG_LIMIT_STOCK_UI_WAIT_S
@@ -586,6 +671,8 @@ static int stop_stock(long settle, int64_t keys_until, int held) {
         looks = plat_key_watch_reads() ? looks + 1 : 0;
         if (held && looks >= held) break;
     }
+    /* the last thing before the stop, with DJI's protection off: a key held since before the kernel gave neither an event nor a report */
+    if (count && back_since_power_on("before the stop", 1)) return 3;
     int64_t from = tgc_mono_ms();
     plat_service(TG_INIT_UI_SERVICE, 0);
     int gone = 0;
@@ -691,15 +778,15 @@ static int daemonize(void) {
         char c;
         close(fds[1]);
         ssize_t r = read(fds[0], &c, 1);   /* wait until the child left our session */
-        (void)r;
+        if (r != 1 || c != 'x') _exit(1);
         printf("started (pid %d)\n", (int)pid);
         fflush(stdout);
         _exit(0);
     }
     close(fds[0]);
-    setsid();
+    if (setsid() < 0) _exit(1);
     ssize_t w = write(fds[1], "x", 1);
-    (void)w;
+    if (w != 1) _exit(1);
     close(fds[1]);
     int nul = open("/dev/null", O_RDWR);
     if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); if (nul > 2) close(nul); }
@@ -746,7 +833,10 @@ static char *load_version(const idx_t *x, int rescue, int *expected, tgd_cores *
         char lib[TGC_PATH_MAX];
         snprintf(preload + l, cap - l, "%s%s", i ? ":" : "", P(lib, x->preload[i]));
 #else
-        snprintf(preload + l, cap - l, "%s%s/%s", i ? ":" : "", real, x->preload[i]);
+        char lib[TGC_PATH_MAX];
+        /* for rescue the version's own: a module's may be why it is needed */
+        if (!rescue && modules_path(x->preload[i], lib, sizeof lib)) snprintf(preload + l, cap - l, "%s%s", i ? ":" : "", lib);
+        else snprintf(preload + l, cap - l, "%s%s/%s", i ? ":" : "", real, x->preload[i]);
 #endif
     }
     cores_setup(cores, real, x);
@@ -847,7 +937,6 @@ static int session(int boot, int detach, int handover, int rescue_try) {
     const char *mode = boot ? "boot" : "start";
     char p[TGC_PATH_MAX], err[300];
 
-    if (detach && daemonize() < 0) return tgd_fail("cannot detach: %s", strerror(errno));
     int admission = tgd_lock_vendor(LOCK_SH | (boot ? LOCK_NB : 0));
     if (boot && admission < 0) { tgc_log('W', "tgd", "boot: install lock unavailable, leaving stock UI"); return 0; }
     if (admission < 0) return tgd_fail("cannot lock /vendor for session admission: %s", strerror(errno));
@@ -883,6 +972,7 @@ static int session(int boot, int detach, int handover, int rescue_try) {
         if (boot && boot_trigger_remove() < 0)
             tgc_log('W', "tgd", "could not remove the boot trigger");
         if (!detach && !boot) return tgd_fail("kill switch is on (tgd safe off)");
+        if (detach) { puts("not started: kill switch is on (tgd safe off)"); fflush(stdout); }
         return 0;
     }
     statef(p, sizeof p, TG_FILE_ARMED);
@@ -935,6 +1025,10 @@ static int session(int boot, int detach, int handover, int rescue_try) {
         idx_free(&x);
         if (boot) boot_trigger_ensure();    /* a manual session holds it, retry next boot */
         if (detach) {                       /* dji_services' channel runs every command twice */
+            pid_t running = session_supervisor();
+            if (running) printf("already running (pid %d)\n", (int)running);
+            else printf("already running\n");
+            fflush(stdout);
             tgc_log('I', "tgd", "start: a session is already running");
             return 0;
         }
@@ -974,6 +1068,7 @@ static int session(int boot, int detach, int handover, int rescue_try) {
             return 0;
         }
 
+        modules_look(&x);
         /* still used some seconds later: as before rescue existed, nothing of ours runs. Not with start_held */
         const int holds = fast_held();
         int fast = 0;
@@ -982,7 +1077,7 @@ static int session(int boot, int detach, int handover, int rescue_try) {
         if (look > FAST_KEYS_MS) {
             char note[TGC_PATH_MAX];
             statef(note, sizeof note, FAST_NOTE);
-            fast = tgc_read_long(p, -1) == 0 && fast_keys(note, UI_SETTLE_MS);
+            fast = tgc_read_long(p, -1) == 0 && !modules_failed() && fast_keys(note, UI_SETTLE_MS);
             if (fast || holds) keys_until = tgc_mono_ms() + FAST_KEYS_LEAST_MS;
         }
         if (keys_until && !plat_key_watch(TG_BYPASS_KEY_CODE)) {
@@ -996,12 +1091,13 @@ static int session(int boot, int detach, int handover, int rescue_try) {
             tgc_log('I', "tgd", "boot: looking for Back for %ld ms, then beside the rest until the stop", look);
         }
         int back = plat_key_bypass(TG_BYPASS_KEY_CODE, look, rescue_installed(&x) && !holds ? TG_LIMIT_BYPASS_STILL_MS : 0);
+        if (!back) back = back_since_power_on("at the look", 0);
         long attempts = tgc_read_long(p, TG_LIMIT_BOOT_ATTEMPTS_MAX);   /* unreadable = used up */
         int used_up = attempts < 0 || attempts >= TG_LIMIT_BOOT_ATTEMPTS_MAX;
         int asked = rescue_asked();       /* taken away in any case */
-        if (back < 2 && (back || used_up || asked) && rescue_enter(&x)) {
+        if (back < 2 && (back || used_up || asked || modules_used_up()) && rescue_enter(&x)) {
             rescue = 1;
-            rescue_why = back ? RESCUE_WHY_BACK : used_up ? RESCUE_WHY_FAILED : RESCUE_WHY_ASKED;
+            rescue_why = back ? RESCUE_WHY_BACK : used_up || modules_used_up() ? RESCUE_WHY_FAILED : RESCUE_WHY_ASKED;
         } else if (back) {
             tgc_log('I', "tgd", "boot: bypass key used, stock UI");
             set_last_boot("bypassed: BACK at power-on");
@@ -1018,7 +1114,8 @@ static int session(int boot, int detach, int handover, int rescue_try) {
             return 0;
         } else {
             boot_attempts = attempts;
-            if (count_write(p, attempts + 1) < 0) {
+            /* one with modules is counted by itself: the base alone has its tries still to come */
+            if (!modules_choose(1) && count_write(p, attempts + 1) < 0) {
                 tgc_log('E', "tgd", "boot: cannot count the attempt, stock UI");
                 idx_free(&x);
                 close(lock);
@@ -1027,6 +1124,11 @@ static int session(int boot, int detach, int handover, int rescue_try) {
             cut_here("start-counted");
             g_rescue_next = rescue_ready(&x);
         }
+    }
+
+    if (!boot) {
+        modules_look(&x);
+        if (!rescue) modules_choose(0);
     }
 
     /* Plant before touching the UI: a crash during the start then still retries
@@ -1060,9 +1162,33 @@ static int session(int boot, int detach, int handover, int rescue_try) {
         close(lock);
         return 0;
     }
+    /* only now: with the protection on they might not be readable, and all of them would look damaged */
+    if (modules_load(&x) < 0) {
+        idx_free(&x);
+        free(preload);
+        if (boot) {
+            boot_failed("failed: the modules cannot be read");
+            if (!g_term) usb_mode_start();
+        }
+        close(lock);
+        return boot ? 0 : tgd_fail("the modules cannot be read (see the log)");
+    }
+    if (modules_run()) {
+        const int held_until_then = pin;        /* the version is pinned all the time */
+        free(preload);
+        preload = load_version(&x, rescue, &expected, &cores, real, &pin);
+        close(held_until_then);
+        if (!preload) {
+            idx_free(&x);
+            tgc_log('E', "tgd", "%s: cannot resolve %s", mode, TG_PATH_CURRENT);
+            if (boot) boot_failed("failed: the version cannot be read");
+            close(lock);
+            return boot ? 0 : tgd_fail("cannot resolve current version");
+        }
+    }
     /* before anything of ours runs, and before a report or a request is read there */
     int in_ram = run_in_ram(&lock, boot) == 0;
-    tr = in_ram || tr == TREE_OWED ? tgd_tree_ensure(&x, err, sizeof err) : 0;
+    tr = in_ram || tr == TREE_OWED || modules_run() ? tgd_tree_ensure(&x, err, sizeof err) : 0;
     int refuses = in_ram ? 0 : run_refuses(rescue);
     if (refuses) snprintf(err, sizeof err, "nothing can be written into run: %s", strerror(refuses));
     if (tr < 0 || tr == TREE_OWED || refuses) {
@@ -1070,8 +1196,9 @@ static int session(int boot, int detach, int handover, int rescue_try) {
         idx_free(&x);
         free(preload);
         if (boot) {                     /* nothing ran: not an attempt */
-            statef(p, sizeof p, TG_FILE_ATTEMPTS);
-            if ((rescue ? rescue_clear() : count_write(p, boot_attempts)) < 0) tgc_log('E', "tgd", "boot: cannot give the attempt back; this boot counts as one");
+            /* a folder may be missing for a module only: its try stays counted, and in the end rescue comes */
+            if (!refuses) modules_keep_count();
+            if ((rescue ? rescue_clear() : give_back(boot_attempts)) < 0) tgc_log('E', "tgd", "boot: cannot give the attempt back; this boot counts as one");
             set_last_boot(!refuses ? "skipped: a folder is missing and cannot be made"
                           : tgc_is_full(refuses) ? "skipped: the storage is full" : "skipped: nothing can be written into run");
             if (!rescue && !g_term) usb_mode_start();   /* the USB mode does not depend on the mods */
@@ -1080,8 +1207,23 @@ static int session(int boot, int detach, int handover, int rescue_try) {
         return boot ? 0 : tgd_fail("%s", err);
     }
     if (tr > 0) tgc_log('W', "tgd", "%s: %s", mode, err);
+    if (modules_report() < 0) {         /* a failed start: the next one runs other modules, or none */
+        idx_free(&x);
+        free(preload);
+        if (boot) {
+            boot_failed("failed: the modules' folders cannot be written down");
+            if (!g_term) usb_mode_start();
+        }
+        close(lock);
+        return boot ? 0 : tgd_fail("the modules' folders cannot be written down (see the log)");
+    }
 #endif
     idx_free(&x);
+
+    /* The child inherits session.lock. Once the caller sees "started", an immediate Stop must find the lock held, and its
+     * request must survive: so after the stale one is cleared. And after run/ has moved into RAM: the parent has the lock
+     * open there, and what another process has in use can keep run/ on flash (runram.c in_use). */
+    if (detach && daemonize() < 0) return tgd_fail("cannot detach: %s", strerror(errno));
 
     /* it reads the earlier version whole, which the policy may forbid while enforcing; DJI's UI still runs */
     rescue_info info = {0};
@@ -1101,20 +1243,19 @@ static int session(int boot, int detach, int handover, int rescue_try) {
     /* a shorter wait only when the last start was healthy; the count of failed starts stays as it is */
     char note[TGC_PATH_MAX];
     statef(note, sizeof note, FAST_NOTE);
-    const long usual = UI_SETTLE_MS, settle = boot && !rescue && boot_attempts == 0 ? fast_settle(note, usual) : usual;
+    const long usual = UI_SETTLE_MS, settle = boot && !rescue && boot_attempts == 0 && !modules_failed() ? fast_settle(note, usual) : usual;
     int short_wait = settle < usual;
     if (short_wait) tgc_log('I', "tgd", "boot: DJI's screen may be stopped after %ld s", settle / 1000);
-    int kept = stop_stock(settle, rescue ? 0 : keys_until, held);
+    int kept = stop_stock(settle, rescue ? 0 : keys_until, held, boot && !rescue);
     if (kept == 3 && back_late(&preload, &expected, real, &pin)) {
         /* as after Back in the first second: the start with the mods is not counted */
-        statef(p, sizeof p, TG_FILE_ATTEMPTS);
-        if (count_write(p, boot_attempts) < 0) tgc_log('E', "tgd", "boot: cannot give the attempt back; this boot counts as one");
+        if (give_back(boot_attempts) < 0) tgc_log('E', "tgd", "boot: cannot give the attempt back; this boot counts as one");
         cut_here("rescue-late");
         rescue = 1;
         rescue_describe(&info, RESCUE_WHY_BACK);
         if (short_wait) fast_settle_fine(note);
         short_wait = 0;
-        kept = stop_stock(usual, 0, 0);
+        kept = stop_stock(usual, 0, 0, 0);
     }
     plat_key_watch_end();
     if (kept && short_wait) fast_settle_fine(note);
@@ -1126,8 +1267,7 @@ static int session(int boot, int detach, int handover, int rescue_try) {
         else if (kept > 0) tgc_log('I', "tgd", "%s: stop requested before the stock UI was stopped; it stays", mode);
         else tgc_log('W', "tgd", "%s: no stock UI to take over from", mode);
         if (boot) {
-            statef(p, sizeof p, TG_FILE_ATTEMPTS);
-            if ((rescue ? rescue_clear() : count_write(p, boot_attempts)) < 0)    /* nothing ran: not an attempt */
+            if ((rescue ? rescue_clear() : give_back(boot_attempts)) < 0)    /* nothing ran: not an attempt */
                 tgc_log('E', "tgd", "boot: cannot give the attempt back; this boot counts as one");
             set_last_boot(kept == 3 ? "bypassed: BACK at power-on" : kept > 0 ? "stopped before the start" : "skipped: the stock UI did not start");
         }
@@ -1149,7 +1289,9 @@ static int session(int boot, int detach, int handover, int rescue_try) {
     }
 
     int64_t window_start = tgc_mono_ms(), started;
-    int crashes = 0, healthy = 0, rc = 0;
+    int64_t healthy_at = 0;
+    int crashes = 0, healthy = 0, rc = 0, told = 0;
+    int early = 0;                /* ends of the UI before the modules have lasted, -1: they have. Without a time limit, unlike `crashes` */
     after_t after = {0};          /* apps for the UI a reload brings up, once it runs */
     /* boot: the attempt stays open until the first healthy UI or a host's stop or update. A
      * failure after that falls back to stock but does not count: a panic, a hang or a power cut
@@ -1161,7 +1303,7 @@ static int session(int boot, int detach, int handover, int rescue_try) {
     write_session(mode, child, 0, real, 0);
     cores_poll(&cores);    /* hub and link after the UI: they never delay the UI's start */
     if (boot) usb_mode_start();   /* after every boot gate (BACK bypass included); detached */
-    else usb_card_apply(1);
+    else usb_card_start();
 
     for (;;) {
         tgc_sleep_ms(200);
@@ -1203,9 +1345,11 @@ static int session(int boot, int detach, int handover, int rescue_try) {
             int nexp = 0, npin;
             tgd_cores ncores;
             char *npre = NULL;
+            int fresh = modules_run();      /* the next tgd reads the modules anew, also when it is the same program */
             if (tgd_load_current(&nx, err, sizeof err) == 0) {
                 char terr[300] = "";
                 if (tgd_tree_ensure(&nx, terr, sizeof terr) != 0) tgc_log('W', "tgd", "%s: %s", mode, terr);
+                fresh |= modules_taken(&nx);
                 npre = load_version(&nx, 0, &nexp, &ncores, nreal, &npin);
                 idx_free(&nx);
             }
@@ -1232,10 +1376,10 @@ static int session(int boot, int detach, int handover, int rescue_try) {
             /* the boot itself went fine; what follows is a host's update */
             if (attempt) boot_ok("ok (updated from a host)");
             attempt = 0;
-            if (tgd_changes(nreal)) {
+            if (fresh || tgd_changes(nreal)) {
                 char next[PATH_MAX];
                 snprintf(next, sizeof next, "%s/%s", nreal, TG_FILE_TGD);
-                tgc_log('I', "tgd", "%s: tgd changed: handing the session over to %s's", mode, strrchr(nreal, '/') + 1);
+                tgc_log('I', "tgd", "%s: %s: handing the session over to %s's", mode, tgd_changes(nreal) ? "tgd changed" : "modules", strrchr(nreal, '/') + 1);
                 /* the session lock and the version pins are close-on-exec: the new tgd takes them anew */
                 hold_hangup(1);
                 execl(next, "tgd", "start", "--handover", (char *)NULL);
@@ -1293,7 +1437,8 @@ static int session(int boot, int detach, int handover, int rescue_try) {
                 tgc_log('I', "tgd", "dji_glasses %s on request, restarting", why);
             } else {
                 record_crash(why);
-                if (tgc_mono_ms() - window_start > TG_LIMIT_CRASH_WINDOW_S * 1000LL) {
+                if (early >= 0 && ++early == TG_LIMIT_CRASH_MAX && told) modules_did_not_last();
+                if (tgc_mono_ms() - window_start > CRASH_WINDOW_MS) {
                     window_start = tgc_mono_ms();
                     crashes = 0;
                 }
@@ -1316,6 +1461,10 @@ static int session(int boot, int detach, int handover, int rescue_try) {
             fast_settle_fine(note);
             short_wait = 0;
         }
+        if (healthy && early >= 0 && tgc_mono_ms() - healthy_at >= SET_LASTED_MS) {
+            modules_lasted();
+            early = -1;
+        }
         if (!healthy && tgc_mono_ms() - started >= HEALTH_CHECK_MS) {
             char report[300];
             if (is_healthy(child, expected, report, sizeof report)) {
@@ -1324,8 +1473,21 @@ static int session(int boot, int detach, int handover, int rescue_try) {
                  * last_crash for as long as it exists */
                 statef(p, sizeof p, TG_FILE_LAST_CRASH);
                 unlink(p);
+                healthy_at = tgc_mono_ms();
+                /* first: who reads "healthy" can count on it, also when the power goes then */
+                if (early >= 0) modules_healthy();
+                if (early >= 0 && SET_LASTED_MS <= 0) { modules_lasted(); early = -1; }
                 write_session(mode, child, 1, real, 0);
+                if (!told) {
+                    const char *why;
+                    int instead;
+                    const char *part = modules_missed(&why, &instead);
+                    if (part) module_word(real, part, why, instead);
+                    told = 1;
+                }
                 tgc_log('I', "tgd", "%s: healthy (%s)", mode, report);
+                static int cleared;
+                if (!rescue && !cleared++) tgc_cfg_clear_left();        /* only now: no start waits for it */
                 if (attempt) boot_ok("ok");
                 attempt = 0;
             } else {

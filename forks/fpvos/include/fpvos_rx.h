@@ -66,6 +66,7 @@ typedef struct {
     fpvos_rx_beacon_cb on_beacon;       /* optional: the base rate's idle beacons */
     fpvos_rx_mac_cb    on_mac;          /* optional decoded 0x58 MAC packet callback */
     fpvos_rx_osd_cb    on_osd;          /* optional complete OSD screen callback */
+    void             (*on_osd_bytes)(const uint8_t *data, size_t len, void *ctx); /* optional: the OSD port as it comes */
     void              *cb_ctx;          /* opaque user pointer passed to callbacks */
 } fpvos_rx_config;
 

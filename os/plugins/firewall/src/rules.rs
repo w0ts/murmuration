@@ -157,9 +157,88 @@ impl fmt::Display for Rule {
     }
 }
 
+/// Everything but ours, unless a closer rule allows it.
+pub fn block_all() -> Rule {
+    Rule {
+        allow: false,
+        who: Who::Dji,
+        to: Where::Anywhere,
+        port: None,
+    }
+}
+
+/// It comes first: the page and the next start leave out the end of a long list.
+pub fn block_all_and(others: Vec<Rule>) -> Vec<Rule> {
+    let all = block_all();
+    let others = others.into_iter().filter(|r| !r.is_about(&all));
+    [all.clone()].into_iter().chain(others).take(MOST).collect()
+}
+
+/// What the user has to know of rules that were damaged. It is the first line of the file until the user has changed a rule: so it is there
+/// as long as those rules are, and no other file can take it away or bring it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Lost {
+    #[default]
+    Nothing,
+    /// There was no rule that allows.
+    Blocks,
+    /// Rules that allow were taken away, or nobody can tell.
+    Allows,
+}
+
+impl Lost {
+    pub fn note(self) -> &'static str {
+        match self {
+            Lost::Nothing => "",
+            Lost::Blocks => "Rules damaged: all blocked",
+            Lost::Allows => "Rules damaged: all blocked, allow rules removed",
+        }
+    }
+    fn line(self) -> String {
+        format!("# {}", self.note())
+    }
+    /// As it was noted in a whole file.
+    pub fn noted(text: &str) -> Lost {
+        let first = text.lines().next().unwrap_or_default();
+        let mut all = [Lost::Blocks, Lost::Allows].into_iter();
+        all.find(|l| l.line() == first).unwrap_or_default()
+    }
+    /// What a damaged file has lost.
+    pub fn of(text: &str) -> Lost {
+        // only a line that was meant to block, and that can be read, had surely no rule that allows
+        let blocks =
+            |l: &str| l.starts_with("block ") && l.bytes().all(|b| (b' '..=b'~').contains(&b));
+        let noted = Lost::Blocks.line();
+        let tells = |l: &str| blocks(l) || l.is_empty() || l == noted;
+        // cut off: there may have been more
+        if text.ends_with('\n') && text.lines().all(tells) {
+            Lost::Blocks
+        } else {
+            Lost::Allows
+        }
+    }
+}
+
+/// With what the user has to know of them.
+pub fn noted(rules: &[Rule], lost: Lost) -> String {
+    match lost {
+        Lost::Nothing => text(rules),
+        lost => format!("{}\n{}", lost.line(), text(rules)),
+    }
+}
+
+/// As they are kept. Never an empty file: that is what a power cut leaves.
+pub fn text(rules: &[Rule]) -> String {
+    match rules {
+        [] => "# no rules\n".into(),
+        all => all.iter().map(|r| format!("{r}\n")).collect(),
+    }
+}
+
 /// The rules in a file. Lines that are none are left out, and their number is told.
 pub fn read(text: &str) -> (Vec<Rule>, usize) {
-    let lines = text.lines().filter(|l| !l.trim().is_empty());
+    let is_rule = |l: &&str| !l.trim().is_empty() && !l.starts_with('#');
+    let lines = text.lines().filter(is_rule);
     let all: Vec<Option<Rule>> = lines.map(Rule::parse).collect();
     let bad = all.iter().filter(|r| r.is_none()).count();
     let good = all.into_iter().flatten().take(MOST).collect();

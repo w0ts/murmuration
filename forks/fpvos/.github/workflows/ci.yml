@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: tinkerglass-org/tinkerglass
-          ref: eb2565f912d19e5fab2853eb9e11d4b196644c86
+          ref: 0274146026e1a9c7ed356454fd2ff2709ceb27d8
           path: tinkerglass
       - name: Run host C unit tests
         run: |
@@ -38,7 +38,15 @@ jobs:
             service/open8030_mac.c service/open8030_dev.c test/fpvos_tx_sched_test.c \
             -lm -lpthread -o /tmp/fpvos_tx_sched_test
           /tmp/fpvos_tx_sched_test
-          cc -std=c11 -Wall -Wextra -Werror -Iinclude \
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_capgap_test.c -o /tmp/fpvos_capgap_test
+          /tmp/fpvos_capgap_test
+          for N3 in "" -DN3; do
+            cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen $N3 \
+              service/ar8030_dsp_rx.c service/ar8030_ldpc.c service/ar8030_osd.c service/open8030_mac.c \
+              service/open8030_dev.c test/fpvos_tx_desc_test.c -lm -o /tmp/fpvos_tx_desc_test
+            /tmp/fpvos_tx_desc_test
+          done
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -DFPVOS_TX_LIMIT_HDB=62 -DFPVOS_TX_LIMIT_ANTS=0xf -DFPVOS_TX_LIMIT_2TX=1 \
             service/fpvos_reply.c service/ar8030_ldpc.c service/ar8030_osd.c service/open8030_mac.c \
             service/open8030_dev.c service/ar8030_tx.c service/ar8030_dsp_rx.c test/fpvos_reply_test.c -lm -o /tmp/fpvos_reply_test
           /tmp/fpvos_reply_test
@@ -75,12 +83,15 @@ jobs:
           /tmp/fpvos_cp_mrc_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_again_test.c -o /tmp/fpvos_again_test
           /tmp/fpvos_again_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_early_test.c -lm -o /tmp/fpvos_early_test
+          /tmp/fpvos_early_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude service/ar8030_dsp_rx.c service/ar8030_ldpc.c service/open8030_mac.c \
+            test/fpvos_lost_test.c -lm -o /tmp/fpvos_lost_test
+          /tmp/fpvos_lost_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_order_test.c -o /tmp/fpvos_order_test
           /tmp/fpvos_order_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_rate_test.c -o /tmp/fpvos_rate_test
           /tmp/fpvos_rate_test
-          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_bars_test.c -o /tmp/fpvos_bars_test
-          /tmp/fpvos_bars_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_latency_test.c -o /tmp/fpvos_latency_test
           /tmp/fpvos_latency_test
           cc -std=c11 -Wall -Wextra -Werror -O2 -rdynamic -Iinclude service/fpvos_enlarge.c test/fpvos_enlarge_test.c -ldl -o /tmp/fpvos_enlarge_test
@@ -91,6 +102,8 @@ jobs:
           /tmp/fpvos_lead_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_strips_gate_test.c -o /tmp/fpvos_strips_gate_test
           /tmp/fpvos_strips_gate_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_bars_test.c -o /tmp/fpvos_bars_test
+          /tmp/fpvos_bars_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_sps_test.c -o /tmp/fpvos_sps_test
           /tmp/fpvos_sps_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_video_test.c -o /tmp/fpvos_video_test
@@ -112,20 +125,35 @@ jobs:
             service/open8030_mac.c service/open8030_dev.c test/fpvos_l1c_lite_test.c \
             -lm -o /tmp/fpvos_l1c_lite_test
           /tmp/fpvos_l1c_lite_test
-          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen \
-            service/ar8030_dsp_rx.c service/ar8030_tx.c service/ar8030_ldpc.c service/ar8030_osd.c \
-            service/open8030_mac.c service/open8030_dev.c test/fpvos_fem_test.c -lm -o /tmp/fpvos_fem_test
-          /tmp/fpvos_fem_test
-          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Itinkerglass/device/sdk \
+          # the solver itself, without this build's own limit (include/fpvos_tx_limit.h) ...
+          cc -DFPVOS_TX_LOCKED=0 -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Itinkerglass/device/sdk -DFPVOS_TX_LIMIT_HDB=62 -DFPVOS_TX_LIMIT_ANTS=0xf -DFPVOS_TX_LIMIT_2TX=1 \
             service/ar8030_tx.c service/ar8030_dsp_rx.c service/ar8030_ldpc.c service/ar8030_osd.c \
             service/open8030_mac.c service/open8030_dev.c service/s2_loader.c service/fpvos_tx_cal.c \
             test/fpvos_tx_pwr_test.c -lm -lpthread -o /tmp/fpvos_tx_pwr_test
           /tmp/fpvos_tx_pwr_test
+          # ... and that nothing gets over that
+          cc -DFPVOS_TX_LOCKED=0 -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Itinkerglass/device/sdk -O2 \
+            service/ar8030_tx.c service/ar8030_dsp_rx.c service/ar8030_ldpc.c service/ar8030_osd.c \
+            service/open8030_mac.c service/open8030_dev.c service/s2_loader.c service/fpvos_tx_cal.c \
+            test/fpvos_tx_limit_test.c -lm -lpthread -o /tmp/fpvos_tx_limit_test
+          /tmp/fpvos_tx_limit_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -DFPVOS_TX_LIMIT_HDB=62 -DFPVOS_TX_LIMIT_ANTS=0xf -DFPVOS_TX_LIMIT_2TX=1 \
+            test/fpvos_tx_tpc_test.c -o /tmp/fpvos_tx_tpc_test
+          /tmp/fpvos_tx_tpc_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -DFPVOS_TX_LIMIT_HDB=62 -DFPVOS_TX_LIMIT_ANTS=0xf -DFPVOS_TX_LIMIT_2TX=1 \
+            service/ar8030_tx.c service/ar8030_dsp_rx.c service/ar8030_ldpc.c service/ar8030_osd.c \
+            service/open8030_mac.c service/open8030_dev.c test/fpvos_ant_sel_test.c -lm -o /tmp/fpvos_ant_sel_test
+          /tmp/fpvos_ant_sel_test
+          cc -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Iinclude -DS2_BOARD_N3 \
+            test/fpvos_ant_sel_n3_test.c -lm -o /tmp/fpvos_ant_sel_n3_test
+          /tmp/fpvos_ant_sel_n3_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_thermal_test.c -o /tmp/fpvos_thermal_test
           /tmp/fpvos_thermal_test
-          sed -n '/^#define \(PMU_\|SARADC_\|OTP_ADC\|L1C_TEMP\)/p;/^static void ap_thermal_/,/^}/p' dsp/m7/ap_fpvos.c > /tmp/ap_thermal.inc
+          sed -n '/^#define \(PMU_\|SARADC_\|SYSREG_\|L1C_TEMP\)/p;/^static void ap_thermal_/,/^}/p' dsp/m7/ap_fpvos.c > /tmp/ap_thermal.inc
           cc -std=gnu11 -Wall -Wextra -Werror -Iinclude -Igen -I/tmp test/fpvos_heat_ap_test.c -o /tmp/fpvos_heat_ap_test
           /tmp/fpvos_heat_ap_test
+          cc -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -Iinclude -Igen -Itinkerglass/device/sdk test/fpvos_heat_watch_test.c -o /tmp/fpvos_heat_watch_test
+          /tmp/fpvos_heat_watch_test
           sed -n '/^static void stream_tlm(/,/^}/p' dsp/m7/ap_fpvos.c > /tmp/ap_stream_tlm.inc
           sed -n '/^static void slot_unfold(/,/^}/p' service/s2_loader.c > /tmp/slot_unfold.inc
           cc -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Iinclude -Igen -Itinkerglass/device/sdk -I/tmp \
@@ -134,63 +162,191 @@ jobs:
           grep -q '^    stream_tlm(b + FPVOS_BURST_SLOT_TLM);$' dsp/m7/ap_fpvos.c
           grep -q '^                stream_tlm((uint32_t)(uintptr_t)tw);$' dsp/m7/ap_fpvos.c
           grep -q '^                        slot_unfold(slot_buf, wire);$' service/s2_loader.c
-          cc -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -Iinclude -Igen -Itinkerglass/device/sdk -c service/video_out.c -o /tmp/video_out.o
-          cc -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Iinclude -Igen -Ipreload -Itinkerglass/device/sdk \
-            service/ar8030_*.c service/open8030_*.c service/fpvos_osd_link.c service/fpvos_reply.c service/fpvos_rx.c \
-            service/fpvos_session.c service/fpvos_look.c service/fpvos_tx_cal.c service/s2_loader.c /tmp/video_out.o \
-            service/panel_out.c service/fpvos_enlarge.c test/fpvos_join_heat_test.c -lm -ldl -lpthread -o /tmp/fpvos_join_heat_test
-          timeout 120 /tmp/fpvos_join_heat_test
-          cc -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Iinclude -Igen -Ipreload -Itinkerglass/device/sdk \
-            service/ar8030_*.c service/open8030_*.c service/fpvos_reply.c service/fpvos_rx.c \
-            service/fpvos_session.c service/fpvos_look.c service/fpvos_tx_cal.c service/s2_loader.c \
-            test/fpvos_txcal_heat_test.c -lm -ldl -lpthread -o /tmp/fpvos_txcal_heat_test
-          timeout 60 /tmp/fpvos_txcal_heat_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_goggles_heat_test.c -o /tmp/fpvos_goggles_heat_test
           /tmp/fpvos_goggles_heat_test
+          cc -DFPVOS_TX_LOCKED=0 -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Iinclude -Igen -Itinkerglass/device/sdk \
+            service/ar8030_*.c service/open8030_*.c service/fpvos_reply.c service/fpvos_rx.c service/fpvos_session.c service/fpvos_power_keep.c service/fpvos_power_files.c \
+            service/fpvos_tx_cal.c service/s2_loader.c test/fpvos_txcal_heat_test.c -lm -ldl -lpthread -o /tmp/fpvos_txcal_heat_test
+          timeout 60 /tmp/fpvos_txcal_heat_test
+          cc -DFPVOS_TX_LOCKED=0 -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Igen -Ipreload -Itinkerglass/device/sdk \
+            -ffunction-sections -fdata-sections -Wl,--gc-sections $(ls service/*.c | grep -v 'fpvos_join\.c\|fpvos_view\.c') \
+            test/fpvos_join_heat_test.c -lm -ldl -lpthread -lz -o /tmp/fpvos_join_heat_test
+          timeout 200 /tmp/fpvos_join_heat_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen test/fpvos_region_test.c -o /tmp/fpvos_region_test
+          /tmp/fpvos_region_test
+          awk '/^static int read_cp_nvram_cc|^static int fcc_power_set/ { on = 1 } /^uint32_t s2_detect_region_block/ { on = 2 } on { print } /^}/ { if (on == 2) exit; on = 0 }' service/s2_loader.c > /tmp/s2_country.inc
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -I/tmp test/fpvos_country_test.c -o /tmp/fpvos_country_test
+          /tmp/fpvos_country_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Itinkerglass/device/sdk \
-            service/fpvos_session.c service/fpvos_look.c service/s2_loader.c test/fpvos_session_test.c -lm -lpthread -o /tmp/fpvos_session_test
+            service/fpvos_session.c service/fpvos_power_keep.c service/fpvos_power_files.c service/s2_loader.c test/fpvos_session_test.c -lm -lpthread -o /tmp/fpvos_session_test
           /tmp/fpvos_session_test
-          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Itinkerglass/device/sdk -DFPVOS_SOC_DIR='"/tmp/fpvos_super_soc"' -DSTOP_MS=2000 \
-            service/fpvos_session.c service/fpvos_look.c test/fpvos_supervisor_test.c -o /tmp/fpvos_supervisor_test
-          timeout 120 /tmp/fpvos_supervisor_test
-          cc -std=c11 -Wall -Wextra -Werror -DTEST_HOME -DRADIO_ROOT='"/tmp/fpvos_home_super"' -DRADIO_HOME_DIR='"/tmp/fpvos_home_super/home"' \
-            -Iinclude -Igen -Itinkerglass/device/sdk service/fpvos_session.c service/fpvos_look.c test/fpvos_supervisor_test.c -o /tmp/fpvos_supervisor_home_test
-          timeout 90 /tmp/fpvos_supervisor_home_test
-          cc -std=c11 -Wall -Wextra -Werror -DRADIO_ROOT='"/tmp/fpvos_probe"' -DRADIO_HOME_DIR='"/tmp/fpvos_probe/home"' \
-            -Iinclude -Igen -Itinkerglass/device/sdk service/fpvos_probe.c service/fpvos_look.c service/open8030_mac.c service/open8030_dev.c \
-            service/ar8030_tx.c service/ar8030_dsp_rx.c service/ar8030_ldpc.c service/ar8030_osd.c test/fpvos_probe_test.c -lpthread -lm -o /tmp/fpvos_probe_test
-          timeout 60 /tmp/fpvos_probe_test
-          mkdir -p /tmp/fpvos_probe_symbols && sh test/fpvos_probe_symbols.sh /tmp/fpvos_probe_symbols -Itinkerglass/device/sdk
-          cc -std=c11 -Wall -Wextra -Werror -DRADIO_ROOT='"/tmp/fpvos_home_guard"' -DRADIO_HOME_DIR='"/tmp/fpvos_home_guard/home"' \
-            -Iinclude -Igen -Ipreload -Itinkerglass/device/sdk test/fpvos_home_test.c -lpthread -o /tmp/fpvos_home_test
-          /tmp/fpvos_home_test
-          cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -DRADIO_ROOT='"/tmp/unhang"' -DRADIO_HOME_DIR='"/tmp/unhang/home"' \
-            -Iinclude test/radio_unhang_test.c -o /tmp/radio_unhang_test
-          timeout 60 /tmp/radio_unhang_test
-          cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -DRADIO_ROOT='"/tmp/listener"' -DRADIO_HOME_DIR='"/tmp/listener/home"' \
-            -Iinclude -Igen test/radio_listener_test.c -o /tmp/radio_listener_test
-          timeout 60 /tmp/radio_listener_test
+          cc -DFPVOS_TX_LOCKED=0 -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Itinkerglass/device/sdk \
+            -DFPVOS_SOC_DIR='"/tmp/fpvos_super_soc"' -DFPVOS_BY_HOME='"/tmp/fpvos_super_by_home"' service/fpvos_session.c service/fpvos_power_keep.c service/fpvos_power_files.c test/fpvos_supervisor_test.c -lpthread -o /tmp/fpvos_supervisor_test
+          timeout 60 /tmp/fpvos_supervisor_test
+          # Power and bandwidth: the files, with a cut and an error at every step, then a real session asked over its socket
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen test/power/fpvos_power_use_test.c -o /tmp/fpvos_power_use_test
+          /tmp/fpvos_power_use_test
+          cc -std=c11 -O1 -Wall -Wextra -Werror -Iinclude -Igen -Itinkerglass/device/sdk service/fpvos_power_ours.c service/fpvos_power_say.c \
+            test/power/fpvos_power_ours_test.c -lpthread -o /tmp/fpvos_power_ours_test
+          timeout 60 /tmp/fpvos_power_ours_test
+          for nobody in 25 201; do
+            cc -DFPVOS_HELD_NOBODY_MW=$nobody -std=gnu11 -O1 -Wall -Wextra -Werror -Iinclude -Igen -Itinkerglass/device/sdk \
+              test/power/fpvos_power_files_test.c -o /tmp/fpvos_power_files_test
+            timeout 60 /tmp/fpvos_power_files_test
+          done
+          cc -DFPVOS_TX_LOCKED=0 -std=gnu11 -O1 -Wall -Wextra -Werror -Iinclude -Igen -Iservice -Itinkerglass/device/sdk \
+            -DFPVOS_SOC_DIR='"/tmp/fpvos_super_soc"' -DFPVOS_BY_HOME='"/tmp/fpvos_super_by_home"' service/fpvos_session.c service/fpvos_power_keep.c \
+            test/power/fpvos_power_keep_test.c -lpthread -o /tmp/fpvos_power_keep_test
+          timeout 200 /tmp/fpvos_power_keep_test
+          cc -DFPVOS_TX_LOCKED=0 -std=gnu11 -O1 -Wall -Wextra -Werror -Iinclude -Igen -Iservice -Itinkerglass/device/sdk \
+            -DFPVOS_SOC_DIR='"/tmp/fpvos_super_soc"' -DFPVOS_BY_HOME='"/tmp/fpvos_super_by_home"' service/fpvos_session.c service/fpvos_power_keep.c \
+            service/fpvos_power_files.c test/power/fpvos_held_session.c -lpthread -o /tmp/fpvos_held_session
+          cc -std=gnu11 -O1 -ffunction-sections -fdata-sections -Wall -Wextra -Werror -Iinclude -Igen -Itinkerglass/device/sdk -Itinkerglass/device/runtime/common \
+            -Itinkerglass/device/lib/ui service/fpvos_power_say.c test/fpvos_power_list_test.c -Wl,--gc-sections -o /tmp/fpvos_power_list_test
+          timeout 60 /tmp/fpvos_power_list_test /tmp/fpvos_held_session
+          # As delivered: nothing is transmitted include/fpvos_tx_lock.h
+          cc -DLOCK_JOIN -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Igen -Ipreload -Itinkerglass/device/sdk \
+            -ffunction-sections -fdata-sections -Wl,--gc-sections $(ls service/*.c | grep -v 'fpvos_join\.c\|fpvos_view\.c') \
+            test/fpvos_tx_lock_test.c -lm -ldl -lpthread -lz -o /tmp/fpvos_tx_lock_join
+          timeout 60 /tmp/fpvos_tx_lock_join
+          cc -DLOCK_TXCAL -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Iinclude -Igen -Itinkerglass/device/sdk \
+            service/ar8030_*.c service/open8030_*.c service/fpvos_reply.c service/fpvos_rx.c service/fpvos_session.c service/fpvos_power_keep.c service/fpvos_power_files.c \
+            service/fpvos_tx_cal.c service/s2_loader.c test/fpvos_tx_lock_test.c -lm -ldl -lpthread -o /tmp/fpvos_tx_lock_txcal
+          timeout 60 /tmp/fpvos_tx_lock_txcal
+          cc -DLOCK_SESSION -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Itinkerglass/device/sdk \
+            -DFPVOS_SOC_DIR='"/tmp/fpvos_super_soc"' service/fpvos_session.c service/fpvos_power_keep.c service/fpvos_power_files.c test/fpvos_tx_lock_test.c -lpthread -o /tmp/fpvos_tx_lock_session
+          timeout 60 /tmp/fpvos_tx_lock_session
+          cc -DLOCK_ARGS -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Iinclude -Igen -Itinkerglass/device/sdk \
+            service/s2_loader.c service/fpvos_power_keep.c service/fpvos_power_files.c test/fpvos_tx_lock_test.c -lm -lpthread -o /tmp/fpvos_tx_lock_args
+          timeout 60 /tmp/fpvos_tx_lock_args
+          ! grep -n FPVOS_TX_LOCKED mod.json
+          cc -DFPVOS_TX_LOCKED=0 -std=c11 -Wall -Wextra -Werror -O2 -Iinclude -Igen -Itinkerglass/device/sdk \
+            service/fpvos_join.c service/fpvos_session.c service/fpvos_power_keep.c service/fpvos_power_files.c service/fpvos_power_ours.c service/fpvos_power_say.c service/fpvos_osd_link.c service/fpvos_reply.c service/ar8030_tx.c \
+            service/ar8030_ldpc.c service/ar8030_osd.c service/ar8030_burst.c service/ar8030_rx_wide.c service/ar8030_dsp_rx.c \
+            service/open8030_mac.c service/open8030_dev.c service/fpvos_ui_air.c test/fpvos_relink_test.c -lm -lpthread -o /tmp/fpvos_relink_test
+          timeout 60 /tmp/fpvos_relink_test
+          cc -DFPVOS_TX_LOCKED=0 -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Igen -Ipreload -Itinkerglass/device/sdk \
+            -ffunction-sections -fdata-sections -Wl,--gc-sections $(ls service/*.c | grep -v 'fpvos_join\.c\|fpvos_view\.c') test/fpvos_place_armed_test.c \
+            -lm -ldl -lpthread -lz -o /tmp/fpvos_place_armed_test
+          timeout 60 /tmp/fpvos_place_armed_test
+          mkdir -p /tmp/assets && awk '/^static int asset_path\(/ { on = 1 } /^uint8_t \*fpvos_load_ap_image/ { exit } on' service/fpvos_view.c > /tmp/assets/assets.inc
+          ! grep -n "mods/fpvos/assets" service/*.c
+          cc -std=gnu11 -Wall -Wextra -Werror -I/tmp/assets test/fpvos_asset_test.c -o /tmp/assets/test
+          /tmp/assets/test
+          gcc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Iinclude -Igen -Ipreload -Itinkerglass/device/sdk test/fpvos_guard_crash_test.c -lpthread -o /tmp/fpvos_guard_crash_test
+          timeout 60 /tmp/fpvos_guard_crash_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Itinkerglass/device/sdk \
-            service/fpvos_enlarge.c service/panel_out.c test/fpvos_lease_test.c -lm -ldl -lpthread -o /tmp/fpvos_lease_test
-          /tmp/fpvos_lease_test
+            test/fpvos_hud_test.c -lpthread -o /tmp/fpvos_hud_test
+          timeout 60 /tmp/fpvos_hud_test
+          mkdir -p /tmp/duml
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -shared -fPIC test/duml_stub.c -lpthread -o /tmp/duml/libduml_hal.so
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -shared -fPIC -DVCODEC test/duml_stub.c -o /tmp/duml/libduml_vcodec.so
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Itinkerglass/device/sdk \
+            service/video_out.c service/video_dec.c service/fpvos_enlarge.c service/panel_out.c test/fpvos_video_out_test.c \
+            -Wl,-rpath,/tmp/duml -ldl -lm -lpthread -o /tmp/fpvos_video_out_test
+          timeout 60 /tmp/fpvos_video_out_test
+          timeout 60 /tmp/fpvos_video_out_test here
+          timeout 60 /tmp/fpvos_video_out_test panel
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Itinkerglass/device/sdk \
+            service/video_dec.c service/fpvos_enlarge.c test/fpvos_lend_test.c \
+            -Wl,-rpath,/tmp/duml -ldl -lm -lpthread -o /tmp/fpvos_lend_test
+          timeout 60 /tmp/fpvos_lend_test
+          cc -O1 -g -Wall -Wextra -Werror -std=gnu11 -Iinclude -Igen -Itinkerglass/device/sdk test/fpvos_soft_test.c -lm -ldl -lpthread -o /tmp/fpvos_soft_test
+          timeout 400 /tmp/fpvos_soft_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload -Itinkerglass/device/sdk \
             test/fpvos_aircraft_test.c -o /tmp/fpvos_aircraft_test
           /tmp/fpvos_aircraft_test
+          # the base's own file, built as the base builds it
+          cc -std=gnu11 -O1 -Wall -Wextra -DTG_HOST -ffunction-sections -fdata-sections -Wl,--gc-sections -Iinclude -Itinkerglass/device/sdk -Itinkerglass/device/runtime/common \
+            test/fpvos_sure_core_test.c -lm -o /tmp/fpvos_sure_core_test
+          /tmp/fpvos_sure_core_test
+          cc -std=gnu11 -Wall -Wextra -DTG_HOST -Itinkerglass/device/sdk -c tinkerglass/device/runtime/common/tgc.c -o /tmp/tgc_host.o
+          cc -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -DTG_HOST -DGOGGLES3 -Iinclude -Igen -Ipreload -Itinkerglass/device/sdk -Itinkerglass/device/runtime/common \
+            -Itinkerglass/device/lib/ui /tmp/tgc_host.o service/fpvos_power_say.c test/fpvos_last_test.c -o /tmp/fpvos_last_test
+          /tmp/fpvos_last_test
           cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload -Itinkerglass/device/sdk \
             test/fpvos_rec_test.c -o /tmp/fpvos_rec_test
           /tmp/fpvos_rec_test
-          cc -std=gnu11 -Wall -Wextra -Werror -Iinclude -Itinkerglass/device/sdk test/picture_places_test.c -o /tmp/picture_places_test
-          /tmp/picture_places_test
-          cc -std=gnu11 -Wall -Wextra -Iinclude -Iservice -Igen -Itinkerglass/device/sdk \
-            test/fpvos_places_test.c -lm -ldl -lpthread -o /tmp/fpvos_places_test
-          timeout 60 /tmp/fpvos_places_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_rec_arm_test.c -o /tmp/fpvos_rec_arm_test
+          /tmp/fpvos_rec_arm_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen test/fpvos_front_test.c -o /tmp/fpvos_front_test
+          /tmp/fpvos_front_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_left_behind_test.c -o /tmp/fpvos_left_behind_test
+          /tmp/fpvos_left_behind_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_disarmed_test.c -o /tmp/fpvos_disarmed_test
+          /tmp/fpvos_disarmed_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_screen_test.c -o /tmp/fpvos_screen_test
+          /tmp/fpvos_screen_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload -Itinkerglass/device/sdk test/fpvos_signs_test.c -lpthread -o /tmp/fpvos_signs_test
+          /tmp/fpvos_signs_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload -Itinkerglass/device/sdk test/fpvos_camera_test.c -lpthread -o /tmp/fpvos_camera_test
+          /tmp/fpvos_camera_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Itinkerglass/device/sdk -ffunction-sections -Wl,--gc-sections \
+            -DFPVOS_BY_HOME='"/tmp/fpvos_look_by_home"' service/fpvos_look.c service/fpvos_probe.c test/fpvos_probe_test.c service/open8030_dev.c service/open8030_mac.c -lm -lpthread -o /tmp/fpvos_probe_test
+          timeout 60 /tmp/fpvos_probe_test
+          sh test/fpvos_probe_symbols.sh /tmp -Itinkerglass/device/sdk
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload -Itinkerglass/device/sdk test/fpvos_record_test.c -o /tmp/fpvos_record_test
+          /tmp/fpvos_record_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload -Itinkerglass/device/sdk \
+            test/fpvos_beep_test.c -lpthread -o /tmp/fpvos_beep_test
+          timeout 60 /tmp/fpvos_beep_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload -Itinkerglass/device/sdk \
+            test/fpvos_rec_times_test.c -lm -lpthread -o /tmp/fpvos_rec_times_test
+          /tmp/fpvos_rec_times_test
+          cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -Iinclude \
+            test/fpvos_l1c_n3_test.c -o /tmp/fpvos_l1c_g3_test
+          /tmp/fpvos_l1c_g3_test
+          cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -Iinclude -DS2_BOARD_N3 \
+            test/fpvos_l1c_n3_test.c -o /tmp/fpvos_l1c_n3_test
+          /tmp/fpvos_l1c_n3_test
+          cc -DFPVOS_TX_LOCKED=0 -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -Iinclude -DS2_BOARD_N3 -DN3_TX_LIVE \
+            test/fpvos_l1c_n3_test.c -o /tmp/fpvos_l1c_n3_tx_test
+          /tmp/fpvos_l1c_n3_tx_test
+          cc -DFPVOS_TX_LOCKED=0 -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Iinclude -Igen -Itinkerglass/device/sdk -Itest/android \
+            -DGOGGLES3 test/fpvos_n3_host_test.c service/fpvos_power_keep.c service/fpvos_power_files.c -lm -lpthread -o /tmp/fpvos_host_g3_test
+          /tmp/fpvos_host_g3_test
+          cc -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Iinclude -Igen -Itinkerglass/device/sdk -Itest/android \
+            test/fpvos_n3_host_test.c service/fpvos_power_keep.c service/fpvos_power_files.c -lm -lpthread -o /tmp/fpvos_host_n3_test
+          /tmp/fpvos_host_n3_test
+          cc -DFPVOS_TX_LOCKED=0 -std=c11 -Wall -Wextra -Werror -Wno-unused-function -Iinclude -Igen -Itinkerglass/device/sdk -Itest/android \
+            -DN3_TX_LIVE test/fpvos_n3_host_test.c service/fpvos_power_keep.c service/fpvos_power_files.c -lm -lpthread -o /tmp/fpvos_host_n3_tx_test
+          /tmp/fpvos_host_n3_tx_test
+          # the fpvOS HUD and menu
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_arena_test.c -o /tmp/fpvos_arena_test
+          /tmp/fpvos_arena_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_layout_test.c -o /tmp/fpvos_layout_test
+          /tmp/fpvos_layout_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_picture_test.c -o /tmp/fpvos_picture_test
+          /tmp/fpvos_picture_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_motion_test.c -lm -o /tmp/fpvos_motion_test
+          /tmp/fpvos_motion_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen test/fpvos_streamrec_test.c service/ar8030_osd.c service/fpvos_ui_air.c -lpthread -o /tmp/fpvos_streamrec_test
+          /tmp/fpvos_streamrec_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen service/fpvos_ui_region.c service/fpvos_ui_region_data.c test/fpvos_ui_region_test.c -o /tmp/fpvos_ui_region_test
+          /tmp/fpvos_ui_region_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen service/fpvos_ui_stats.c test/fpvos_ui_stats_test.c -lm -o /tmp/fpvos_ui_stats_test
+          /tmp/fpvos_ui_stats_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen service/fpvos_ui_menu.c service/ar8030_osd.c service/fpvos_ui_air.c service/fpvos_ui_region.c service/fpvos_ui_region_data.c test/fpvos_ui_menu_test.c -o /tmp/fpvos_ui_menu_test
+          /tmp/fpvos_ui_menu_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen service/ar8030_osd.c service/fpvos_ui_air.c test/fpvos_ui_air_test.c -o /tmp/fpvos_ui_air_test
+          /tmp/fpvos_ui_air_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen service/ar8030_osd.c service/fpvos_ui_air.c test/fpvos_fc_said_test.c -o /tmp/fpvos_fc_said_test
+          /tmp/fpvos_fc_said_test
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen service/fpvos_ui_menu.c service/fpvos_ui_air.c service/ar8030_osd.c service/fpvos_ui_region.c service/fpvos_ui_region_data.c test/fpvos_ui_settings_test.c -o /tmp/fpvos_ui_settings_test
+          /tmp/fpvos_ui_settings_test
+          cc -std=c11 -Wall -Wextra -Werror -O2 -Wno-missing-field-initializers -D_GNU_SOURCE -Iinclude -Igen service/fpvos_ui_hud.c service/fpvos_ui_menu.c service/fpvos_ui_air.c service/ar8030_osd.c service/fpvos_ui_region.c service/fpvos_ui_region_data.c test/fpvos_layers_test.c -lm -lz -o /tmp/fpvos_layers_test
+          /tmp/fpvos_layers_test
+          cc -std=c11 -Wall -Wextra -Werror -O2 -Wno-missing-field-initializers -D_GNU_SOURCE -Iinclude -Igen -Itinkerglass/device/sdk service/fpvos_ui_hud.c service/fpvos_ui_menu.c service/fpvos_ui_air.c service/fpvos_ui_stats.c service/fpvos_ui_stats_page.c service/fpvos_ui_region.c service/fpvos_ui_region_data.c service/fpvos_streamrec.c service/ar8030_osd.c service/fpvos_power_ours.c service/fpvos_power_say.c test/fpvos_ui_run_test.c -lm -lz -lpthread -o /tmp/fpvos_ui_run_test
+          timeout 60 /tmp/fpvos_ui_run_test
+  # one zip for each goggles model in mod.json (zv902 and zv300)
   build:
     if: github.ref_type != 'tag'
-    uses: tinkerglass-org/tinkerglass/.github/workflows/mod-build.yaml@eb2565f912d19e5fab2853eb9e11d4b196644c86
+    uses: tinkerglass-org/tinkerglass/.github/workflows/mod-build.yaml@0274146026e1a9c7ed356454fd2ff2709ceb27d8
   release:
+    needs: test
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
       id-token: write
       attestations: write
-    uses: tinkerglass-org/tinkerglass/.github/workflows/mod-release.yml@eb2565f912d19e5fab2853eb9e11d4b196644c86
+    uses: tinkerglass-org/tinkerglass/.github/workflows/mod-release.yml@0274146026e1a9c7ed356454fd2ff2709ceb27d8

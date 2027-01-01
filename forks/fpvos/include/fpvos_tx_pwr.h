@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * fpvos_tx_pwr.h — Stock-faithful Sparrow2 Band 3/4/5 TX power-limit, unit-calibration,
- *                  live SCP thermal protection, Band 4 TX resonator/LPF, TXDFE IQMC/DC
+ *                  live SARADC thermal protection, Band 4 TX resonator/LPF, TXDFE IQMC/DC
  *                  calibration, and sliding-window duty-cycle helpers.
  *
  * Pure freestanding C (no libc, no floating-point, no 64-bit division) shared between
@@ -17,11 +17,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "fpvos_tx_lock.h"
+
 #if defined(__has_include)
 #if __has_include("tg_fpvos_contract.h")
 #include "tg_fpvos_contract.h"
 #endif
 #endif
+#include "fpvos_tx_limit.h" /* after the contract: it asks for the board */
 
 #ifdef TG_S2DSP_PWR_TABLE_SHM_BASE
 #define FPVOS_TX_PWR_TABLE_ADDR   ((uint32_t)TG_S2DSP_PWR_TABLE_SHM_BASE)
@@ -37,15 +40,6 @@
 #define FPVOS_TX_AMT_TABLE_ADDR   ((uint32_t)TG_S2DSP_AMT_SHM_BASE)
 #else
 #define FPVOS_TX_AMT_TABLE_ADDR   0x73005000u
-#endif
-#ifdef TG_S2DSP_SCP_TEMP_PA0_ADDR
-#define FPVOS_TX_SCP_TEMP_PA0     ((uint32_t)TG_S2DSP_SCP_TEMP_PA0_ADDR)
-#define FPVOS_TX_SCP_TEMP_PA1     ((uint32_t)TG_S2DSP_SCP_TEMP_PA1_ADDR)
-#define FPVOS_TX_SCP_TEMP_DIE     ((uint32_t)TG_S2DSP_SCP_TEMP_DIE_ADDR)
-#else
-#define FPVOS_TX_SCP_TEMP_PA0     0x61000540u
-#define FPVOS_TX_SCP_TEMP_PA1     0x61000544u
-#define FPVOS_TX_SCP_TEMP_DIE     0x61000714u
 #endif
 
 #define FPVOS_TX_PWR_HDR_OFF      0x0160u /* SDRH + table header bytes in pwr.bin before block 0 */
@@ -80,7 +74,7 @@
 #define FPVOS_TX_REJ_BAD_FREQ      (1u << 2) /* freq outside Band 3/4/5 (5470..5924 MHz) */
 #define FPVOS_TX_REJ_FORBIDDEN_CH  (1u << 3) /* pwr.bin sentinel 0x9c (-50 dBm) lockout */
 #define FPVOS_TX_REJ_AMT_UNCAL     (1u << 4) /* amt.bin bit 7 factory-cal flag missing */
-#define FPVOS_TX_REJ_THERMAL_TRIP  (1u << 5) /* SCP PA/die temp invalid or >= cutoff */
+#define FPVOS_TX_REJ_THERMAL_TRIP  (1u << 5) /* SARADC PA/die temp invalid or >= cutoff */
 #define FPVOS_TX_REJ_DUTY_LIMIT    (1u << 6) /* sliding-window TX duty-cycle guard active */
 #define FPVOS_TX_REJ_NOT_SOLVED    (1u << 7) /* TX power solver not yet run for channel */
 
@@ -89,11 +83,12 @@
 #define FPVOS_TX_TEMP_PA_CUTOFF_C    85
 #define FPVOS_TX_TEMP_DIE_THROTTLE_D 900 /* 90.0 C */
 #define FPVOS_TX_TEMP_DIE_CUTOFF_D   950 /* 95.0 C */
+#define FPVOS_TX_TEMP_BACK_C         5   /* the throttle ends when all are so much below it: as much as lies between it and the cutoff */
 
-/* Default conservative cap (+12.5 dBm = 25 half-dB) and absolute hardware cap (+31.0 dBm = 62) */
+/* Default conservative cap (+12.5 dBm = 25 half-dB); the absolute one is in fpvos_tx_limit.h */
 #define FPVOS_TX_DEFAULT_CAP_HDB  25
 #define FPVOS_TX_MIN_PWR_HDB      (-8)   /* -4.0 dBm (idx 78) */
-#define FPVOS_TX_MAX_CAP_HDB      62     /* +31.0 dBm */
+#define FPVOS_TX_MAX_CAP_HDB      FPVOS_TX_LIMIT_HDB
 #define FPVOS_TX_GAIN_IDX_MAX     78u
 
 /* Stock RC-calibrated RFIC TX analog LPF multipliers (tx_cap = 3 + ((mult * (rc1 + 38)) >> 15)) */
@@ -113,9 +108,9 @@
 #define FPVOS_TX_CAL_DC_EN        (1u << 1)
 
 struct fpvos_tx_temps {
-    int16_t pa_ch0_c;    /* 0x61000540: RFIC1/FEM ch0 thermistor (deg C) */
-    int16_t pa_ch1_c;    /* 0x61000544: RFIC1/FEM ch1 thermistor (deg C) */
-    int16_t soc_die_d10; /* 0x61000714: Sparrow2 SoC TSEN (0.1 deg C) */
+    int16_t pa_ch0_c;    /* SARADC ch5 (AP -> FPVOS_L1C_TEMP_GLOBAL): RFIC1/FEM ch0 thermistor (deg C) */
+    int16_t pa_ch1_c;    /* SARADC ch4 (AP -> FPVOS_L1C_TEMP_GLOBAL): RFIC1/FEM ch1 thermistor (deg C) */
+    int16_t soc_die_d10; /* SARADC TSEN ch12..16 avg (AP -> FPVOS_L1C_TEMP_GLOBAL): SoC die (0.1 deg C) */
     uint8_t valid;       /* 1 if all 3 sensors are in plausible physical range */
     uint8_t throttle;    /* 1 if approaching thermal limit (-6.0 dB auto-backoff) */
     uint8_t cutoff;      /* 1 if over-temperature or invalid sensor hard lockout */
@@ -134,7 +129,7 @@ struct fpvos_tx_pwr_solution {
     uint32_t reject_mask;      /* 0 = SAFE & ALLOWED; nonzero = FPVOS_TX_REJ_* */
     uint8_t  band;             /* 3 (5.47-5.72G), 4 (5.725-5.874G), 5 (5.875-5.924G) */
     uint8_t  tx_lane;          /* 2 (RFIC1 Ch0) or 3 (RFIC1 Ch1) */
-    uint8_t  spdt_b2;          /* 0x5200c818 Bank 2 SPDT routing (0x02=ANT0/1, 0x01=ANT2/3) */
+    uint8_t  spdt_b2;          /* 0x5200c818 Bank 2 SPDT bit (G3: b0=Ch0 ANT0/2, b1=Ch1 ANT1/3; N3: 0) */
     uint8_t  fem_tx_b1;        /* 0x5200c814 Bank 1 PA-ON bits (0x14=FEM#0, 0xa0=FEM#1) */
     int8_t   pwr_bin_cap_hdb;  /* raw pwr.bin regulatory ceiling (0.5 dB; -100 = forbidden) */
     int8_t   eff_target_hdb;   /* clamped target power after all limits (0.5 dB) */
@@ -209,10 +204,17 @@ static inline void fpvos_tx_temps_eval(int16_t pa0_c, int16_t pa1_c, int16_t die
 }
 
 /* A cutoff for heat stays until every sensor is below its throttle threshold again, so TX does not flap at the limit. A sensor
- * that cannot be read stops TX too, but only while that lasts. `hot`: what this returned last time (0 at first). */
+ * that cannot be read stops TX too, but only while that lasts. The throttle, once on, stays until every sensor is FPVOS_TX_TEMP_BACK_C
+ * below it, so the power does not go up and down by 6 dB there. `hot`: what this returned last time (0 at first). Bit 0: cutoff, 1: throttle. */
 static inline uint8_t fpvos_tx_temps_hold(struct fpvos_tx_temps *t, uint8_t hot) {
-    if (t->valid) hot = (uint8_t)((t->cutoff || (hot && t->throttle)) ? 1u : 0u);
-    if (hot) t->cutoff = 1u;
+    if (t->valid) {
+        const uint8_t off = (uint8_t)(t->cutoff | (hot & t->throttle));
+        if ((hot & 2u) && (t->pa_ch0_c >= FPVOS_TX_TEMP_PA_THROTTLE_C - FPVOS_TX_TEMP_BACK_C ||
+                           t->pa_ch1_c >= FPVOS_TX_TEMP_PA_THROTTLE_C - FPVOS_TX_TEMP_BACK_C ||
+                           t->soc_die_d10 >= FPVOS_TX_TEMP_DIE_THROTTLE_D - 10 * FPVOS_TX_TEMP_BACK_C)) t->throttle = 1u;
+        hot = (uint8_t)(off | t->throttle << 1);
+    }
+    if (hot & 1u) t->cutoff = 1u;
     return hot;
 }
 
@@ -353,6 +355,10 @@ static inline void fpvos_tx_pwr_solve(const struct fpvos_tx_pwr_query *q,
                                       struct fpvos_tx_pwr_solution *out) {
     if (!out) return;
     for (uint32_t i = 0u; i < (uint32_t)sizeof(*out); i++) ((uint8_t *)out)[i] = 0u;
+    if (FPVOS_TX_LOCKED) { /* fpvos_tx_lock.h */
+        out->reject_mask = FPVOS_TX_REJ_NOT_SOLVED;
+        return;
+    }
     if (!q) {
         out->reject_mask = FPVOS_TX_REJ_BAD_ANT | FPVOS_TX_REJ_BAD_FREQ;
         return;
@@ -362,14 +368,17 @@ static inline void fpvos_tx_pwr_solve(const struct fpvos_tx_pwr_query *q,
     if (blob_valid_mask != 0x07u || !pwr || !rfnv || !amt) rej |= FPVOS_TX_REJ_BLOBS_INVALID;
 
     /* 1. Antenna mapping: 5.8 GHz TX ONLY on ANT0..3 (RFIC1 Ch0/Ch1, Lanes 2/3). */
-    if (q->ant_idx > 3u) {
+    if (q->ant_idx > 3u || !((FPVOS_TX_LIMIT_ANTS >> q->ant_idx) & 1u) || (q->mimo_2tx && !FPVOS_TX_LIMIT_2TX)) {
         out->reject_mask = rej | FPVOS_TX_REJ_BAD_ANT;
         return;
     }
     uint8_t ch = (uint8_t)(q->ant_idx & 1u);
     out->tx_lane   = (uint8_t)(2u + ch);
     out->fem_tx_b1 = (ch == 0u) ? 0x14u : 0xa0u;
-    out->spdt_b2   = (q->ant_idx < 2u) ? 0x02u : 0x01u;
+    /* Independent per-chain SPDT on G3 RF_GPIO_BANK2 (0x5200c818):
+     *   bit 0 (0x01): Ch0/FEM#0 (0=ANT0 fold-up, 1=ANT2 nose)
+     *   bit 1 (0x02): Ch1/FEM#1 (0=ANT1 fold-up, 1=ANT3 nose) */
+    out->spdt_b2   = (q->ant_idx >= 2u) ? (uint8_t)(1u << ch) : 0u;
 
     /* 2. Frequency -> Band 3/4/5 (5470..5924 MHz). */
     uint32_t f_mhz = (q->freq_khz + 500u) / 1000u;
@@ -391,7 +400,7 @@ static inline void fpvos_tx_pwr_solve(const struct fpvos_tx_pwr_query *q,
     out->band = band;
     fpvos_tx_resonator_lookup(q->freq_khz, &out->res_reg45, &out->res_reg41, &out->res_b9b2_45);
 
-    /* 3. Live SCP thermal sensors & hard cutoff. */
+    /* 3. Live SARADC thermal sensors & hard cutoff. */
     if (!temps || temps->cutoff) {
         rej |= FPVOS_TX_REJ_THERMAL_TRIP;
     }
@@ -411,10 +420,9 @@ static inline void fpvos_tx_pwr_solve(const struct fpvos_tx_pwr_query *q,
         rej |= FPVOS_TX_REJ_FORBIDDEN_CH;
     }
 
-    /* 5. MIMO (-3.0 dB), thermal throttle (-6.0 dB), and user/config cap. */
+    /* 5. MIMO (-3.0 dB) and user/config cap. */
     int32_t cap = (int32_t)reg_cap;
     if (q->mimo_2tx) cap -= 6;
-    if (temps && temps->throttle) cap -= 12;
     int32_t ucap = user_cap_hdb; /* 0 is 0 dBm */
     if (ucap < FPVOS_TX_MIN_PWR_HDB) ucap = FPVOS_TX_MIN_PWR_HDB;
     if (ucap > FPVOS_TX_MAX_CAP_HDB) ucap = FPVOS_TX_MAX_CAP_HDB;
@@ -422,6 +430,8 @@ static inline void fpvos_tx_pwr_solve(const struct fpvos_tx_pwr_query *q,
 
     int32_t target = (int32_t)q->req_pwr_hdb;
     if (target > cap) target = cap;
+    /* Thermal throttle: -6.0 dB from what would be sent. Taken from the regulatory ceiling it did nothing under a lower cap */
+    if (temps && temps->throttle) target -= 12;
     if (target < FPVOS_TX_MIN_PWR_HDB) target = FPVOS_TX_MIN_PWR_HDB;
     out->eff_target_hdb = (int8_t)target;
 
@@ -481,7 +491,7 @@ static inline void fpvos_tx_pwr_solve(const struct fpvos_tx_pwr_query *q,
     out->reject_mask    = rej;
 }
 
-/* Map 2-letter ISO country code (e.g. from live cp_nvram.bin +0x51 or system props) to pwr.bin block.
+/* Map 2-letter ISO country code (e.g. from live cp_nvram.bin +0x52 or system props) to pwr.bin block.
  * Only explicit FCC jurisdictions select block 0; everything else safely defaults to CE block 1 (+12.5 dBm). */
 static inline uint32_t fpvos_tx_region_from_cc(const char *cc) {
     if (!cc || !cc[0] || !cc[1]) return FPVOS_TX_REGION_CE;

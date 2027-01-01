@@ -20,11 +20,23 @@ static int noise(const levels *l) {
 levels levels_parse(const char *text) {
     levels out = { .n = 0 };
     for (const char *p = text; *p && out.n < LEVELS_MAX; p += strcspn(p, "\n"), p += *p == '\n') {
-        level e;
-        int end = 0, now;
+        level e = { 0 };
+        int end = 0, now, a, b, c;
         if (sscanf(p, "now %d", &now) == 1) { out.now = now; continue; }
-        if (sscanf(p, "say %63[^\n]", out.say) == 1 || sscanf(p, "live %15[^\n]", out.live) == 1) continue;
-        if (sscanf(p, "%d %d %d%n", &e.mhz, &e.dbm, &e.video, &end) != 3 || (p[end] != '\n' && p[end])) continue;
+        if (sscanf(p, "say %63[^\n]", out.say) == 1 || sscanf(p, "live %15[^\n]", out.live) == 1 || sscanf(p, "by %15[^ \n]", out.by) == 1) continue;
+        char line[64];                                  /* sscanf would read on into the next one */
+        const size_t len = strcspn(p, "\n");
+        if (len >= sizeof line) continue;
+        memcpy(line, p, len);
+        line[len] = 0;
+        const int n = sscanf(line, "%d %d %d %d%n %d %d%n", &e.mhz, &e.dbm, &e.video, &a, &end, &b, &c, &end);
+        e.age = -1;
+        e.least = e.most = e.dbm;
+        if (n == 4) e.age = a;
+        else if (n == 6) { e.range = 1; e.least = a; e.most = b; e.age = c; }
+        else if (n != 3) continue;
+        if (n == 3 ? strspn(line, "-0123456789 ") != len : line[end] != 0) continue;
+        if (e.least > e.dbm || e.dbm > e.most) continue;
         if (e.mhz < 5000 || e.mhz > 6100 || e.dbm < -140 || e.dbm > 20) continue;
         out.l[out.n++] = e;
     }

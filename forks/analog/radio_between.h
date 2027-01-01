@@ -56,11 +56,9 @@ static inline int radio_note_kind(const char *path) {
 
 /* The request says none, and that this one comes next: one of the list, not me. NULL: no such thing */
 static inline const radio_peer *radio_next_peer(const char *me) {
-    char text[512], boot[64], next[24];
-    radio_boot_id(RADIO_BOOT_ID, boot, sizeof boot);
-    if (!radio_managed() || radio_read(RADIO_ROOT "/" RADIO_WANT_FILE, text, sizeof text) <= 0) return NULL;
-    const radio_want w = radio_want_parse(text, boot);
-    if (strcmp(w.source, RADIO_NONE) != 0 || !w.seq || !radio_field(text, "next", next, sizeof next)) return NULL;
+    char next[24];
+    const radio_want w = radio_wanted_now();
+    if (!radio_managed() || strcmp(w.source, RADIO_NONE) != 0 || !w.seq || !radio_field(radio_wanted_text(), "next", next, sizeof next)) return NULL;
     return strcmp(next, me) ? radio_peer_of(next) : NULL;
 }
 
@@ -136,7 +134,7 @@ static inline int radio_between_step(radio_gap *g, const char *me, int flying, i
     if (flying) return RADIO_BETWEEN_KEEP;                      /* as radio_give_back() */
     const radio_want w = radio_wanted_now();
     if (g->since <= 0 || g->seq != w.seq) *g = (radio_gap){ .seq = w.seq, .since = now };
-    const int goes_on = radio_managed() && (radio_next_peer(me) || radio_peer_of(w.source)) && !radio_why_said(&w);
+    const int goes_on = radio_managed() && (!w.seq || radio_next_peer(me) || radio_peer_of(w.source)) && !radio_why_said(&w);
     if (goes_on && now - g->since < RADIO_KEEP_MS) return RADIO_BETWEEN_KEEP;
     if (radio_note_take(mine->note) != 0) return RADIO_BETWEEN_KEEP;            /* tried again in the next round */
     if (radio_peer_noted(me)) {

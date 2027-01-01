@@ -7,7 +7,9 @@ use home_disk::{Radio, PLACES};
 use home_radio::{Link, Phase, Sure};
 use home_ui::Key;
 
+use crate::auto_record::Backpack;
 use crate::channels::Source;
+use crate::drone_file;
 use crate::fleet::{self, Craft, Fleet};
 use crate::home::{Ground, Place, Wish};
 use crate::receive::{engine_for, Around, Doing, Receive, Turn};
@@ -21,8 +23,11 @@ const LOST: &str = "boot=b1\npid=1\nlinked=0\nlost=1\n";
 const R5: &str = "craft=analog|R5|quad\ncraft=fpvos|CH 15|Merlin\ncraft=none||mini\n";
 
 mod crash;
+mod drone;
+mod end_link;
 mod guard;
-mod last_picture;
+mod software;
+mod start_on;
 
 const UP: i64 = 50_000;
 
@@ -34,6 +39,8 @@ struct World {
     now: i64,
     /// Since power-on, ms: as old as DJI's word while its user interface lives
     up: i64,
+    /// The receiver has the screen
+    screen: bool,
     place: Place,
     fleet: Fleet,
     said: String,
@@ -42,12 +49,14 @@ struct World {
     closes: bool,
     /// Not in the load
     without: Option<Source>,
+    /// What drones of this name keep for themselves
+    keeps: Vec<(String, drone_file::Said)>,
 }
 
 impl World {
     fn new(name: &str) -> Self {
         let d = Folder::new(name);
-        for dir in ["run/radio", "data/home", "data/analog", "run/twotoz_analog", "run/fpvos", "run/open_ofdm"] {
+        for dir in ["run/radio", "run/menu", "data/home", "data/analog", "run/fpvos", "run/open_ofdm"] {
             fs::create_dir_all(d.path(dir)).unwrap();
         }
         d.put("boot", "b1\n", 1);
@@ -62,6 +71,7 @@ impl World {
             s: Search::new(true),
             now: 0,
             up: UP,
+            screen: true,
             place: Place::Home,
             fleet: fleet::parse(R5),
             said: String::new(),
@@ -69,14 +79,16 @@ impl World {
             lock: None,
             closes: false,
             without: None,
+            keeps: vec![],
         }
     }
 
     fn turn<T>(&mut self, act: impl FnOnce(&mut Receive, &mut Search, &mut Turn, &mut i32) -> T) -> T {
         let installed = |engine: &str| self.without.is_none_or(|s| s.about().id != engine);
-        let engine = |s: Source| engine_for(&self.fleet, &installed, s);
+        let engine = |s: Source| engine_for(&installed, s);
         let around = Around {
             now: self.now,
+            screen: &|| self.screen,
             place: self.place,
             fleet: &self.fleet,
             engine: &engine,
@@ -84,6 +96,7 @@ impl World {
             refusal: &|_, _, label| (label == "R9").then(|| "no such channel".into()),
             lives: &|_| true,
             up: &|| Some(self.up),
+            keeps: &|craft| self.keeps.iter().find(|(name, _)| *name == craft.name).map(|(_, said)| said.clone()),
         };
         let mut t = Turn::new(around, &mut self.radio);
         let out = act(&mut self.r, &mut self.s, &mut t, &mut self.sel);
@@ -158,6 +171,13 @@ impl World {
     /// By a user interface that goes on saying so
     fn dji(&self, text: &str) {
         self.d.put("run/radio/dji", &format!("{text}at={UP}\n"), 1);
+    }
+
+    /// A press on an aircraft in DJI's menu
+    fn dji_menu(&mut self, seq: u32) {
+        self.d.put("run/radio/dji_ask", format!("boot=b1\npid=7\nseq={seq}\nwhat=aircraft\n"), 1);
+        self.now += 200;
+        self.turn(|r, _, t, _| r.dji_ask_tick(t));
     }
 
     fn wants(&self) -> String {
@@ -401,9 +421,11 @@ fn an_aircraft_that_comes_while_the_last_one_stops() {
     w.dji(LINKED);
     w.lock = None;
     w.wait(300);
-    assert_eq!((w.place, w.wants()), (Place::Ground, "none  0".into()));
-    w.key(Key::Right);
-    w.key(Key::Ok);
+    assert_eq!((w.place, w.wants()), (Place::Live, "none  0".into()), "its picture is free");
+    // asked once more, as ever
+    w.start(1);
+    assert_eq!(w.place, Place::Ground);
+    w.yes();
     w.wait(200);
     assert_eq!(w.wants(), "fpvos CH 15 0");
 }
@@ -468,10 +490,21 @@ fn a_scan() {
     w.turn(|r, _, t, _| r.scan(t, Source::Fpvos));
     w.wait(200);
     assert_eq!((w.r.doing, w.wants()), (Doing::Scanning, "analog scan 0".into()));
+    // Analog listens for fpvOS: by MHz, as fpvOS's list goes
+    let mhz = |w: &World| crate::notes::field(&fs::read_to_string(w.d.path("run/radio/want")).unwrap(), "mhz").map(str::to_owned);
+    assert_eq!(mhz(&w).as_deref(), Some("5740"));
+    assert!(Source::Fpvos.about().channels[0].is_sorted_by_key(|c| c.mhz));
     w.comes("data/analog", "service.lock", "");
-    w.d.put("run/radio/levels", "5806 -50 1\n", 1);
+    w.d.put("run/radio/levels", "5806 -50 1\nnow 5806\n", 1);
     w.wait(200);
     assert_eq!(w.r.levels.list.len(), 1);
+    w.d.put("run/radio/levels", "5806 -50 1\nnow 5843\n", 2);
+    w.wait(200);
+    assert_eq!((w.r.levels.before, w.r.levels.now), (Some(5806), Some(5843)));
+    // of fpvOS's four channels, not of Analog's
+    w.d.put("run/radio/levels", "5740 -80 0 -85 -75 9\n5770 -80 0 -85 -75 9\n5805 -80 0 -85 -75 9\n5839 -95 0 -97 -93 9\nnow 5839\n", 3);
+    w.wait(200);
+    assert_eq!(w.r.levels.quietest, Some(5839));
     w.place = Place::Home;
     w.wait(100);
     assert_eq!((w.r.doing, w.wants()), (Doing::Idle, "none  0".into()));
@@ -494,18 +527,15 @@ fn it_listens_beside_the_picture_only_while_it_says_so() {
     assert_eq!(look(&mut w, 2, live), (String::new(), 1)); // it ended
     assert_eq!(w.r.levels.now, None);
     assert_eq!(look(&mut w, 3, "5880 -66 0\n"), (String::new(), 1)); // the panel closed, or its switch is off
-}
 
-#[test]
-fn a_scan_out_of_the_picture() {
-    let mut w = World::new("rx-picture");
-    w.analog_runs();
-    w.turn(|r, _, t, _| r.scan_picture(t));
-    assert_eq!((w.r.doing, w.place, w.wants()), (Doing::Scanning, Place::Channel, "analog scan 0".into()));
-    let back = w.r.back.clone().unwrap();
-    assert_eq!(back.name, "quad");
-    w.turn(|r, _, t, _| r.start(t, back));
-    assert_eq!((w.r.doing, w.wants()), (Doing::Starting { quiet: false }, "analog R5 0".into()));
+    // why it does not scan counts as long as somebody says it
+    let why = "say No scan: Antennas not on All four\n5880 -66 0\n";
+    look(&mut w, 4, why);
+    look(&mut w, 5, why);
+    assert_eq!(w.r.levels.say, "No scan: Antennas not on All four");
+    w.now += 1700;
+    look(&mut w, 5, why);
+    assert_eq!(w.r.levels.say, "");
 }
 
 #[test]
@@ -774,16 +804,98 @@ fn home_goes_by_itself() {
     assert_eq!(w.place, Place::Home);
 }
 
-/// DJI's menu needs the radio of a receiver that runs
+/// Analog runs with a picture; then it says `said` for `ms`, and DJI's menu needs the radio
+fn dji_menu_after(ms: i64, said: &str, backpack: Backpack) -> World {
+    let mut w = World::new("rx-dji-ask");
+    w.analog_runs();
+    w.r.armed.backpack = backpack;
+    let end = w.now + ms;
+    loop {
+        w.d.put("run/radio/status", format!("source=analog\nchannel=R5\nmhz=5658\n{said}at={}\n", w.now), 1);
+        if w.now >= end {
+            break;
+        }
+        w.wait(1_000);
+    }
+    w.dji_menu(1);
+    w
+}
+
+/// What could cost a running picture goes by the picture: only a drone that is surely disarmed is not asked about
 #[test]
 fn a_press_in_djis_menu() {
-    for (said, place) in [("video=1\n", Place::DjiAsk), ("video=1\narmed=1\n", Place::DjiAsk), ("video=1\narmed=0\n", Place::Starting)] {
-        let mut w = World::new("rx-dji-ask");
-        w.analog_runs();
-        w.d.put("run/radio/status", format!("source=analog\nchannel=R5\nmhz=5658\n{said}at={}\n", w.now), 1);
-        w.d.put("run/radio/dji_ask", "boot=b1\npid=7\nseq=1\nwhat=aircraft\n", 1);
+    const NOT_KNOWN: Backpack = Backpack::On(None);
+    for (said, backpack, place) in [
+        ("video=1\nsignal=3\n", Backpack::Off, Place::DjiAsk),
+        ("video=1\nsignal=3\n", NOT_KNOWN, Place::DjiAsk),
+        ("video=0\nsignal=1\n", Backpack::Off, Place::DjiAsk),
+        // no receiver's own word for "armed" counts, and none is no "disarmed"
+        ("video=1\narmed=1\n", Backpack::Off, Place::DjiAsk),
+        ("video=1\n", Backpack::On(Some(true)), Place::DjiAsk),
+        ("video=0\nsignal=0\n", Backpack::On(Some(true)), Place::DjiAsk),
+        // surely disarmed
+        ("video=1\narmed=0\n", Backpack::Off, Place::Starting),
+        ("video=1\n", Backpack::On(Some(false)), Place::Starting),
+        // it does not say whether it has one
+        ("", Backpack::Off, Place::DjiAsk),
+    ] {
+        let w = dji_menu_after(40_000, said, backpack);
+        assert_eq!(w.place, place, "{said} {backpack:?}");
+        assert_eq!(w.wants() == "analog R5 1", place == Place::DjiAsk, "{said} {backpack:?}: {}", w.wants());
+    }
+}
+
+/// Not known, and no picture: nothing is lost. One that has only just gone may come back
+#[test]
+fn djis_menu_without_a_picture() {
+    let none = "video=0\nsignal=0\n";
+    for (ms, place) in [(0, Place::DjiAsk), (20_000, Place::DjiAsk), (40_000, Place::Starting)] {
+        assert_eq!(dji_menu_after(ms, none, Backpack::Off).place, place, "{ms} ms without one");
+    }
+    // a receiver that hangs says nothing any more: whether there is a picture is not known
+    let mut w = dji_menu_after(40_000, none, Backpack::On(Some(true)));
+    w.r.armed.backpack = Backpack::Off;
+    w.now += 1_000;
+    w.turn(|r, _, t, sel| r.dji_ask_key(t, sel, Key::Back));
+    assert_eq!(w.place, Place::Live);
+    w.now += 10_000;
+    w.dji_menu(2);
+    assert_eq!(w.place, Place::DjiAsk);
+    // a Home that has just begun does not know when there was one
+    let mut w = dji_menu_after(40_000, none, Backpack::On(Some(true)));
+    (w.r, w.place) = (Receive::new(w.d.path("")), Place::Live);
+    w.turn(|r, _, t, _| r.take_over(t));
+    w.dji_menu(2);
+    assert_eq!(w.place, Place::DjiAsk);
+}
+
+/// The question, and that no answer keeps the picture
+#[test]
+fn the_question_of_djis_menu() {
+    let ask = || dji_menu_after(1_000, "video=1\nsignal=3\n", Backpack::Off);
+    let answer = |w: &World| fs::read_to_string(w.d.path("run/radio/dji_answer")).unwrap_or_default();
+    let tick = |w: &mut World, ms| {
+        w.now += ms;
         w.turn(|r, _, t, _| r.dji_ask_tick(t));
-        assert_eq!(w.place, place, "{said}");
+    };
+
+    let mut w = ask();
+    let words = software::dji_question(&w);
+    assert_eq!(words, ["Stop Analog?", "DJI menu needs the radio. Video stops", "Keep", "Stop"]);
+    assert_eq!((w.sel, answer(&w)), (0, String::new()));
+    tick(&mut w, 19_000);
+    assert_eq!((w.place, answer(&w)), (Place::DjiAsk, String::new()));
+    tick(&mut w, 1_000);
+    assert_eq!((w.place, w.wants()), (Place::Live, "analog R5 1".into()));
+    assert!(answer(&w).contains("go=0\n"), "{}", answer(&w));
+
+    for (keys, place, wants) in [(&[Key::Ok][..], Place::Live, "analog R5 1"), (&[Key::Right, Key::Ok][..], Place::Starting, "none  0")] {
+        let mut w = ask();
+        w.now += 1_000;
+        for key in keys {
+            w.turn(|r, _, t, sel| r.dji_ask_key(t, sel, *key));
+        }
+        assert_eq!((w.place, w.wants()), (place, wants.into()), "{keys:?}");
     }
 }
 
@@ -1016,4 +1128,82 @@ fn after_a_search_an_old_word_still_clears_nobody() {
     assert_eq!((now(&mut w).linked, now(&mut w).ground(0)), (None, Ground::Unknown));
     w.dji("boot=b1\npid=7\nlinked=-1\narmed=-1\nlost=3\nlosses=3\n");
     assert_eq!(now(&mut w).ground(3), Ground::Unknown, "an answered loss does not count for what came since");
+}
+
+/// Before the receiver has the screen DJI's own would be seen: the page that says "Starting" stays, and its Back works
+#[test]
+fn the_page_stays_until_the_receiver_has_the_screen() {
+    let begins = |name: &str| {
+        let mut w = World::new(name);
+        w.screen = false;
+        w.start(0);
+        w.wait(200);
+        w.comes("data/analog", "service.lock", "source=analog\nchannel=R5\nvideo=0\n");
+        w.wait(3000);
+        assert_eq!((w.place, w.r.doing), (Place::Starting, Doing::Starting { quiet: false }));
+        w
+    };
+    let mut w = begins("screen");
+    w.screen = true;
+    w.wait(200);
+    assert_eq!((w.place, w.r.doing), (Place::Live, Doing::Running));
+
+    let mut w = begins("screen-late");
+    w.wait(crate::receive::SCREEN_MS);
+    assert_eq!((w.place, w.r.doing), (Place::Live, Doing::Running), "not for ever");
+
+    let mut w = begins("screen-back");
+    w.key(Key::Back);
+    assert_eq!(w.place, Place::Home);
+
+    let mut w = begins("screen-dji");
+    w.dji(LINKED);
+    w.wait(1200);
+    assert_ne!(w.place, Place::Starting, "nothing lies over the picture of a DJI drone");
+}
+
+/// It links just then: its picture is free at once, whatever the receiver has said so far. And nothing opens over it again by itself
+#[test]
+fn a_dji_drone_that_links_while_a_receiver_starts() {
+    let begins = |name: &str| {
+        let mut w = World::new(name);
+        w.screen = false;
+        w.start(0);
+        w.wait(200);
+        assert_eq!((w.place, w.phase()), (Place::Starting, Phase::Starting), "nobody has said that it is up");
+        w.dji(LINKED);
+        w.wait(200);
+        assert_eq!((w.place, w.r.doing), (Place::Live, Doing::Starting { quiet: true }), "{name}");
+        w
+    };
+    let mut w = begins("starts-dji-up");
+    w.comes("data/analog", "service.lock", "source=analog\nchannel=R5\nvideo=1\n");
+    w.wait(300);
+    assert_eq!((w.place, w.r.doing, w.r.running.source), (Place::Live, Doing::Running, Source::Analog));
+
+    let mut w = begins("starts-dji-never");
+    w.wait(60_000);
+    assert_eq!((w.place, w.phase(), w.r.running.source), (Place::Live, Phase::Failed, Source::Dji), "no page about it over the picture");
+
+    // the receiver before it still stops: the radio goes back to DJI's link
+    let mut w = World::new("starts-dji-stops");
+    w.analog_runs();
+    w.start(1);
+    w.wait(500);
+    assert_eq!((w.place, w.phase()), (Place::Starting, Phase::Stopping));
+    w.dji(LINKED);
+    w.wait(200);
+    assert_eq!(w.place, Place::Live);
+    w.lock = None;
+    w.wait(1000);
+    assert_eq!((w.place, w.wants(), w.r.running.source), (Place::Live, "none  0".into(), Source::Dji));
+
+    // the user has answered for one that was linked before: the page stays as ever
+    let mut w = World::new("starts-dji-answered");
+    w.screen = false;
+    w.dji(LINKED);
+    w.start(0);
+    w.yes();
+    w.wait(300);
+    assert_eq!((w.place, w.r.doing), (Place::Starting, Doing::Starting { quiet: false }));
 }

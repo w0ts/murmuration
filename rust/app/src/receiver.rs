@@ -3,11 +3,12 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use home_disk::Radio;
-use home_pages::channels::{part_of, Source};
+use home_pages::channels::Source;
 use home_pages::fleet::Craft;
 use home_pages::home::{Ground, Place, Wish};
+use home_pages::lease;
 use home_pages::link::Stands;
-use home_pages::parts::{Entry, Part, Press};
+use home_pages::parts::Part;
 use home_pages::receive::{engine_for, Around, Doing, Receive, Turn};
 use home_pages::receivers::refusal;
 use home_pages::search::{Busy, Search};
@@ -24,20 +25,37 @@ pub(crate) const CLOSES_WHEN_ARMED: bool = true;
 
 /// Seconds of the clock
 pub(crate) fn wall() -> i64 {
+    #[cfg(test)]
+    if let Some(at) = STANDS.get() {
+        return at;
+    }
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The clock of a test that draws the same thing twice
+    pub(crate) static STANDS: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// What pairing starts
+pub(crate) fn pairs_on() -> Craft {
+    Craft { source: Source::Fpvos, channel: PAIR_CHANNEL.into(), ..Craft::default() }
 }
 
 impl App {
     /// What `then` answers, and what is wanted. None: there is no switch
     pub(crate) fn turn<T>(&mut self, then: impl FnOnce(&mut Receive, &mut Search, &mut Turn, Busy) -> T) -> Option<(T, Vec<Wish>)> {
         let busy = Busy { screen: self.program.is_some() || self.cover.away, wall: wall() };
+        let heard = self.calls.own_name();
         let Self { radio, receive, search, fleet, parts, brought, .. } = self;
         let radio = radio.as_mut()?;
         let installed = |engine: &str| parts.installed(engine);
-        let engine = |source: Source| engine_for(fleet, &installed, source);
+        let engine = |source: Source| engine_for(&installed, source);
         let refusal = |engine: &str, source: Source, label: &str| refusal(brought, engine, source, label);
         let around = Around {
             now: self.now,
+            screen: &|| !self.places.hides || lease::has_screen(),
             place: self.place,
             fleet,
             engine: &engine,
@@ -45,6 +63,7 @@ impl App {
             refusal: &refusal,
             lives: &child::is_there,
             up: &|| Some(tg::since_power_on()),
+            keeps: &|craft| Self::kept_for(fleet, parts, craft, heard),
         };
         let mut t = Turn::new(around, radio);
         let said = then(receive, search, &mut t, busy);
@@ -100,33 +119,47 @@ impl App {
         self.turn(|r, _, t, _| r.stands(t)).map_or(nobody_knows, |(stands, _)| stands)
     }
 
+    /// The same for what only lies over DJI's picture
+    pub(crate) fn stands_screen(&mut self) -> Stands {
+        let nobody_knows = Stands { why: Ground::Unknown, losses: None };
+        self.turn(|r, _, t, _| r.stands_screen(t)).map_or(nobody_knows, |(stands, _)| stands)
+    }
+
+    /// The front camera waits for the user's word about a drone that was lost armed: the question opens. Whether it did
+    pub(crate) fn asks_for_camera(&mut self) -> bool {
+        self.act(|r, _, t, _| r.asks_for_camera(t)).unwrap_or(false)
+    }
+
     pub(crate) fn ground_now(&mut self) -> Ground {
-        self.stands().why
+        self.stands_screen().why
     }
 
     /// The part that is the receiver
     pub(crate) fn receivers_part(&mut self) -> Option<&mut Part> {
-        let i = self.parts.place(part_of(&self.engine))?;
+        let i = self.parts.place(&self.engine)?;
         self.parts.list.get_mut(i)
     }
 
     /// Of its package: whatever the channel, it cannot be used
     pub(crate) fn fault(&self, source: Source) -> Option<String> {
-        let engine = engine_for(&self.fleet, &|engine| self.parts.installed(engine), source)?;
+        let engine = engine_for(&|engine| self.parts.installed(engine), source)?;
         refusal(&self.brought, engine, source, source.about().usual)
     }
 
     // ---- what is done ----
 
     pub(crate) fn start(&mut self, craft: Craft) {
+        // it reads its settings now
+        self.web_settles();
         if self.act(|r, _, t, _| r.start(t, craft)).is_none() {
             self.say(NO_SWITCH);
         }
         self.pair &= matches!(self.place, Place::Starting | Place::Ground | Place::Live);
     }
 
-    /// Whether it is on its way
+    /// Whether it is on its way. Somebody was asked before
     pub(crate) fn stop(&mut self) -> bool {
+        self.receive.page_asks |= self.is_of_the_known();
         self.act(|r, _, t, _| r.stop(t)).unwrap_or(false)
     }
 
@@ -158,19 +191,18 @@ impl App {
             return self.go(Place::Home, 0);
         }
         self.pair = true;
-        self.start(Craft { source: Source::Fpvos, channel: PAIR_CHANNEL.into(), ..Craft::default() });
+        self.start(pairs_on());
     }
 
-    /// The screen is free for its page now
+    /// It runs: now it can be asked
     pub(crate) fn pair_step(&mut self) {
         let on = &self.receive.running;
         let runs = self.is_running() && on.source == Source::Fpvos && on.channel == PAIR_CHANNEL;
         if !std::mem::take(&mut self.pair) || !runs || self.says_armed() {
             return;
         }
-        let mut ask = Entry { id: "fpvos --pair".into(), kind: Press::App, ..Entry::default() };
-        if let Err(why) = ask.press(self.now) {
-            tg::log('E', &format!("cannot ask for {}: {why}", ask.id));
+        if let Err(why) = home_pages::fpvos::pair(&self.places.root) {
+            tg::log('E', &format!("fpvOS cannot be asked to pair: {why}"));
             self.say(NOT_SAVED);
             self.go(Place::Home, 0);
         }

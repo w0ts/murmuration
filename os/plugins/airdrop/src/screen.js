@@ -127,6 +127,12 @@ turn();
 const KEYS = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Enter: "ok", Escape: "back", Backspace: "back" };
 /** So often it is said what is held: the goggles let go of it when they do not hear it. */
 const AGAIN = 200, LOOK = 1000;
+/** So many words may be on their way, each on a line of its own, and so many are in one. */
+const LINES = 4, WORDS = 9;
+/** A press that has not come through for so long is not done any more, here nor on the goggles. An answer is waited for so long. */
+const OLD = 1000, SLOWEST = 3000;
+/** The clocks do not go quite alike: by so much for each answer, in ms. */
+const DRIFT = 0.1;
 
 /** A click is held for so long, as a right click: longer than the goggles take for a long press. */
 const LONG = 800;
@@ -144,31 +150,38 @@ const PAUSE = 200, LINE = 16;
 const NOW = 60, LATELY = 200, SLOWER = 0.9, FRAME = 16;
 /** Unless it holds its speed for STEADY ms. Nor does a trackpad repeat a step after a GAP, or steps of BIG. */
 const STEADY = 120, HOLDS = 0.93, GAP = 50, BIG = 50;
-const SWITCHED_OFF = "Remote control off", WHERE = "Settings > Network > Web page > Remote control";
+const NEEDED = "Remote control: Password needed", WHERE = "Login or USB";
 
 function remote(pad) {
   const icon = document.getElementById("keys"), off = document.getElementById("off"), buttons = [...pad.querySelectorAll("button")];
   // the same after a reload: another one would have to wait until this one has gone
   let who = crypto.getRandomValues(new Uint32Array(1))[0];
   try { who = sessionStorage.getItem("who") ?? who; sessionStorage.setItem("who", who); } catch { /* another one each time */ }
-  // each change is said, one after the other; "" lets go
-  const changes = [];
+  // each change is said at once, and with every word after it until the goggles have answered: one may be overtaken by the next, or
+  // lost. The goggles know them by their number. "" lets go
+  let changes = [];
   // above those before the reload
-  let held = "", number = Date.now(), said = "", isSaying = false, timer = 0, gone = 0;
+  let held = "", word = "", since = 0, number = Date.now(), answered = 0, ahead = null, said = "", asking = 0, fails = 0, renewing = null, timer = 0, gone = 0;
 
   function paint() {
     const [key] = held.split("@");
     for (const b of buttons) { b.disabled = Boolean(said); b.classList.toggle("down", b.dataset.key === key); }
   }
+  /** What is not said yet never is, and nothing is held. */
+  function forget() {
+    changes = [];
+    if (held) since = performance.now();
+    held = word = "";
+  }
   /** `text`: why no press counts, beside the picture as long as it is so. Then nothing is held any more. */
   function tell(text) {
     said = text;
-    if (text) { changes.length = 0; held = ""; }
+    if (text) forget();
     off.hidden = !text;
     const [what, where] = off.children;
     if (what.textContent !== text) what.textContent = text;
-    where.textContent = text === SWITCHED_OFF ? WHERE : "";
-    const isOff = text === SWITCHED_OFF;
+    where.textContent = text === NEEDED ? WHERE : "";
+    const isOff = text === NEEDED;
     if (icon.hidden !== isOff) { icon.hidden = isOff; putArrow(); }
     paint();
   }
@@ -182,24 +195,48 @@ function remote(pad) {
   /** Of a click that did not count, above it. */
   const late = document.getElementById("late");
   let fades = 0;
-  function missed(text) {
+  /** `on`: of a button, in the middle of the picture. */
+  function missed(text, on = last) {
     late.textContent = text;
     late.hidden = false;
-    const half = late.offsetWidth / 2 + 8, x = Math.min(Math.max(last.x, half), document.body.offsetWidth - half);
-    late.style.cssText = `left:${x}px;top:${Math.max(last.y, late.offsetHeight + 24)}px`;
+    const half = late.offsetWidth / 2 + 8, x = Math.min(Math.max(on.x, half), document.body.offsetWidth - half);
+    late.style.cssText = `left:${x}px;top:${Math.max(on.y, late.offsetHeight + 24)}px`;
     clearTimeout(fades);
     fades = setTimeout(() => { late.hidden = true; }, 1200);
   }
 
-  async function ask(button, isNew) {
-    const answer = await fetch("/settings/ask", { method: "POST", cache: "no-store", signal: AbortSignal.timeout(3000),
-      headers: { "X-Goggles": pad.dataset.token }, body: `\nkeys\n${who}\n${++number}\n${button}` });
+  /** The goggles' clock is so far ahead of ours: each answer has it. The one that was the fastest is the nearest, and none is too far ahead.
+   * Far behind: they have started again. */
+  function hearClock(at) {
+    const now = at - performance.now();
+    ahead = ahead === null || now < ahead - SLOWEST ? now : Math.max(now, ahead - DRIFT);
+  }
+  /** When it was pressed, by the goggles' clock: they do none that is old, nor one from before the wearer's own. */
+  const numbered = ({ n, at }) => ahead === null ? n : `${n},${Math.floor(at + ahead)}`;
+
+  /** `words`: the newest last. */
+  async function ask(words, token) {
+    const newest = words.at(-1), before = words.slice(0, -1).map((w) => `\n${numbered(w)} ${w.button}`).join("");
+    const answer = await fetch("/settings/ask", { method: "POST", cache: "no-store", signal: AbortSignal.timeout(SLOWEST),
+      headers: { "X-Goggles": token }, body: `\nkeys\n${who}\n${numbered(newest)}\n${newest.button}${before}` });
     if (!answer.ok) return answer.text();
     const { why: first, home } = await answer.json(), text = first || home.off;
-    // only its first word: after that the page may be the new one, as it was meant
-    if (isNew && home.late) { if (button.startsWith("ok")) missed("Page changed"); else roll.isOver = true; }
+    if (Number.isFinite(home.at)) hearClock(home.at);
+    // the other buttons still count
+    if (home.no) missed(home.no, middle());
+    // only a change: when it is said again the page may be the new one, as it was meant
+    const press = home.late && words.findLast((w) => w.isChange && w.button && !isScroll(w));
+    if (press) {
+      const isOld = words.some((w) => w.isChange && performance.now() - w.at >= OLD);
+      missed(isOld ? "Connection slow" : "Page changed", press.button.includes("@") ? last : middle());
+      // the others were meant for where it leads
+      forget();
+      paint();
+    } else if (home.late && isScroll(words.at(-1))) roll.isOver = true;
     return text && `Remote control off: ${text}`;
   }
+
+  const middle = () => { const { left, width, height } = sizeOf(pictures.find((p) => !p.hidden) ?? canvas); return { x: left + width / 2, y: height / 2 }; };
 
   /** Without a new page full screen would end. */
   async function renew() {
@@ -211,28 +248,65 @@ function remote(pad) {
     return isNew;
   }
 
+  const isScroll = (word) => /^(up|down)@/.test(word.button);
+  function change(button) {
+    const at = performance.now();
+    if (!/^(up|down)@/.test(button)) since = at;
+    changes = [...changes.filter((w) => !isScroll(w)), { n: ++number, button, isChange: true, isSaid: false, at }];
+    say();
+  }
+
+  /** What is new, or that it is still so. */
   async function say() {
-    if (isSaying) return;
-    isSaying = true;
     clearTimeout(timer);
-    do {
-      const text = await ask(...(changes.length ? [changes.shift(), true] : [held, false])).catch(() => "Goggles not responding");
-      // the goggles have started again, or the switch was changed
-      if (text === "Page expired. Reload" && !await renew()) return location.reload();
-      if (text === "Page expired. Reload") continue;
-      tell(text);
-    } while (changes.length);
-    isSaying = false;
     timer = setTimeout(say, held ? AGAIN : LOOK);
+    // what was pressed after it was meant for where it leads
+    if (changes.some((w) => performance.now() - w.at >= OLD)) tell("Goggles not responding");
+    if (asking >= LINES) return;
+    // a row is scrolled at once or not at all: it is never said again, nor beside another word
+    const words = changes.filter((w) => !w.isSaid || !isScroll(w)).slice(0, WORDS), token = pad.dataset.token;
+    if (words.length < WORDS && words.every((w) => w.isSaid)) words.push({ n: ++number, button: word, at: since });
+    for (const word of words) word.isSaid = true;
+    const { n } = words.at(-1);
+    asking++;
+    const text = await ask(words, token).catch((e) => e.name === "TimeoutError" || fails >= LINES - 1 ? "Goggles not responding" : null);
+    asking--;
+    fails = text === null ? fails + 1 : 0;
+    // it broke off: a newer one has the same words, else they are said once more
+    if (text === null) {
+      if (n === number || changes.some((w) => !w.isSaid)) say();
+      return;
+    }
+    // the goggles have started again, or the password was changed
+    if (text === "Page expired. Reload") {
+      // their clock is another one, and nothing from before is meant for them. Only at the first of the answers that say so
+      if (token === pad.dataset.token) {
+        ahead = null;
+        forget();
+        paint();
+      }
+      if (token === pad.dataset.token && !await (renewing ??= renew().finally(() => { renewing = null; }))) return location.reload();
+      return say();
+    }
+    if (n > answered) {
+      answered = n;
+      changes = changes.filter((w) => w.n > n);
+      tell(text);
+    }
+    if (changes.some((w) => !w.isSaid)) say();
   }
 
   function hold(key) {
     if (key === held) return;
     if (said && key) return why();
+    // nor before the goggles have said how late it is there
+    if (key && ahead === null) return;
     held = key;
-    changes.push(key);
+    // a button says which page it is for, as a click does
+    known = pageSeen() || known;
+    word = key && known && !key.includes("@") ? `${key}#${known}` : key;
     paint();
-    say();
+    change(word);
   }
   /** A click ends by itself. */
   const letGo = () => { if (!held.includes("@")) hold(""); };
@@ -261,9 +335,8 @@ function remote(pad) {
     roll.way = (roll.way * far > 0 ? roll.way : 0) + far;
     if (Math.abs(roll.way) < row) return;
     if (!changes.length && now - went >= PACE) {
-      changes.push(`${far > 0 ? "down" : "up"}@${at.x},${at.y},${roll.page}`);
       [roll.way, went] = [0, now];
-      say();
+      change(`${far > 0 ? "down" : "up"}@${at.x},${at.y},${roll.page}`);
     } else roll.way = Math.sign(far) * row;
   }
   function wheel(e) {
@@ -377,6 +450,10 @@ const cinema = document.querySelector("video");
 let film = null, plays = Film.canPlay(), page = "", size = [1920, 1080];
 /** The receiver's picture alone: there is nothing of Home to click. */
 let isAlone = false;
+/** The receiver's video, with what lies over it apart, as pictures. */
+let isLaid = false;
+/** Panels or their page have come since the video's last picture: they belong to the small pictures. */
+let isAhead = false;
 /** Why there are only small pictures. */
 const small = document.getElementById("small"), feed = document.getElementById("feed");
 let isFeed = false;
@@ -390,14 +467,46 @@ feed?.addEventListener("click", () => {
   again();
 });
 /** The number of Home's page that is in the picture now. Empty: not known. */
-function pageSeen() { return cinema.hidden || !film ? page : film.page(); }
+function pageSeen() { return cinema.hidden || !film || isLaid ? page : film.page(); }
 
-function noFilm() {
+function noFilm(keeps = false) {
   if (film) film.end();
   film = null;
-  page = "";
   looks.remove("live");
   cinema.hidden = true;
+  if (keeps) return;
+  page = "";
+  clear();
+}
+
+/** Home's panels beside a receiver, over its picture or its video. */
+const panels = Object.assign(document.createElement("canvas"), { id: "panels" }), over = panels.getContext("2d");
+panels.setAttribute("aria-hidden", "true");
+cinema.after(panels);
+const cut = document.createElement("canvas"), scissors = cut.getContext("2d", { alpha: false, willReadFrequently: true });
+let clears = 0;
+function clear() { clears++; over.clearRect(0, 0, panels.width, panels.height); }
+/** A strip of them. Its JPEG file is twice as high: the colours as strong as they are opaque, and below them how opaque. No file: clear. */
+const ROWS = 48;
+async function lay(record) {
+  const [w, h, top] = [1, 3, 5].map((i) => record[i] | record[i + 1] << 8);
+  if (panels.width !== w || panels.height !== h) { panels.width = w; panels.height = h; }
+  if (record.length === 7) return over.clearRect(0, top, w, ROWS);
+  const since = clears, strip = await createImageBitmap(new Blob([record.subarray(7)], { type: "image/jpeg" }));
+  // it is one from before
+  if (since !== clears) return strip.close();
+  if (cut.width !== w || cut.height !== 2 * ROWS) { cut.width = w; cut.height = 2 * ROWS; }
+  scissors.drawImage(strip, 0, 0);
+  strip.close();
+  const { data } = scissors.getImageData(0, 0, w, 2 * ROWS), half = w * ROWS * 4, tile = new ImageData(w, ROWS);
+  for (let i = 0; i < half; i += 4) {
+    const opacity = data[half + i];
+    // what JPEG leaves of nothing
+    if (opacity < 4) continue;
+    for (const c of [0, 1, 2]) tile.data[i + c] = data[i + c] * 255 / opacity;
+    tile.data[i + 3] = opacity;
+  }
+  over.putImageData(tile, 0, top);
 }
 
 /** An iPhone may refuse to play, as in Low Power Mode. */
@@ -406,7 +515,7 @@ const STARTS = 4000;
 function project(record) {
   if (!film) {
     const mine = film = new Film(cinema, size);
-    cinema.addEventListener("timeupdate", () => { if (film === mine) { cinema.hidden = false; looks.add("live"); say(""); } }, { once: true });
+    cinema.addEventListener("timeupdate", () => { if (film === mine) { cinema.hidden = false; if (!isLaid) clear(); looks.add("live"); say(""); } }, { once: true });
     if (!self.MediaSource) setTimeout(() => { if (film === mine && (cinema.hidden || cinema.paused)) { plays = false; stop?.abort(); } }, STARTS);
   }
   const ms = new DataView(record.buffer, record.byteOffset).getUint32(2, true);
@@ -417,16 +526,19 @@ function project(record) {
 }
 
 async function take(record) {
+  if (record[0] === 86) isAhead = false;
+  if (record[0] === 78 || record[0] === 79) isAhead = true;
   if (record[0] === 84) return say(new TextDecoder().decode(record.subarray(1)));
   if (record[0] === 86) return project(record);
-  if (record[0] === 83) { noFilm(); size = [1, 3].map((i) => record[i] | record[i + 1] << 8); isAlone = record[5] === 1; return; }
+  if (record[0] === 83) { noFilm(); size = [1, 3].map((i) => record[i] | record[i + 1] << 8); [isAlone, isLaid] = [record[5] === 1, record[5] === 2]; return; }
+  if (record[0] === 79) return lay(record);
   if (record[0] === 87) { small.textContent = new TextDecoder().decode(record.subarray(1)); small.hidden = !small.textContent; return; }
   if (record[0] === 78) {
     const now = new TextDecoder().decode(record.subarray(1));
-    if (film) film.turn(now); else page = now;
+    if (film && !isLaid) film.turn(now); else page = now;
     return;
   }
-  if (film) noFilm();
+  if (film) noFilm(isLaid && isAhead);
   const [w, h, top] = [1, 3, 5].map((i) => record[i] | record[i + 1] << 8);
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   const strip = await createImageBitmap(new Blob([record.subarray(7)], { type: "image/jpeg" }));
@@ -437,9 +549,12 @@ async function take(record) {
 }
 
 async function watch(signal) {
-  [size, isAlone] = [[1920, 1080], false];
+  [size, isAlone, isLaid] = [[1920, 1080], false, false];
+  clear();
   const answer = await fetch(isFeed && plays ? "/screen/feed" : plays ? "/screen/film" : "/screen/live", { headers: { "X-Goggles": "1" }, cache: "no-store", signal });
-  if (!answer.ok) throw new Error(await answer.text());
+  // logged out
+  if (answer.status === 403) location.replace("/");
+  if (!answer.ok) { const text = await answer.text(); throw new Error(text === "Ended" ? ENDED : text); }
   const reader = answer.body.getReader();
   let have = new Uint8Array(0);
   for (;;) {
@@ -460,6 +575,10 @@ async function watch(signal) {
   }
 }
 
+/** By the user, on the page "Streaming": it goes on with a click. */
+const ENDED = "Ended. Click to watch";
+why.addEventListener("click", () => { if (why.textContent === ENDED) { say("Connecting"); run(); } });
+
 // nothing is sent to a page that nobody sees
 async function run() {
   if (document.hidden || stop) return;
@@ -467,7 +586,7 @@ async function run() {
   try { await watch(mine.signal); } catch (e) {
     if (!mine.signal.aborted) say(e instanceof TypeError ? "Goggles not responding. Reconnecting." : e.message);
   }
-  if (stop === mine) { noFilm(); small.hidden = true; stop = null; setTimeout(run, 2000); }
+  if (stop === mine) { noFilm(); small.hidden = true; stop = null; if (why.textContent !== ENDED) setTimeout(run, 2000); }
 }
 function leave() {
   small.hidden = true;
@@ -476,3 +595,48 @@ function leave() {
 function again() { leave(); run(); }
 document.addEventListener("visibilitychange", () => { if (document.hidden) leave(); else run(); });
 run();
+
+// ---- a fine grain over the picture ----
+// The video keeps none of the goggles' own, and a soft sky gets steps. It is drawn once for each size, and costs the goggles nothing.
+// Overlay: black stays black. Not over the receiver's picture alone
+
+/** So much brighter or darker than the middle grey of 128, at most. */
+const GRAIN = 5, SIDE = 128;
+const grain = Object.assign(document.createElement("canvas"), { id: "grain" });
+grain.setAttribute("aria-hidden", "true");
+cinema.after(grain);
+/** Each point against those around it: fine, and without patches. */
+function grains() {
+  const raw = Float32Array.from({ length: SIDE * SIDE }, Math.random);
+  const at = (x, y) => raw[(y + SIDE) % SIDE * SIDE + (x + SIDE) % SIDE];
+  const tile = new ImageData(SIDE, SIDE);
+  for (let i = 0; i < raw.length; i++) {
+    const x = i % SIDE, y = Math.floor(i / SIDE);
+    const off = raw[i] - (at(x - 1, y) + at(x + 1, y) + at(x, y - 1) + at(x, y + 1)) / 4;
+    const grey = 128 + Math.round(Math.max(-1, Math.min(off * 1.6, 1)) * GRAIN);
+    tile.data.set([grey, grey, grey, 255], i * 4);
+  }
+  return tile;
+}
+const grained = document.createElement("canvas");
+grained.width = grained.height = SIDE;
+grained.getContext("2d").putImageData(grains(), 0, 0);
+/** As fine as the browser's points, but never more of them than the video has: on a large screen it would only cost. */
+function drawGrain() {
+  const [wide, high] = [grain.offsetWidth, grain.offsetHeight];
+  if (!wide || !high) return;
+  const scale = Math.min(devicePixelRatio, size[0] / wide, size[1] / high);
+  const [w, h] = [wide, high].map((n) => Math.max(1, Math.floor(n * scale)));
+  if (grain.width === w && grain.height === h) return;
+  [grain.width, grain.height] = [w, h];
+  const to = grain.getContext("2d");
+  to.fillStyle = to.createPattern(grained, "repeat");
+  to.fillRect(0, 0, w, h);
+}
+new ResizeObserver(drawGrain).observe(grain);
+cinema.addEventListener("resize", drawGrain);
+/** The window on another screen: the same size, another density. Each question is for one density only. */
+function followDensity() {
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", () => { drawGrain(); followDensity(); }, { once: true });
+}
+followDensity();

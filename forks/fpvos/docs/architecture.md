@@ -12,10 +12,10 @@ What works today, how to run it and what is open: [status.md](status.md).
 Sparrow2 radio (volatile RAM, stock O4 restored on exit)
   L1C (M7)            l1c_fpvos.c: runs the RF (with factory amt.bin trims + per-antenna FEM LNA
                       bypass), timed TX, fills the IQ dump ring (ant 0/1 off while our reply is on air)
-  CP (M7, 416 MHz)    cp_fpvos.c: per-subcarrier 4-antenna MRC + regularized 4x4 MMSE-IRC
+  CP (M7, 624 MHz)    cp_fpvos.c: per-subcarrier 4-antenna MRC + regularized 4x4 MMSE-IRC
                       coprocessor for wide links (10/20/40 MHz) + per-antenna pilot tracking
   our DSP image       fetches each 1 ms block of the IQ dump ring, finds the air unit in it, adds up
-                      antennas 0 and 1 (`--no-both`: takes the one of `--ant=`),
+                      its antennas (a session uses four, `--quad`; `--no-both`: the one of `--ant=`),
                       mixes and resamples 11.2 -> 5.6 MS/s; once linked, also cuts out
                       the burst's symbols, transforms (FFT) and equalises them, and corrects
                       the errors (LDPC) at every rate
@@ -30,38 +30,45 @@ Goggles Linux SoC, fpvos_view
   fpvos_join.c        links, says what the replies are to say, keyframe requests for the decoder
   fpvos_reply.c       a reply's coding; fpvos_link.h: what it says
   ar8030_stream.c     H.265 records -> access units
-  video_out.c         VC8000D hardware decoder -> video plane
+  video_out.c         decoded pictures -> video plane
+  video_dec.c         the VC8000D hardware decoders, in a program of their own
 ```
 
 - `channels.c` is the channel list, opened from the menu. It runs `fpvos_view session`, which runs `fpvos_view join`, the
   part that links to an air unit (below).
 - `fpvos.so` in `dji_glasses` adds the FPVOS row to Select Aircraft, fits DJI's UI to a session, shows the OSD and looks
-  after the radio when a session cannot (below). Telemetry is parsed
-  (`ar8030_osd.c`) but not shown yet.
+  after the radio when a session cannot (below). Telemetry is parsed in
+  `ar8030_osd.c`; the HUDs and the fpvOS menu show it.
 - `ap_fpvos.c`, `l1c_fpvos.c` and the DSP image are described in [dsp/README.md](../dsp/README.md).
 
 ### Session
 
-`fpvos_session.c` is a supervisor with `join --session` as its child. Two processes, because the hardware decoder cannot
-be closed within one, and a crash of the receiver must not leave our firmware on the radio.
+`fpvos_session.c` is a supervisor with `join --session` as its child. Two processes, because a crash of the receiver must
+not leave our firmware on the radio. `join` has a child of its own, the video decoder (below).
 
 - **Lock.** `run/fpvos/view.lock` is held by the supervisor and, inherited, by the child. So it is free only when neither
   runs. The bench commands that use the radio take it too. None of them starts while Analog, OpenOFDM or
   Raven (the mod, or the standalone one) holds its own lock, or while `run/fpvos/flying` says that an O4 aircraft is armed.
   None of the three looks at our lock.
-- **Air unit away.** `join` ends after 5 s without a burst, or 30 s without a first one, and is started again, which
-  loads the radio anew. After 4 failures of the radio in a row, or crashes, the session gives up.
+  Choosing FPVOS while Analog has the radio asks first and has Analog give it back (`include/fpvos_analog.h`).
+- **Air unit away.** After 5 s without a burst, or 30 s without a first one, `join` begins a new link by itself: DJI's firmware back, ours loaded
+  and set up to transmit again (its calibration and power are in the radio's RAM), a new receiver, and all that belongs to the last link as at the start
+  (`join_link_new()`: a new field in `join_ctx` that belongs to a link has to go there). The last picture stays on the screen; the decoders, the OSD's
+  connection and the HUD go on, and the first picture the decoder gets is a keyframe. If the radio fails then, or a setting was changed that is read at the
+  start only (video mode, strips, a bandwidth that takes another program), `join` ends and the supervisor starts it again. After 4 failures of
+  the radio in a row, or crashes, the session gives up.
 - **Start and stop.** The FPVOS row (`aircraft.c`) starts a session, or opens the channel list while one runs;
-  it has the tick meanwhile.
+  it has the tick meanwhile. Its picture is `assets/tile.rgba`, made into a bitmap of the UI's for every list; if that fails it has none.
   Choosing another aircraft writes `run/fpvos/leave`, on which the supervisor ends the session. Another mod's row is held back then, because that mod would take the radio before it is
   back: it has to be chosen again.
 - **Channels** (`fpvos_channels.h`), as fpvOS's own receiver has them. Where an air unit starts does not depend on us (a P1: 5805 MHz, then 5839 until told otherwise), so we look for it. What is chosen in the list
   is in `fpvos.conf` in the data directory: one channel, `auto` (also without a file) or `hop`. The receiver reads it once a second, so the list
   only writes it. Once linked, and again after each new link because the air unit forgets it when it restarts, the air unit is told: the channels it may use
-  (0x29), a second later where to go (0x21). Armed or not. One channel: there, up to three tries. AUTO: once, to the quietest of the four, if that is
+  (0x29), a second later where to go (0x21). Only while its flight controller says that it is disarmed (`fpvos_disarmed.h`), and that is looked at once more right before the
+  modem gets the order: it says all eight replies by itself, and nobody can stop it then (`join_move_waits()`). One channel: there, up to three tries. AUTO: once, to the quietest of the four, if that is
   6 dB quieter than the present one; they are measured before the link (`join_levels()`). The air unit is mostly sending on the present one by then, so it stays there if the link then shows its signal 25 dB over the noise between its bursts. AUTO HOP: the air unit measures and changes by itself.
   The radio goes along by itself ("Changing the channel" below); the receiver sees it in the telemetry, puts the new channel into what our replies report, and
-  notes it in `run/fpvos/channel`. A receiver that starts again listens there first, then on 5839, then on the others.
+  notes it in `run/fpvos/channel`. A new link listens there first, then on 5839, then on the others.
 - **Settings.** The receiver reads them once a second (`fpvos_setting_*()`), so they apply as it runs; another video mode, or a bandwidth that takes another
   program, starts it again. The air unit's go out as commands in our replies: its power (`fpvos_air.h`, the only code that sets it), the rest from
   `fpvos_air_set.h`, once per start of the air unit, in place of what it had. Its power, video mode, picture and focus belong to one air unit
@@ -75,12 +82,46 @@ be closed within one, and a crash of the receiver must not leave our firmware on
   buttons are DJI's, BACK too, as with Analog: a session ends from Select Aircraft only.
 - **Recording.** The Record button leads to the goggles' own recorder (`record.c`), which ends with the session.
   With DJI's setting to record from motors on (item 5 of its user settings, one for each kind of aircraft) it also runs by itself, as with an O4
-  aircraft (`fpvos_rec.h`): arming starts it, disarming ends it, also when it was started by hand, and so does the loss of the link; a link that
-  comes back armed starts a new file. The air unit does not say that it is armed. We take it from low power being over, so with "Low power while
-  disarmed" off nothing starts or ends by itself. DJI's other setting, which of the two records, is not looked at: here only the goggles can.
+  aircraft (`fpvos_rec_arm.h`): arming starts it, and it ends 3 s after disarming, so a quick re-arm stays in one file. One that was started by hand is
+  ended by hand. A lost link changes nothing: the file goes on until the aircraft is back and disarmed, somebody ends it, or the session ends. With the fpvOS HUD the
+  flight controller says whether it is armed. Without it, or without its answer, we take it from low power being over, and with "Low power while
+  disarmed" off nothing starts or ends by itself then. DJI's other setting, which of the two records, is not looked at: here only the goggles can.
+  DJI's "Camera View Recording" has to be on: only then does the recorder take the panel's picture instead of the O4 video, of which there is none
+  (it is written to the log if not; we do not change it).
+- **Tones** (`beep.c`, `fpvos_beep.h`), from the n3 branch, on DJI's buzzer through its own `BuzzerManager`. One as the recorder really begins to record, two
+  as it ends, three if it does not come within 5 s or ends without our asking (`record.c`). A long one when an air unit was paired, and one or three when the
+  flight controller's OSD says that the battery is low or critical: "LOW BATTERY" and "LAND NOW" are Betaflight's words, the blinking voltage does for others. A
+  blinking warning counts as one until it has been gone for 10 s. The goggles' battery is left to DJI's UI. "Tones" turns all off.
+- **A recording's times** (`rec_times.c`, `movtime.c`). The recorder takes every second refresh of the panel: 50 pictures a second at 100 Hz, 45 when
+  the panel follows a camera of 90. Its muxer puts each on a grid of 48, 50 or 60 a second (the last O4 stream's), by its gap to the one before, at least
+  one slot on. A late one counts a slot more and nothing makes up for it, so a file plays too slow, or too fast on a grid finer than the frames, and
+  unevenly. But all its frames are there. When the recorder has been idle for 1 s, they are spread evenly over the time from the first frame to the stop;
+  gaps of over 55 ms, where some are missing, are kept. That holds for any grid, so DJI's rate is not touched. Written are only `stts` and four
+  durations, in place, by a thread that is there only until a session's recordings are done with. Files: those with a number after all there were at the
+  start and before the next recording's, made meanwhile, in all parts of a split one. Left with DJI's times: under 500 frames, more or fewer frames than can
+  be, another layout, and all that was not done yet when the UI or the goggles went off. A write cut short leaves a file that plays.
 - **Recovery.** `run/fpvos/radio` holds the boot id from before the radio is loaded until DJI's firmware is back. The
   supervisor restores the radio after a child that crashed. If the supervisor is killed, the child gets SIGTERM; if both
   are, `guard.c` in the preload finds the file without the lock and runs `fpvos_view stock`, up to three times.
+- **Another program's view** (`fpvos_front.h`), such as a home screen with signs of its own. It writes `run/fpvos/front` anew at least once a second and says there what it
+  wants or shows; without that file, or 2.5 s after the last one, nothing is different. `readings=1`: the receiver writes `run/fpvos/readings` (the link, the picture, the
+  goggles' heat) and `run/fpvos/letters` (the flight controller's OSD) once a second (`fpvos_readings.h`, `fpvos_join_front.h`). `signs=1`, `battery=1`,
+  `rec=1`: it shows the link, the goggles' battery, or that they record, on core.display's overlay; DJI's signs for that are hidden while the overlay is up
+  (`stock_osd.c`). `recorder=1`: it starts and ends recordings; the keys pass on to it, and arming and the tones are left to it (`record.c`). `osd=5`: the flight controller's OSD leaves
+  the screen after 5 s without new data (`osd=off`: never, 3 s without this). `again=1`: it starts
+  a killed session anew, so for up to 10 s DJI's firmware is not put back in between (`guard.c`). With a home screen that decides (`fpvos_by_home.h`) its
+  request says that: 45 s, but not at all once it asks for another receiver or for none.
+  `keys=1`: it reads up, down and right itself, and the lease keeps them from DJI's UI.
+- **The screen lent** (`fpvos_screen.h`, `fpvos_join_screen.h`, `fpvos_video_lend()`). Another program gets the display plane while the link goes on, by holding a lock
+  (`flock`, `LOCK_EX`) on `run/fpvos/away`, for DJI's own camera view, or on `run/fpvos/lend`, for a video of its own; the answer is in `run/fpvos/screen`: `away`, `lent`
+  or `kept`, and the number that is in the locked file. For `lend` the aircraft must not be armed, and arming takes the screen back. Our decoder rests meanwhile and the panel has its own timing: a decoder that begins
+  beside one that decodes takes the goggles down, so the other program ends its own before it lets go of the lock. Afterwards the picture goes on from a new keyframe.
+- **DJI's camera view** (a double tap; `camera_view.h`, `preload/camera_view.c`). It needs the plane our picture is on, and closed without it dji_media_server aborts. So a
+  tap waits until the receiver has given the plane (`run/fpvos/away`, above), and is dropped, with a message, if it does not. Back closes the view. A session that starts
+  while the view is open closes it first. With the fpvOS UI on, the plane is not given: its layer is over the picture.
+- **A look** (`fpvos_view look`, `fpvos_probe.h`). Listens up to 5 s for the paired air unit, writes `run/fpvos/seen`, and puts DJI's firmware back, 15 s in all at most. Only
+  the loader's receiving calls are in it (`test/fpvos_probe_symbols.sh`): it cannot transmit. It holds the session's lock with "look" in that file: DJI's UI goes on as
+  if nobody had it (`fpvos_session_held()`), as with any other program that only listens and does the same.
 - **Status and log.** Home's row, and the line at the top of the channel list, are `run/fpvos/status`. The log is `run/fpvos/fpvos.log`, emptied at 256 KB.
 
 ### Receive path
@@ -165,7 +206,7 @@ It works at the radio's rate, with a transform of 1,024 or 2,048 points, correct
   little signal changes nothing. The program for 20 and 40 MHz always does it (`fpvos_burst_follows()`), that for 10 MHz cannot. By the simulator it is about 5,100 of a data
   symbol's 22,150 packets, some 120,000 a burst, which is what 7 or 8 correction passes take at 40 MHz. A symbol should take the DSP 33 to 42 us with fetching it at
   40 MHz (from the packets; not measured on the goggles), and one comes every 48.6. If it falls behind, the ring holds 2 ms.
-- *Per-subcarrier 4-antenna MRC + regularized 4x4 MMSE-IRC on CP (`cp_fpvos.c`, `fpvos_cp_mrc.h`).* When `--quad` is active on 10, 20, or 40 MHz and standalone `fpvos_cp.bin` is loaded on Sparrow2's idle 416 MHz Cortex-M7 CP (`0x70000000`, control mailbox at uncached DTCM `0x70200100`, 256 KiB Normal Non-Cacheable SHARERAM workspace at `0x73180000`, plus 192 KiB 24-symbol `CP_STASH` at `0x731c0000`), CEVA-XC runs per-antenna FFTs (`OP_SYMBOLS` with `FPVOS_BURST_AT_CP_MRC=1`) instead of wideband pre-FFT combining:
+- *Per-subcarrier 4-antenna MRC + regularized 4x4 MMSE-IRC on CP (`cp_fpvos.c`, `fpvos_cp_mrc.h`).* When `--quad` is active on 10, 20, or 40 MHz and standalone `fpvos_cp.bin` is loaded on Sparrow2's Cortex-M7 CP (boosted at boot to stock 624 MHz via `PMU 0x40004114`, `0x70000000`, control mailbox at uncached DTCM `0x70200100`, 256 KiB Normal Non-Cacheable SHARERAM workspace at `0x73180000`, plus 192 KiB 24-symbol `CP_STASH` at `0x731c0000`), CEVA-XC runs per-antenna FFTs (`OP_SYMBOLS` with `FPVOS_BURST_AT_CP_MRC=1`) instead of wideband pre-FFT combining:
   - Header symbols `0..2` are DDMA'd per antenna (`Y_head[3][4][tones]`) to `0x73180000`. CP computes the regularized 4x4 spatial precision matrix `Q = (R_nn + lambda*I)^-1` from the pre-burst quiet-gap covariance (falling back cleanly to diagonal inverse-noise MRC when spatial correlation is low or `FPVOS_NO_IRC=1`), estimates per-antenna channels `H_a[k]` on 108 frequency anchors (step 16 at 20/40 MHz, step 8 at 10 MHz) using ARMv7E-M SIMD (`SMUAD`/`SMLAD`/`SHADD16`) in `~439–530 us` on 416 MHz silicon, and writes Q15 per-subcarrier weights `W_a[k] = round(beta * (Q * h_k)_a)` and matched-filter effective power `power[k] = sum_a (H_a[k] * W_a^*[k]) >> 15` into double-buffered `W_BUF` (`0x731a4000` / `0x731ad000`).
   - Data symbols `3..26` run software-pipelined 4x radix-4 FFTs + fused post-FFT SIMD accumulation `Z[k] = sum_a mulc16(Y_a[k], W_a[k])` on CEVA-XC (`~48.5 us/sym` at 40 MHz on silicon, beating the 48.57 us/sym on-air symbol rate) and dump 4x scattered pilots (`0x73198000`) for asynchronous per-antenna channel tracking on CP (`~284 us`) in parallel with CEVA-XC demapping and LDPC. On 40 MHz (where the 4-antenna `DOOR2` sample ring holds 1.0 ms), AP stashes all 24 combined symbols `Z[3..26]` into `CP_STASH` (`0x731c0000`) before running Half 0 and Half 1 `KEPT` demapping + LDPC (`burst_keeps_all()`). If CP is absent or disabled (`FPVOS_NO_CP_MRC=1`), AP falls back transparently to wideband combining.
 - *L1C RX front-end trims & per-antenna FEM LNA bypass (`l1c_fpvos.c`, `fpvos_l1c_lite.h`).* L1C applies per-antenna factory `amt.bin` RX gain trims during Band 4 tunes and gain updates, switches each external Band 4 FEM LNA into bypass (`-18 dB` with `+18 dB` RFIC step compensation and 10 dB hysteresis) when near-field attenuation reaches `<= -1 dB`, and patches TX RFC Bank 1 RX-restore words before cold-switch validation so TX bursts never clobber active per-antenna bypass states.
@@ -205,7 +246,7 @@ It works at the radio's rate, with a transform of 1,024 or 2,048 points, correct
 - *Back.* With the order to leave (`FPVOS_BURST_ORDER_LEAVE`) after three missing bursts, else after 0.5 s without one, or at once when the login is gone, the
   bridge goes back to the 5 MHz program, puts its table and the 5 MHz period back, and searches. It lets the DSP finish its job first: else it would not take the next, and a reset
   with the DSP's DMA under way stops the bus, and the bridge with it. The air unit is back at 5 MHz by itself after about 1 s without replies.
-- *Which rates.* MCS -1, 0, 3, 5, 6 and 8 at every width. MCS 10 at 10, 20 and 40 MHz too (at 40 only with the link profile "Quality", as in fpvOS), by a rule of its own (`fpvos_rate.h`):
+- *Which rates.* MCS -1, 0, 3, 5, 6 and 8 at every width. MCS 10 at 10, 20 and 40 MHz too (at 40 with the link profiles "Balanced" and "Quality"), by a rule of its own (`fpvos_rate.h`):
   40 MHz come first, then MCS 10 after 3 s at MCS 8 that took next to no passes. That does not prove that it holds, so a step up is a trial: one lost burst ends it, and the
   next is 30 s later, then 2 and 8 minutes. Its half burst is the largest: 24 pairs, 9,216 bytes. A slot on USB has 10,240 bytes for it (`FPVOS_BURST_SLOT`), at every rate.
 - *Soft values and tables.* The tables have 16 bits an entry. MCS 6 and 8 have more cells than that can count, but whether a bit is an odd one of its tone follows from
@@ -234,22 +275,41 @@ for a reply's data takes up to 2.7 ms, so it has to count back over blocks it di
 must look again at once. It must not sleep: a tick is as long as a block and locked to it, so the pointer is at the same
 place each time.
 
+### Video decoder
+
+The hardware decoder cannot be closed and opened again within one process, so it has one of its own (`video_dec.c`, `fpvos_view decoder`; from the n3 branch). The picture and
+stream buffers are `join`'s, passed to it once (`SCM_RIGHTS`); what goes over the socket (`SOCK_SEQPACKET`) afterwards says which buffer to decode or to show.
+
+- **The video starts anew** (`join_video_again()`) for another video mode or number of strips, strips that fail or stop coming, and a decoder that fails: only the decoder's process
+  ends and another starts. The radio, the link, the screen and the OSD go on, and the last picture stays until the new video has one. A keyframe is asked for then. The settings wait until
+  the aircraft is disarmed, as before; a failure is dealt with at once.
+- **Never two at a time**, for the driver's sake (next section): the old process is gone before the new one starts. The supervisor, as subreaper, waits for a decoder that a
+  crashed `join` left behind, and starts no other receiver if it does not end within 10 s.
+- **If it keeps failing**, more than 3 times, each within 60 s of the one before, or if it does not start at all, `join` ends. The supervisor then starts it with `FPVOS_DECODER=here`: the decoder
+  within `join`, as it was before, where all of the above takes a new receiver, radio and all. The same happens if DJI's library cannot pass buffers on.
+- A buffer given back rests for 100 ms before another decoder gets it, as it may still be on the panel. Memory is kept and used again, never freed.
+
+Still a new receiver: a change to or from 10 MHz, and an air unit that does not have the video mode.
+
 ### Strips and Refresh Sync
 
 **Strips.** kestrel-air can send a picture as 2 to 4 strips of rows (command 0x44, `strips=` in its info), each an H.265 stream of its own, so the top one leaves the
 encoder before the bottom one was read from the camera. Each has a decoder of its own (`/dev/vdec1` on), and the 2D engine puts the decoded ones together, without
 the rows that neighbours share. From there on it is a picture like any other, enlarged or not.
 
-DJI's `vc_decoder` has panicked the kernel when a decoder began its first picture while another had already been decoding. So a run of the receiver feeds one kind of
+DJI's `vc_decoder` has panicked the kernel when a decoder began its first picture while another had already been decoding. So a decoder process feeds one kind of
 decoder only (`fpvos_strips_gate.h`): with strips chosen, whole pictures are held back for up to 5 s until strips come, all strip decoders open before the first of them
-decodes, and each decodes its first picture alone. Another number, or strips that stop coming, takes a new receiver. Before the first one opens, a note goes to
+decodes, and each decodes its first picture alone. That does not prevent every crash: on 2026-12-28 the driver panicked 2.8 ms after the second strip's decoder had opened, in
+`ReserveDecoder`, on a semaphore that was all zeros although the driver sets it up when it loads. What wiped it is not known, and the mod cannot mend it. So strips are off by default and
+marked experimental. With another number, or if strips stop coming, the video starts anew. Before the first one opens, a note goes to
 flash (`strips_try`), and it is taken away after 300 pictures: should the goggles restart, the next session takes whole pictures. With strips off, no other decoder is even registered
 with DJI's library, and the air unit is asked for whole pictures if another receiver has left it at strips.
 
 **Refresh Sync** (`fpvos_lead.h`, kestrel-gnd's LEAD). The screen's timing is left alone. From each picture's capture time and the time it was ready, the goggles work out
 a frame length and a capture time, both by the air unit's clock, and ask the air unit to hold its camera to them (command 0x46, `camlock=` in its info), such that pictures are
-ready just before a refresh. That takes a refresh rate that is a whole multiple of the camera's: at the panel's 100 Hz, 50 and 100 pictures a second. At 720p 90 the panel
-follows the camera instead (`fpvos_panel.h`). It is said again every 5 s at least; without a word for 30 s the air unit lets its camera go.
+ready just before a refresh. That takes a refresh rate that is a whole multiple of the camera's: at the panel's 100 Hz, 50 and 100 pictures a second. At 720p 90 the Goggles 3's panel
+follows the camera instead (`fpvos_panel.h`). LEAD TIGHT, which only the fpvOS menu offers, waits less for the slowest
+pictures: a few in a hundred come late then. It is said again every 5 s at least; without a word for 30 s the air unit lets its camera go.
 
 ### OSD
 
@@ -267,6 +327,22 @@ the goggles over live video, with a Betaflight font.
 - The canvas layout must be HD (53x20). The UI only asks for that setting when the overlay opens, so a heartbeat goes
   first and the screen waits until the layout is known. With the other one nothing is drawn and the log says so.
 - `fpvos_view osd-test [seconds]` shows a made-up screen without radio or picture.
+
+### Reception HUD
+
+The same as in Analog and OpenOFDM, by the same renderer (`g3_analog_hud.h`), with the same three settings: the antennas with their bars, the channel (here in
+MHz), the level, the goggles' battery. `service/fpvos_hud.c` draws it in the receiver, on a thread of its own at low priority, five looks a second, and
+core.display shows it as its overlay card, so it hides under DJI's menus and takes no button.
+
+- **Levels.** Every 200 ms the AP bridge has each antenna's loudest ms and gain, for the transmit power control. It puts them into the telemetry in dBm + 128
+  (`fpvos_ant_level()`, `S2_FIQ_LEVELS_OFF`), by the same reference: -85 dBm at full gain and the power that is aimed at. That was measured on one channel, so
+  the numbers are good to some dB. None with a fixed `--tx-power`. Bars from -55, -65, -75 and -85 dBm, as the other mods have them.
+- **Antennas.** 0 to 3 are R0, R1, A2, A3 as in Analog. One that is left out of the sum because it clips is dim. On the Goggles 3 it shows six, with the
+  headband's two as H0 and H1, and the four in use are lit (`include/fpvos_ant_sel.h`).
+- **Colour.** What gets lost in a second, by `fpvos_rate_quality()`: amber from about 2.5 % of the blocks, red from about 14 %. Amber too when no antenna has had a bar
+  for 2 s. Without a picture for a second: NO SIG, in red.
+- **Battery.** From `dji_sys`' log. While the HUD has a value, `hud_battery=1` is in `run/fpvos/status`, and `stock_osd.c` takes DJI's icon away as long as
+  core.display says that the HUD is on the screen.
 
 ### Transmit path
 
@@ -292,13 +368,13 @@ the stock driver on the AP mixes up lengths when a short packet comes right behi
 The L1C fires one slot per cycle from the measured period and anchor (`fpvos_tx_sched.h`) and stops 200 ms after the
 host's last heartbeat. Every RFC program enforces cold-switching order (SPDT moves only while the FEM PA is off; RFIC TX
 turns off before the FEM leaves TX) and ends with TX off (`fpvos_sched_desc_safe()`). Before live TX is permitted, L1C
-validates the goggles' own staged stock calibration tables (`pwr.bin`, `rf_nvram.bin`, `amt.bin`) and live `scp.img` PA/die
+validates the goggles' own staged stock calibration tables (`pwr.bin`, `rf_nvram.bin`, `amt.bin`) and live AP SARADC PA/die
 thermistors in volatile RAM, runs the stock Band 3/4/5 power solver (`fpvos_tx_pwr.h`), applies a 100 ms ≤50% duty-cycle
 guard and automatic thermal throttle/cutoff, and optionally runs zero-emission PA-OFF internal-loopback TX LO/IQMC
 calibration (`fpvos_tx_cal.c`). Full details and verification steps: [tx_power_and_cal.md](tx_power_and_cal.md). Nothing of
-this is on the CP, which does not run.
+this is on the CP, which only combines the antennas on wide links.
 
-5.8 GHz TX on this board is TXDFE lane 2 + AFE_TX 2 + the RFIC on RFC SPI port 1. Radio registers, RFC words, assert
+The Goggles 3 sends through TXDFE lanes 2 and 3 and the RFIC on RFC SPI port 1, the Goggles N3 through lanes 0 and 1 ([n3.md](n3.md)). Radio registers, RFC words, assert
 codes and the TX bring-up history are in the separate Sparrow2 manual (`s2-docs`, chapters 6, 7, 13 and 19).
 
 ## Air interface
@@ -475,6 +551,20 @@ twice at 5 MHz, over both symbols, 4 times at 10 and 8 times at 20 and 40. `fpvo
   **What it repeats** (in flight, 2026-12-25): the second half of the burst before the one whose reply is missing, and that one's first half, in the next burst. So for a lost first half
   the reply to its own burst is spoilt, for a second half the reply to the next burst. The reply is spoilt 2,600 to 3,500 us after the burst's begin, just before its
   header goes out; at 40 MHz, where the reply follows the burst 1,311 us sooner, so much sooner too. Until 2026-12-25 it was not, and at 40 MHz nothing ever came again.
+  A first half that cannot be read takes long to fail, so the bridge asks at the first pair of code words that is wrong (`burst_judge()`), not after the last.
+  **Only the header counts.** Blanking the reply's data once its header was out (7 or more of its 12 symbols, flown 2026-12-29) brought back 0 of 11 first halves at 40 MHz,
+  also where two replies in a row were treated so: a reply with a good header is a reply received, whatever its data is. That was taken out again.
+  **So at 40 MHz the first half is looked at before its reply goes out** (`burst_early()`, `fpvos_early.h`). With four antennas the sample ring held 1.0 ms, less than a burst, so the
+  second half's samples had to be out of it before the first half's correction was through, and that used to begin as the header left (2,205 against 2,189 us after the burst's begin).
+  (Since 2026-12-29 the ring holds 1.6 ms at 44.8 MS/s, `FPVOS_L1C_FLAG_LONG`: more than a burst. The symbols are still kept out of it as below, which is what frees the DSP for the look.)
+  Now the DSP no longer idles while the CP reads the header (some 520 us): it transforms the first ten data symbols, an antenna's row each (`FPVOS_BURST_RAW`), and joins them with
+  the weights once there are any (`FPVOS_BURST_JOIN`, a third of the work of keeping a symbol from its samples). Their carrier is this burst's, not the one before's: the bridge
+  has it from the header's rows as each antenna has them, before the CP has combined them (`fpvos_sway_head_raw()`; host test: as near as from the combined rows). The first half is all kept some 1,070 us after the burst's begin, not
+  1,330, which leaves about 0.55 ms before the ring goes over symbol 15. In it the bridge unpacks the first half and gives its pairs the passes that fit; before each job it asks the
+  ring again, and when that has no more to give it keeps the second half. A pair that had all twelve passes, or that the DSP gave up at once, and is wrong: the half is asked for,
+  some 1,420 us after the burst's begin for a burst damaged whole. A pair the look cut short is done again later, and is asked for only if it has more failing checks left than any
+  half that was corrected in 34,000 replayed ones (15 % on top). What the look does not see: a half in which only a late pair is wrong, and one that is wrong only because the time
+  for passes ran out. Of first halves lost right at the level where the code begins to fail it finds 53 to 66 %, of those lost by half a dB more all.
 
 ### Higher layers
 

@@ -142,6 +142,17 @@ impl Request {
         Self::name(last, Target { rx: holds.rx(), channel: to })
     }
 
+    /// It has refused another one: the channel that its picture is on. It runs, so nobody starts it for this
+    pub(crate) fn back(last: u32, holds: &Holds<'_>, on: Channel) -> Self {
+        let asked = Self::name(last, Target { rx: holds.rx(), channel: on });
+        Self { want: Want { up: true, ..asked.want }, ..asked }
+    }
+
+    /// The rest of a "none" that was not written to its end. The user's word for it was given then
+    pub(crate) fn stop_again(last: u32, next: Option<Rx>) -> Self {
+        Self { next, ..Self::none(last) }
+    }
+
     /// Also while the scan is still starting: the same receiver, and nobody else is asked
     pub(crate) fn scan_to_channel(last: u32, scan: &Want, to: Channel, _: NotArmed<'_>) -> Option<Self> {
         let rx = scan.to.as_ref().filter(|t| t.channel.is_scan())?.rx;
