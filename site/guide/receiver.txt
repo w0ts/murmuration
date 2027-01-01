@@ -1,0 +1,12 @@
+receiver=1
+source=myvideo
+name=My Video
+help=Digital link, receive only
+dir=run/myvideo
+lock=view.lock
+scan=no
+usual=CH 1
+channel=CH 1 5745
+channel=CH 2 5785
+row=
+channel=CH 3 5825

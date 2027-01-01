@@ -1,0 +1,352 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Murmuration · Porting Receivers</title>
+<meta name="description" content="Porting a tinkerglass receiver to Murmuration: the steps, the files, the time limits, and how to test without a video transmitter.">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23171716'/%3E%3Cpath fill='none' stroke='%234cc497' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round' d='M5 13q4-4 6 1 2-5 6-1M15 23q4-4 6 1 2-5 6-1M19 9q2.500-3 4 .5 1.500-3.500 4-.5'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://w0ts.github.io/site-style/common.css">
+<style>
+:root { --accent: #4cc497; --accent-text-l: #0b6e4f; --accent-text-d: #4cc497; }
+td code { overflow-wrap: anywhere; }
+.works { margin-top: var(--sp-2); padding-left: var(--sp-3); border-left: 3px solid var(--accent); }
+@media (min-width: 561px) { table.stack td:first-child code { white-space: nowrap; } }
+@media (max-width: 560px) {
+  table.stack thead { display: none; }
+  table.stack tr { display: block; padding: var(--sp-2) 0; border-bottom: 1px solid var(--line); }
+  table.stack td { display: block; padding: 2px 0; border: 0; }
+}
+</style>
+<!--w0ts:switcher-->
+</head>
+<body>
+<main>
+  <!--w0ts:header-->
+
+  <div class="wip"><b>Draft, and not all of it is ready</b>Home is Murmuration's own program: it draws the home screen and starts the receivers. Today it knows them by name, so a new one also needs changes in Home itself: <a href="#home">step 10</a>. One common list is being made, so that this gets smaller.</div>
+
+  <section>
+    <h2>Porting a tinkerglass receiver to Murmuration</h2>
+    <p>For authors of a receiver plugin that already works in <a href="https://github.com/tinkerglass-org/tinkerglass">tinkerglass</a> on the DJI Goggles 3, firmware <code>01.00.1600</code>. Your radio code stays as it is. What changes is who starts it, who stops it, and who draws around the picture.</p>
+    <p>It is real work: you need to know your own start, stop and crash handling well. This page has the steps, in order. Most of them can be checked on a computer, some only in Murmuration on goggles, later: <a href="#tests">what can be tested today</a>.</p>
+    <p>On this page: <a href="#try">try it first</a> · <a href="#steps">the steps</a> · <a href="#files">files and fields</a> · <a href="#times">time limits</a> · <a href="#transmit">transmitting</a> · <a href="#tests">tests</a> · <a href="#pr">pull request</a></p>
+  </section>
+
+  <section>
+    <h2>Who does what</h2>
+    <h3>Murmuration does</h3>
+    <ul>
+      <li>The tile on the home screen, the channel list, the saved drones.</li>
+      <li>Start, stop, and the change from one receiver to another. One runs at a time.</li>
+      <li>The status line and the settings panel over the picture.</li>
+      <li>Recording with the goggles' own recorder, if you leave it to Home.</li>
+      <li>One new start after a crash.</li>
+      <li>Screen, recordings and logs in a browser.</li>
+    </ul>
+    <h3>Your plugin does</h3>
+    <ul>
+      <li>The radio, the decoder, the picture on the screen.</li>
+      <li>Start and stop only when Home asks.</li>
+      <li>Say what it is doing, in a few small text files.</li>
+      <li>Give DJI its radio back, also after a crash.</li>
+    </ul>
+  </section>
+
+  <section id="try">
+    <h2>Try it first, without goggles</h2>
+    <p>The source has a made-up receiver, <a href="https://github.com/w0ts/murmuration/blob/main/site/guide/receiver.c"><code>receiver.c</code></a>. It does what Home asks for, and its radio is only a file. A script, <a href="https://github.com/w0ts/murmuration/blob/main/site/guide/try.sh"><code>try.sh</code></a>, plays Home. It needs macOS or Linux and a C compiler.</p>
+    <pre>git clone https://github.com/w0ts/murmuration
+cd murmuration
+sh site/guide/try.sh</pre>
+    <p class="works"><b>It works when</b> every line begins with <code>ok</code> and the last one is <code>All right.</code></p>
+    <p>It takes about a minute. Read <code>receiver.c</code> beside the steps below: all examples in C are from it. To try your own copy, with its <code>receiver.txt</code>:</p>
+    <pre>mkdir -p forks/myvideo/assets
+cp site/guide/receiver.c forks/myvideo/receiver.c
+cp site/guide/receiver.txt forks/myvideo/assets/receiver.txt
+sh site/guide/try.sh forks/myvideo/receiver.c forks/myvideo/assets/receiver.txt</pre>
+  </section>
+
+  <section id="steps">
+    <h2>The steps</h2>
+    <p><code>myvideo</code> stands for the name of your plugin. All files of a running receiver are below <code>/data/tinkerglass</code> on the goggles.</p>
+
+    <h3>1. Bring the plugin in</h3>
+    <p>Put it into <code>forks/myvideo</code> with its <code>LICENSE</code>, its <code>NOTICE</code> and a <code>CHANGED.txt</code>: from which repository and commit it comes, and which files are changed. <a href="https://github.com/w0ts/murmuration/blob/main/forks/analog/CHANGED.txt"><code>forks/analog/CHANGED.txt</code></a> is an example.</p>
+    <p>Then add one line to <code>parts</code> in <a href="https://github.com/w0ts/murmuration/blob/main/os/package/parts.json"><code>os/package/parts.json</code></a>:</p>
+    <pre>{ "dir": "forks/myvideo" },</pre>
+
+    <h3>2. Say what it is: <code>assets/receiver.txt</code></h3>
+    <pre>receiver=1
+source=myvideo
+name=My Video
+help=Digital link, receive only
+dir=run/myvideo
+lock=view.lock
+scan=no
+usual=CH 1
+channel=CH 1 5745
+channel=CH 2 5785
+row=
+channel=CH 3 5825</pre>
+    <p>Name it in <code>mod.json</code> too, and beside it a copy of your <code>NOTICE</code>, so that both get into the package:</p>
+    <pre>"assets": ["assets/receiver.txt", "assets/NOTICE"],</pre>
+    <p>The limits are in the <a href="#receiver-txt">table below</a>.</p>
+    <p class="works"><b>It works when</b> <code>try.sh</code> says <code>ok receiver.txt</code>. Otherwise it names the line that is wrong.</p>
+
+    <h3>3. Take the ready-made headers</h3>
+    <p>Copy them from <a href="https://github.com/w0ts/murmuration/tree/main/forks/analog"><code>forks/analog</code></a> and do not change them.</p>
+    <table class="stack">
+      <thead><tr><th>File</th><th>For</th></tr></thead>
+      <tbody>
+        <tr><td><code>radio_want.h</code></td><td>reading what Home wants</td></tr>
+        <tr><td><code>radio_obey.h</code></td><td>start, stop, the note, the reason, giving the radio back</td></tr>
+        <tr><td><code>radio_between.h</code></td><td>which kind of note is there</td></tr>
+        <tr><td><code>radio_status.h</code></td><td>the last two lines of the status</td></tr>
+        <tr><td><code>radio_signs.h</code></td><td>the values for the status line</td></tr>
+        <tr><td><code>recorder.h</code></td><td>leaving the recording to Home</td></tr>
+        <tr><td><code>radio_rec.h</code></td><td>only if you record yourself</td></tr>
+        <tr><td><code>radio_drone.h</code></td><td>only if a saved drone can have settings of its own</td></tr>
+      </tbody>
+    </table>
+
+    <h3>4. Obey Home</h3>
+    <p>Home writes one file, <code>run/radio/want</code>:</p>
+    <pre>boot=&lt;this start of the goggles&gt;
+seq=7
+source=myvideo
+up=0
+channel=CH 1
+mhz=5745</pre>
+    <p>It names you: run on that channel. It names another one, or <code>none</code>: stop. Your library inside DJI's user interface looks at it a few times a second:</p>
+    <pre>const holder h = lock_holder(); /* who has your lock */
+const int runs = h.what == RUNS;
+const radio_want w = radio_wanted_now();
+const int what = radio_obey_step(&amp;obey, &amp;w, ME, runs, radio_ms());
+if (what == RADIO_DO_START) start(me, "run");
+if (what == RADIO_DO_STOP) (void)kill(h.pid, SIGTERM);</pre>
+    <ul>
+      <li>This loop is <code>watch()</code>. In a real plugin it is a thread of its own, never the thread that draws.</li>
+      <li>Your program is not a child of DJI's user interface. <code>start()</code> shows how: a second <code>fork</code>, a session of its own, without <code>LD_PRELOAD</code>, with the open files closed. Set no signal handlers inside DJI's user interface.</li>
+      <li>A program that hangs does not end by <code>SIGTERM</code>. After a while it has to be killed: <code>end_hung()</code>. It is found by the lock, so this also works when DJI's user interface was started again. Never do it while a DJI drone is armed. Never kill a program that is giving the radio back, unless it takes far longer than it ever should. And check whose number it is before you end anything.</li>
+    </ul>
+    <p>Each <code>seq</code> starts you once. Nothing else may start you: not the start of the goggles, not your own menu (it may end you). So leave out your row in DJI's Select Aircraft when <code>radio_managed()</code> is 1. It is 0 in plain tinkerglass, and there your plugin works as before.</p>
+    <p class="works"><b>It works when</b> <code>try.sh</code> says <code>ok nothing starts by itself</code>, <code>ok start</code>, <code>ok another channel</code>, <code>ok stop</code>, <code>ok it hangs: ended</code> and <code>ok a slow way back is let finish</code>.</p>
+
+    <h3>5. Take the radio</h3>
+    <p>In this order: the lock, a look for an armed DJI drone, the note, and only then the radio. The names without <code>radio_</code> in front are from <code>receiver.c</code>.</p>
+    <pre>if (dji_armed()) why = "Drone armed";
+else if (w.mhz &lt;= 0) why = "No scan";
+else if (radio_note_take(NOTE) != 0) why = "Storage error";
+else if (chip_mine(w.mhz) != 0) why = "Radio error";</pre>
+    <ul>
+      <li>The lock is <code>run/myvideo/view.lock</code>. Take it exclusively, with <code>LOCK_EX</code>. Home takes a shared lock on it for a moment to see who runs. So try for a second before you give up.</li>
+      <li>The note is <code>run/myvideo/radio</code>. It says: our program is on the radio. Without it nobody can clean up after you.</li>
+      <li><code>run/radio/flying</code> is there while a drone on DJI's own link is armed. Then do not touch the radio.</li>
+      <li>The radio itself has an order too: stop DJI's service <code>dji_sdrs_agent</code>, see that <code>init.svc.dji_sdrs_agent</code> is <code>stopped</code>, then load. If the service runs on, the guard (step 10) takes your program for gone and removes your note. Examples: <a href="https://github.com/w0ts/murmuration/blob/main/forks/fpvos/service/s2_loader.c"><code>forks/fpvos/service/s2_loader.c</code></a>, <a href="https://github.com/w0ts/murmuration/blob/main/forks/analog/view/load.c"><code>forks/analog/view/load.c</code></a>. A loader that needs the service on top says so in the guard's row: <code>service_on_top</code>.</li>
+    </ul>
+
+    <h3 id="back">6. Give DJI its radio back</h3>
+    <p>Always, and in this order: DJI's firmware, DJI's service, see that it runs, and only then remove the note.</p>
+    <pre>static int give_back(int lock) {
+    signal(SIGTERM, SIG_IGN); /* never half done */
+    lock_say(lock, "stock");
+    if (dji_armed() || chip_stock() != 0) return 1;
+    radio_note_drop(NOTE);
+    return 0;
+}</pre>
+    <ul>
+      <li>Your program needs a command that does only this, such as <code>myvideo_view stock</code>. It must work when everything else of yours is dead. Two may call it at once, your library and the guard: take the lock, look at the note again, and do nothing when it is gone.</li>
+      <li>After a crash Home asks for you once more. So the radio waits up to 45 seconds. <code>radio_give_back()</code> in <code>radio_obey.h</code> knows when the time has come.</li>
+      <li>Never while a DJI drone is armed.</li>
+      <li>Load your program into the radio's memory only. Switching the goggles off and on must always bring DJI back.</li>
+    </ul>
+    <p class="works"><b>It works when</b> <code>try.sh</code> says <code>ok everything is dead: stock alone gives DJI its radio back</code>. Later, in Murmuration on goggles and without any drone: end your program with <code>kill -9</code>, choose DJI, and see that the note is gone and <code>getprop init.svc.dji_sdrs_agent</code> says <code>running</code>.</p>
+
+    <h3>7. Say how you are: <code>run/radio/status</code></h3>
+    <pre>source=myvideo
+channel=CH 1
+mhz=5745
+video=1
+signal=3
+at=81234567</pre>
+    <p>Write it every 2 seconds, also when nothing changed. <code>at</code> is the time when your receiving program itself was last alive, in milliseconds of the monotonic clock. So Home sees when it hangs. Write <code>armed=1</code> or <code>armed=0</code> only when you surely know it. If not, leave the line out. The whole file has to stay below 256 bytes, or it counts as none. Cannot change the channel? Say it with <code>radio_refuse_say()</code> and go on with the old one.</p>
+    <p class="works"><b>It works when</b> <code>try.sh</code> says <code>ok status is written again and again</code>.</p>
+
+    <h3>8. Let Home draw the signs: <code>run/radio/signs</code></h3>
+    <pre>radio_signs s = RADIO_SIGNS_INIT;
+s.source = ME;
+s.channel = w.channel;
+s.link = 3;
+(void)radio_signs_say(&amp;said, &amp;s, radio_ms());</pre>
+    <p>Fill in what you know; the rest gets no line. Home answers in <code>run/radio/strip</code>. With <code>up=1</code> its status line is on the screen, and you draw nothing. When that file is older than 1.5 seconds, draw your own signs again.</p>
+
+    <h3>9. Picture and recording</h3>
+    <ul>
+      <li>Show the picture as you do in tinkerglass, with the lock <code>run/display/gui_hide</code>. It hides DJI's user interface, and ends when your program dies.</li>
+      <li>The fpvOS plugin has code for H.264 and H.265 with the goggles' decoder: <code>video_out.c</code> and <code>video_dec.c</code> in <a href="https://github.com/w0ts/murmuration/tree/main/forks/fpvos/service"><code>forks/fpvos/service</code></a>.</li>
+      <li>Recording: tell Home about your picture with <code>recorder_is_homes()</code> from <code>recorder.h</code>, at least once a second. When it returns 1, Home records, and you leave the recorder alone. How to call it stands at the top of <a href="https://github.com/w0ts/murmuration/blob/main/forks/analog/recorder.h"><code>forks/analog/recorder.h</code></a>. Analog itself asks through <code>recorder_move.h</code>, which leaves the recording to Home only when the file <code>config/home_records</code> names the receiver.</li>
+      <li>Leave processor time free. Home, the web page and screen mirroring run beside you.</li>
+    </ul>
+    <p class="works"><b>It works when</b>, later in Murmuration on goggles, a recording from Home's button plays afterwards, and the picture stayed smooth.</p>
+
+    <h3 id="home">10. Make Home know you</h3>
+    <p><b>This is the part that is not ready.</b> Today a <code>receiver.txt</code> of a receiver that Home does not know is left out, with a line in the log. A new one has to be added by hand:</p>
+    <table class="stack">
+      <thead><tr><th>Where</th><th>What</th></tr></thead>
+      <tbody>
+        <tr><td><code>rust/home/src/channels.rs</code></td><td><code>Source</code>, <code>ABOUT</code> and <code>ALL</code>: name and channels</td></tr>
+        <tr><td><code>rust/home/src/receivers.rs</code></td><td><code>ENGINES</code>: whose <code>receiver.txt</code> is read</td></tr>
+        <tr><td><code>rust/home/src/fleet.rs</code>, <code>start_on.rs</code></td><td>lists with a fixed length</td></tr>
+        <tr><td><code>rust/home/src/logos.rs</code></td><td><code>NAMES</code>: the logo</td></tr>
+        <tr><td><code>rust/home/src/receiver_pages.rs</code></td><td><code>ORDER</code>: the page with your settings</td></tr>
+        <tr><td><code>rust/home/src/osd_set.rs</code></td><td><code>Sign::is_of</code> and <code>RECEIVERS</code> with its number <code>N</code>. Without them Home drops all your signs</td></tr>
+        <tr><td><code>rust/home/src/parts/files.rs</code>, <code>system.rs</code></td><td><code>NAMES</code> and <code>author()</code>: name and credit on the goggles</td></tr>
+        <tr><td><code>rust/disk/src/look.rs</code></td><td><code>PLACES</code>: folder and lock, with <code>quick: false</code></td></tr>
+        <tr><td><code>mods/home/radio/radio.c</code></td><td><code>RX</code>: the same for the C part</td></tr>
+        <tr><td><code>os/core/src/guard/look.rs</code></td><td><code>RECEIVERS</code>: the guard. Folder, lock, your program and its word <code>stock</code>, and <code>heeds_armed: true</code></td></tr>
+        <tr><td><code>mods/realview_wide/gate.h</code></td><td>the camera view waits while you run</td></tr>
+        <tr><td><code>os/plugins/airdrop/src/feed.rs</code></td><td>AirDrop over your picture</td></tr>
+        <tr><td><code>forks/tinkerglass/device/runtime/tgd/runram.c</code></td><td><code>LOGS</code>: your log stays after a crash and a power-off</td></tr>
+        <tr><td><code>base/modules.mts</code>, <code>tools/onepackage/texts.py</code></td><td>your programs and licence texts in the package</td></tr>
+      </tbody>
+    </table>
+    <p>After a new <code>Source</code> the compiler names only the lists with a fixed type. The other places it does not find: go through the table. Do not leave out the guard: it is a program of its own that gives the radio back when your library is dead too. With <code>heeds_armed</code> it waits while a DJI drone is armed. Without it, it uses up its three tries in the air, and after the landing nobody gives the radio back.</p>
+    <p><code>RADIO_PEERS</code> in <code>radio_between.h</code> is a list of receivers too. Leave it: it is only for a quick change that is switched off.</p>
+    <p><b>Planned:</b> one common list with one row for each receiver: name, folder, lock, the command that gives the radio back, channels, authors, and the mark for an experimental one. Most of the table above then goes. A <code>Source</code>, a few rows in C and what is special to your receiver stay. <code>receiver.txt</code> stays as it is. This may still change. Steps 1 to 9 do not depend on it, so you can begin with them now.</p>
+
+    <h3>11. Build the package</h3>
+    <p>What you need is in the <a href="https://github.com/w0ts/murmuration#build">README</a>: Rust, the Android NDK, Node.js. It was tried on macOS. The rows for <code>base/modules.mts</code> and <code>texts.py</code> in step 10 come first: a licence text that no other plugin has stops the build until then.</p>
+    <pre>sh tools/package.sh</pre>
+    <p class="works"><b>It works when</b> there is a ZIP in <code>forks/tinkerglass/out/whole</code>, and your plugin is in it:</p>
+    <pre>unzip -l forks/tinkerglass/out/whole/*.zip | grep myvideo</pre>
+    <p>Is the <code>LICENSE</code> or the <code>NOTICE</code> missing, then the build stops and says so.</p>
+    <p>Trying it inside Murmuration on goggles comes with the <a href="installer.html">installer</a>. Until then test your receiver in plain tinkerglass with the real video transmitter, and Murmuration's part with <code>try.sh</code> on the computer.</p>
+  </section>
+
+  <section id="files">
+    <h2>Files and fields</h2>
+    <p>Text, one <code>key=value</code> a line. Write a new file beside it, then rename it: <code>radio_text_store()</code> does that. <code>boot</code> is the text of <code>/proc/sys/kernel/random/boot_id</code>. A file with another one is from before the last start and does not count.</p>
+
+    <h3>You read</h3>
+    <table class="stack">
+      <thead><tr><th>File</th><th>Fields</th></tr></thead>
+      <tbody>
+        <tr><td><code>run/radio/want</code></td><td><code>boot seq source up channel mhz</code><br>Cut short or not readable: the last whole one stands. <code>up=1</code>: you were seen running, do not start again. <code>channel=scan</code> or <code>probe</code>, without a frequency: only for receivers that can listen on all channels, or for a paired drone</td></tr>
+        <tr><td><code>run/radio/flying</code></td><td>there or not: a drone on DJI's link is armed</td></tr>
+        <tr><td><code>run/radio/strip</code></td><td><code>up battery recording at</code></td></tr>
+        <tr><td><code>run/radio/record</code></td><td><code>boot seq source on</code>, only if you record yourself</td></tr>
+        <tr><td><code>run/radio/drone</code></td><td><code>boot source channel drone</code>, your own keys, <code>end=1</code></td></tr>
+      </tbody>
+    </table>
+
+    <h3>You write</h3>
+    <table class="stack">
+      <thead><tr><th>File</th><th>Fields</th></tr></thead>
+      <tbody>
+        <tr><td><code>run/myvideo/view.lock</code></td><td>a lock with <code>flock</code>, held as long as you run</td></tr>
+        <tr><td><code>run/myvideo/radio</code></td><td>the boot id, as long as your program is on the radio</td></tr>
+        <tr><td><code>run/myvideo/flying</code></td><td>there or not: you see yourself that a drone on DJI's link is armed. You can leave it out, Home looks too. If you write it, remove it at your start: as long as it is there, Home starts no receiver</td></tr>
+        <tr><td><code>run/radio/status</code></td><td><code>source channel mhz video signal armed at</code><br><code>video</code> 0 or 1, <code>signal</code> 0 to 4. Remove it when you stop. Below 256 bytes</td></tr>
+        <tr><td><code>run/radio/signs</code></td><td><code>source channel ants bars link db picture kbps latency heat loss lost away warn note at</code><br>The comment in <code>radio_signs.h</code> explains each</td></tr>
+        <tr><td><code>run/radio/why</code></td><td><code>seq source why</code><br>Why you cannot start or go on: less than 80 bytes, for the screen. <code>radio_why_say()</code>. With <code>stays=1</code>: the channel cannot be changed, your picture goes on. <code>radio_refuse_say()</code></td></tr>
+        <tr><td><code>run/radio/left</code></td><td>your name, when the user ended you in your own menu. Without it an end counts as a crash. <code>radio_left_say()</code></td></tr>
+        <tr><td><code>run/radio/levels</code></td><td><code>&lt;MHz&gt; &lt;dBm&gt; &lt;video 0 or 1&gt;</code> a line, 64 at most, only during a scan</td></tr>
+        <tr><td><code>run/radio/seen</code></td><td>only for <code>probe</code>: whether the paired drone was heard. Example: <code>forks/fpvos</code></td></tr>
+        <tr><td><code>run/radio/recording</code></td><td><code>boot source on since</code>, only if you record yourself</td></tr>
+      </tbody>
+    </table>
+
+    <h3 id="receiver-txt"><code>receiver.txt</code></h3>
+    <p>4096 bytes at most. Each key once, except <code>channel</code> and <code>row</code>. No empty value except that of <code>row</code>. No <code>|</code>, except in <code>help</code>. A file with a fault is not used at all.</p>
+    <table class="stack">
+      <thead><tr><th>Key</th><th>Value</th></tr></thead>
+      <tbody>
+        <tr><td><code>receiver</code></td><td><code>1</code></td></tr>
+        <tr><td><code>source</code></td><td>your name in the files: 15 bytes, not <code>none</code></td></tr>
+        <tr><td><code>name</code></td><td>your name on the screen: 23 bytes</td></tr>
+        <tr><td><code>help</code></td><td>a few words under the name: 90 bytes</td></tr>
+        <tr><td><code>dir</code></td><td>your folder, one level below <code>run/</code> or <code>data/</code>, not <code>run/radio</code></td></tr>
+        <tr><td><code>lock</code></td><td>the name of your lock in it</td></tr>
+        <tr><td><code>channel</code></td><td>label and MHz: 7 bytes, 5470 to 5969, 64 channels at most, each label once</td></tr>
+        <tr><td><code>row</code></td><td>empty: the next channel begins a new row. Never at the beginning, at the end or twice in a row</td></tr>
+        <tr><td><code>usual</code></td><td>the channel of a new drone</td></tr>
+        <tr><td><code>scan</code></td><td><code>own</code>, <code>analog</code> (Analog listens for you) or <code>no</code>. Not read yet</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="times">
+    <h2>Time limits</h2>
+    <table>
+      <tbody>
+        <tr><td>Start, until you hold the lock</td><td class="num">40 s</td></tr>
+        <tr><td>Start without a <code>status</code>: Home takes you as started after</td><td class="num">30 s</td></tr>
+        <tr><td>Another channel, until <code>status</code> names it</td><td class="num">10 s</td></tr>
+        <tr><td>Stop, until lock and radio are free</td><td class="num">80 s</td></tr>
+        <tr><td><code>status</code> counts as old after</td><td class="num">5 s</td></tr>
+        <tr><td><code>signs</code> counts as old after</td><td class="num">2.5 s</td></tr>
+        <tr><td><code>strip</code> counts as old after</td><td class="num">1.5 s</td></tr>
+        <tr><td>After a crash the radio waits for Home</td><td class="num">45 s</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="transmit">
+    <h2>If your receiver transmits</h2>
+    <p>Say so first in the pull request. In Murmuration the transmitter stays off until all of this is there:</p>
+    <ul>
+      <li><b>One power limit, in one place,</b> that no setting can pass. Example: <a href="https://github.com/w0ts/murmuration/blob/main/forks/fpvos/include/fpvos_tx_limit.h"><code>fpvos_tx_limit.h</code></a>.</li>
+      <li><b>A stop when the radio gets hot.</b> A warning alone is not enough. Example: <a href="https://github.com/w0ts/murmuration/blob/main/forks/fpvos/include/fpvos_heat.h"><code>fpvos_heat.h</code></a>.</li>
+      <li><b>A stop when your program dies.</b></li>
+      <li><b>Measurements on the bench:</b> power, and temperature over time.</li>
+      <li><b>The radio rules of the country</b> are kept.</li>
+    </ul>
+  </section>
+
+  <section id="tests">
+    <h2>Tests</h2>
+    <h3>What can be tested today</h3>
+    <ul>
+      <li><b>Your receiver itself,</b> with the real video transmitter: in plain tinkerglass, as now. There <code>radio_managed()</code> is 0: no note, no <code>want</code>, no <code>why</code>. So this says nothing about steps 4 to 9.</li>
+      <li><b>Steps 2 and 4 to 8:</b> on the computer, with <code>try.sh</code> and the made-up radio.</li>
+      <li><b>All of it together:</b> in Murmuration on goggles, once the installer is there. Until then the pull request stays marked "Experimental, testers wanted".</li>
+    </ul>
+    <h3>Without a video transmitter</h3>
+    <ul>
+      <li><b>A made-up radio.</b> Put your own start, stop and crash handling between <code>chip_mine()</code> and <code>chip_stock()</code> in a copy of <code>receiver.c</code>, and run <code>try.sh</code> with it.</li>
+      <li><b>Recordings of the radio signal.</b> Feed them to your decoder on a computer, good ones and bad ones, and compare the pictures. Publish only recordings that are yours.</li>
+      <li><b>Later, in Murmuration on the goggles, without a signal:</b> ten times start and stop, then <code>kill -9</code>. Each time look at the goggles themselves: the note is gone, and DJI's service runs. Then switch them off and on, and look again. No drone is switched on for this.</li>
+    </ul>
+    <h3>With the video transmitter</h3>
+    <p>This part is yours: you have the video transmitter, we do not have them all. On the bench, propellers off: the picture, a change of the channel, the signal lost and found again, a recording, and the temperature over 20 minutes.</p>
+    <p>DJI's own drone comes last, when all of the above is good: on the ground, propellers off, and only to see that it still links.</p>
+    <p>A new receiver is marked <b>Experimental</b> on its tile and <b>Testers wanted</b> on its page. Both marks are planned, not built yet.</p>
+  </section>
+
+  <section>
+    <h2>Licence and credit</h2>
+    <ul>
+      <li>Murmuration is <a href="https://github.com/w0ts/murmuration/blob/main/LICENSE">AGPL-3.0-or-later</a>. Your code needs a licence that goes with it. Without a licence file nobody may publish it. GPL-2.0-only does not go with it; GPL-2.0-or-later does.</li>
+      <li>Source for everything, also for the programs on the radio. No file of DJI's.</li>
+      <li>All authors whose work is in it stay named, in your <code>NOTICE</code> and on the <a href="./">About</a> page. Porting the plugin of somebody else? Ask them first, and say what they answered.</li>
+    </ul>
+  </section>
+
+  <section id="pr">
+    <h2>Open the pull request</h2>
+    <p>To <code>main</code> of <a href="https://github.com/w0ts/murmuration/pulls">w0ts/murmuration</a>. Pull requests are welcome, please do not open issues for a new receiver. One that is not finished is fine as a draft. Write in it:</p>
+    <ul>
+      <li>Which video system and which video transmitters.</li>
+      <li>From which repository and commit, and its licence.</li>
+      <li>Whether it transmits.</li>
+      <li>What <code>try.sh</code> says with your copy.</li>
+      <li>What you tested on the goggles, with which video transmitter, and what you did not test.</li>
+    </ul>
+    <p>Leave out serial numbers, Wi-Fi names and places, also in logs and pictures.</p>
+  </section>
+
+</main>
+</body>
+</html>

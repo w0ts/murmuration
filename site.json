@@ -16,6 +16,10 @@
     {
       "href": "installer.html",
       "label": "Installer"
+    },
+    {
+      "href": "guide.html",
+      "label": "Porting Receivers"
     }
   ],
   "build": [
