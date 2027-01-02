@@ -17,8 +17,8 @@ MOST = 32                   # settings of a plugin
 
 def faults(about: dict) -> Iterator[str]:
     fields = about.get("config", {})
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_]{1,31}", about.get("id", "")):
-        yield "id: 2 to 32 small letters, digits and _"
+    if not re.fullmatch(r"[a-z][a-z0-9_]{1,31}", about.get("id", "")):
+        yield "id: 2 to 32 small letters, digits and _, a letter first"
     for key in ("name", "version", "summary", "license", "sdk"):
         if not about.get(key):
             yield f"{key} is missing"
@@ -31,7 +31,7 @@ def faults(about: dict) -> Iterator[str]:
         words = re.findall(r"[\w'-]+", text.lower())
         if len(text) > LETTERS or len(words) > WORDS:
             yield f"{key}: help has more than {LETTERS} letters or {WORDS} words"
-        if NOT_IN_HELP & set(words) or text.endswith(".") or "!" in text:
+        if NOT_IN_HELP & set(words) or "shown up" in " ".join(words) or text.endswith(".") or "!" in text:
             yield f"{key}: help is a sentence. A few technical words are enough"
         if text and text.lower() == field.get("label", "").lower():
             yield f"{key}: help says the label again"

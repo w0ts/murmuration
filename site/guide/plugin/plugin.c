@@ -54,7 +54,7 @@ static int receiver_runs(void) {
     return strcmp(radio_want_load(g_want, boot).source, RADIO_NONE) != 0;
 }
 
-/* said: the status as it was written last. The file is on flash: nothing new, nothing written */
+/* said: the status as it was written last. Nothing new, nothing written */
 static void say(char *said, size_t cap, const char *tone, const char *value, const char *detail) {
     char text[400];
     const int n = tg_status_self(text, sizeof text);
@@ -119,7 +119,10 @@ static void settings(void) {
     g_on = known && on[0] == '1';
     g_warn_mb = warn_from(warn);
     if (g_runs) (void)!write(g_wake[1], "", 1);
-    else if (g_on) TG_LOG(H, start() == 0 ? TG_INFO : TG_ERROR, g_runs ? "on" : "no thread");
+    else if (g_on) {
+        const int ok = start() == 0;
+        TG_LOG(H, ok ? TG_INFO : TG_ERROR, ok ? "on" : "no thread");
+    }
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -135,6 +138,7 @@ __attribute__((visibility("default"))) int tg_mod_init(const tg_host *host) {
         H->path(TG_PATH_KIND_RUN, "radio", radio, sizeof radio) <= 0) return -1;
     (void)snprintf(g_status, sizeof g_status, "%s/" TG_HOME_STATUS, run);
     (void)snprintf(g_want, sizeof g_want, "%s/want", radio);
+    (void)unlink(g_status);     /* a crash may have left one */
     settings();
     return 0;
 }

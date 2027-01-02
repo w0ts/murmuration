@@ -78,10 +78,12 @@ sh site/guide/plugin/try.sh</pre>
     <p><code>freespace</code> stands for the id of your plugin.</p>
 
     <h3>1. Bring the plugin in</h3>
-    <p>Put it into <code>mods/freespace</code> with its <code>LICENSE</code> and its <code>NOTICE</code>. Write into the <code>NOTICE</code> from which repository and commit it comes and what is changed, as in <a href="https://github.com/w0ts/murmuration/blob/main/mods/update_blocker/NOTICE"><code>mods/update_blocker/NOTICE</code></a>. To begin with the example instead:</p>
+    <p>Put it into <code>mods/freespace</code> with its <code>LICENSE</code> and its <code>NOTICE</code>: without both the package is not built. Write into the <code>NOTICE</code> from which repository and commit it comes and what is changed, as in <a href="https://github.com/w0ts/murmuration/blob/main/mods/update_blocker/NOTICE"><code>mods/update_blocker/NOTICE</code></a>. To begin with the example instead:</p>
     <pre>mkdir mods/freespace
 cp site/guide/plugin/mod.json site/guide/plugin/plugin.c mods/freespace/
-cp forks/analog/radio_want.h mods/freespace/
+cp forks/analog/radio_want.h LICENSE mods/freespace/
+echo "Free Space: example from https://github.com/w0ts/murmuration. Copyright (c) 2026 w0ts.
+It runs on tinkerglass, which is based on toolya — https://toolya.dev" &gt; mods/freespace/NOTICE
 sh site/guide/plugin/try.sh mods/freespace</pre>
 
     <h3>2. Describe it: <code>mod.json</code></h3>
@@ -147,7 +149,10 @@ sh site/guide/plugin/try.sh mods/freespace</pre>
     g_on = known &amp;&amp; on[0] == '1';
     g_warn_mb = warn_from(warn);
     if (g_runs) (void)!write(g_wake[1], "", 1);
-    else if (g_on) TG_LOG(H, start() == 0 ? TG_INFO : TG_ERROR, g_runs ? "on" : "no thread");
+    else if (g_on) {
+        const int ok = start() == 0;
+        TG_LOG(H, ok ? TG_INFO : TG_ERROR, ok ? "on" : "no thread");
+    }
     pthread_mutex_unlock(&amp;g_lock);
 }
 
@@ -155,14 +160,14 @@ __attribute__((visibility("default"))) void tg_mod_changed(int what) {
     if (what &amp; TG_CHANGED_CONFIG) settings();
 }</pre>
     <ul>
-      <li><code>tg_mod_init</code> calls <code>settings()</code> too. So there is one way to start, at power-on and later.</li>
+      <li><code>tg_mod_init</code> removes a status that a crash has left, then calls <code>settings()</code> too. So there is one way to start, at power-on and later.</li>
       <li>The loader calls <code>tg_mod_changed</code> about half a second after a change. One thread does that for all plugins: be quick, and do not wait in it.</li>
       <li>The values are checked already. A choice that is not in <code>options</code> comes as the default.</li>
       <li>Your thread ends by itself when it sees that it is off, and cleans up as the last thing it does.</li>
       <li>A program of your own ends on <code>SIGTERM</code>, and also when whoever started it is gone.</li>
       <li>The functions that you hook run on DJI's threads. They never wait, and when you are off they only pass the call on.</li>
     </ul>
-    <p class="works"><b>It works when</b> <code>try.sh</code> says <code>ok switched off: no thread and no file</code>, <code>ok switched off while it runs: nothing is left</code> and <code>ok on and off, quickly: nothing is left</code>.</p>
+    <p class="works"><b>It works when</b> <code>try.sh</code> says <code>ok switched off: no thread and no file</code>, <code>ok switched off while it runs: nothing is left</code>, <code>ok on and off, quickly: nothing is left</code> and <code>ok what the crash left is gone</code>.</p>
 
     <h3>5. Say how you are: the status</h3>
     <pre>const int n = tg_status_self(text, sizeof text);
@@ -173,10 +178,10 @@ if (tg_status_store(g_status, text) == 0) (void)snprintf(said, cap, "%s", text);
       <li>The file is <code>run/freespace/status</code>. Ask for the folder with <code>H-&gt;path(TG_PATH_KIND_RUN, NULL, …)</code>. The functions are in <code>tg_status.h</code>.</li>
       <li><code>tone</code>: <code>grey</code>, <code>green</code>, <code>amber</code>, <code>red</code> or <code>blue</code>. <code>value</code> and <code>detail</code>: 95 bytes each, a few words.</li>
       <li>It is shown at the top of your page and, while you run, as a row under Settings, Status.</li>
-      <li>Write it only when something is new: the file is on flash storage. Remove it when you are switched off.</li>
+      <li>Write it only when something is new. Remove it when you are switched off.</li>
       <li>Something is missing? Say what the user can do: "Connect USB cable", not an error number.</li>
     </ul>
-    <p><code>TG_LOG</code> writes into the common log: Settings, General, Logs. Log what changed, never in a loop, and no names, passwords or positions. A log file of your own in your <code>run</code> folder gets a row on your page with <code>"logs"</code> in <code>home</code>.</p>
+    <p><code>TG_LOG</code> writes into the common log: Settings, General, Logs. Log what changed, never in a loop, and no names, passwords or positions. A log file of your own in your <code>run</code> folder gets a row on your page with <code>"logs"</code> in <code>home</code>. Switching the goggles off deletes it.</p>
     <p class="works"><b>It works when</b> <code>try.sh</code> says <code>ok switched on while it runs: status</code> and <code>ok nothing new: the status is not written again</code>.</p>
 
     <h3 id="beside">6. Stay out of the way of a receiver</h3>
@@ -197,7 +202,7 @@ if (tg_status_store(g_status, text) == 0) (void)snprintf(said, cap, "%s", text);
     <table class="stack">
       <thead><tr><th>Where</th><th>What</th></tr></thead>
       <tbody>
-        <tr><td><code>os/package/parts.json</code></td><td>in <code>parts</code>: <code>{ "dir": "mods/freespace" },</code></td></tr>
+        <tr><td><code>os/package/parts.json</code></td><td>in <code>parts</code>: <code>{ "dir": "mods/freespace" }</code></td></tr>
         <tr><td><code>tools/onepackage/texts.py</code></td><td><code>PARTS</code>: your id. Then your licence texts get into the package</td></tr>
         <tr><td><code>rust/home/src/system.rs</code></td><td><code>author()</code>: who made it, for the About page on the goggles</td></tr>
         <tr><td><code>rust/home/src/help_test.rs</code></td><td><code>mods</code>: your folder. Then Home's test reads your help texts</td></tr>
@@ -208,7 +213,7 @@ if (tg_status_store(g_status, text) == 0) (void)snprintf(said, cap, "%s", text);
     <p>More is not needed. Home itself does not have to know you.</p>
 
     <h3>8. Build the package</h3>
-    <p>What you need is in the <a href="https://github.com/w0ts/murmuration#build">README</a>: Rust, the Android NDK, Node.js. It was tried on macOS.</p>
+    <p>What you need is in the <a href="https://github.com/w0ts/murmuration#build">README</a>, all in the table there: Rust with <code>rust-src</code> and the Android target, the Android NDK, Node.js, pnpm, Python 3. It was tried on macOS.</p>
     <pre>sh tools/package.sh
 unzip -l forks/tinkerglass/out/whole/*.zip | grep freespace</pre>
     <p class="works"><b>It works when</b> your library is in the list. A fault in <code>mod.json</code> or a missing licence text stops the build, and it says which.</p>
@@ -216,17 +221,17 @@ unzip -l forks/tinkerglass/out/whole/*.zip | grep freespace</pre>
 
     <h3 id="goggles">9. On the goggles</h3>
     <p><b>First in plain tinkerglass,</b> as you do now. There you see that the plugin itself works, and that the switch does what it says.</p>
-    <p><b>Then in Murmuration, from memory.</b> At your own risk, on the bench, propellers off, no drone switched on, not for flying. Only with firmware <code>01.00.1600</code>; never update the goggles for it. With fpvOS the package is too big for the memory, so build it once more without:</p>
+    <p><b>Then in Murmuration, from memory.</b> At your own risk, on the bench, propellers off, no drone switched on, not for flying. Only with firmware <code>01.00.1600</code>, never update the goggles for it, and only where tinkerglass is installed already. With fpvOS the package is too big for the memory. Build it once more without, then about 650 KB are free for your plugin:</p>
     <pre>FPVOS=0 sh tools/package.sh
 cd forks/tinkerglass
 node bin/tg.js update --temporary out/whole/<i>name</i>.zip</pre>
-    <p>The last command changes nothing yet. It shows what would happen, and a number. Read it, then give the same command again with <code>--confirm=</code> and that number. Never leave out <code>--temporary</code>: without it the package is installed for good.</p>
+    <p>The last command changes nothing yet. It shows what would happen, and a number. Read it. <b>No receiver running; no DJI drone linked, armed or lost while armed.</b> Then give the same command again with <code>--confirm=</code> and that number. Never leave out <code>--temporary</code>: without it the package is installed for good.</p>
     <p><b>The way back:</b> switch the goggles off and on. What was installed before then runs again. Settings that you changed stay stored.</p>
     <p>Look at these:</p>
     <ul>
       <li>Off as delivered. Ten times on and off. Each time the status is right, and nothing of yours is left.</li>
       <li>The same switch in the browser.</li>
-      <li>Beside a running receiver: the picture stays smooth.</li>
+      <li>Beside a running receiver: the picture stays smooth. Start it only after the load, with a video transmitter on the bench, no DJI drone, not fpvOS.</li>
       <li>An hour switched on: memory and temperature under Settings, Status do not climb.</li>
     </ul>
   </section>
@@ -314,7 +319,7 @@ cargo test -p tg-plugins --features hello --test hello</pre>
       <thead><tr><th>File</th><th>For</th></tr></thead>
       <tbody>
         <tr><td><code>config/freespace.conf</code></td><td>the user's settings. Home writes it, you read it with <code>cfg_get</code></td></tr>
-        <tr><td><code>run/freespace/</code></td><td>status, locks, sockets, logs. Nothing in it has to last</td></tr>
+        <tr><td><code>run/freespace/</code></td><td>status, locks, sockets, logs. Normally in memory: gone when the goggles are switched off</td></tr>
         <tr><td><code>data/freespace/</code></td><td>what has to last</td></tr>
         <tr><td><code>run/radio/want</code></td><td>which receiver Home wants. Read only</td></tr>
       </tbody>
@@ -322,7 +327,7 @@ cargo test -p tg-plugins --features hello --test hello</pre>
     <h3>Limits</h3>
     <table>
       <tbody>
-        <tr><td>Id: small letters, digits, <code>_</code></td><td class="num">2 to 32</td></tr>
+        <tr><td>Id: small letters, digits, <code>_</code>, a letter first</td><td class="num">2 to 32</td></tr>
         <tr><td>Settings of a plugin</td><td class="num">32</td></tr>
         <tr><td>of these, texts</td><td class="num">6</td></tr>
         <tr><td>Choices of a setting that Home shows</td><td class="num">16</td></tr>

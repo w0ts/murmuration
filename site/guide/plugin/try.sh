@@ -91,7 +91,12 @@ for _ in 1 2 3 4 5; do settings "$switch=1"; sleep 0.15; settings "$switch=0"; s
 comes "on and off, quickly: nothing is left" is_off
 settings "$switch=1"
 comes "on once more" is_on
+end             # without a goodbye, as in a crash
+settings "$switch=0"
+begin "after a crash, switched off: it loads"
+comes "what the crash left is gone" is_off
 end
+settings "$switch=1"
 begin "on at the start of the goggles: it loads"
 comes "and has a status" is_on
 
