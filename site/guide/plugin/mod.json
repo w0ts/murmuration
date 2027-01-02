@@ -1,0 +1,28 @@
+{
+  "schema": 3,
+  "platforms": { "zv902": "1.0.1600" },
+  "sdk": "^1.0.0",
+  "id": "freespace",
+  "name": "Free Space",
+  "version": "1.0.0",
+  "summary": "Shows how much room is left on the goggles' own storage.",
+  "license": "AGPL-3.0-or-later",
+  "maturity": "alpha",
+  "default": false,
+  "capabilities": ["while switched on, reads the free space of the goggles' own storage every 10 seconds"],
+  "build": { "preload": { "src": ["plugin.c"] } },
+  "config": {
+    "on": { "type": "bool", "label": "Storage check", "default": false, "live": true, "help": "Free space every 10 seconds" },
+    "warn": {
+      "type": "enum",
+      "label": "Warn below",
+      "default": "1 GB",
+      "options": ["500 MB", "1 GB", "2 GB"],
+      "live": true,
+      "when": { "on": true },
+      "help": "Amber status line"
+    }
+  },
+  "home": { "glyph": "settings", "idle": "Off", "hint": "Settings, General, Free Space" },
+  "page": { "status": true }
+}

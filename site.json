@@ -20,6 +20,10 @@
     {
       "href": "guide.html",
       "label": "Porting Receivers"
+    },
+    {
+      "href": "plugins.html",
+      "label": "Porting Plugins"
     }
   ],
   "build": [

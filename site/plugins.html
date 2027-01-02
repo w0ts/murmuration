@@ -1,0 +1,361 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Murmuration · Porting Plugins</title>
+<meta name="description" content="Porting a tinkerglass plugin to Murmuration: the steps, settings and status, the rules, and how to test without goggles.">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23171716'/%3E%3Cpath fill='none' stroke='%234cc497' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round' d='M5 13q4-4 6 1 2-5 6-1M15 23q4-4 6 1 2-5 6-1M19 9q2.500-3 4 .5 1.500-3.500 4-.5'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://w0ts.github.io/site-style/common.css">
+<style>
+:root { --accent: #4cc497; --accent-text-l: #0b6e4f; --accent-text-d: #4cc497; }
+td code { overflow-wrap: anywhere; }
+.works { margin-top: var(--sp-2); padding-left: var(--sp-3); border-left: 3px solid var(--accent); }
+@media (min-width: 561px) { table.stack td:first-child code { white-space: nowrap; } }
+@media (max-width: 560px) {
+  table.stack thead { display: none; }
+  table.stack tr { display: block; padding: var(--sp-2) 0; border-bottom: 1px solid var(--line); }
+  table.stack td { display: block; padding: 2px 0; border: 0; }
+}
+</style>
+<!--w0ts:switcher-->
+</head>
+<body>
+<main>
+  <!--w0ts:header-->
+
+  <div class="wip"><b>Draft</b>The steps were followed with the example on this page, up to the finished package. The example has not run on goggles yet.</div>
+
+  <section>
+    <h2>Porting a tinkerglass plugin to Murmuration</h2>
+    <p>Murmuration is a home screen for tinkerglass. This page is for authors of a plugin that already works in <a href="https://github.com/tinkerglass-org/tinkerglass">tinkerglass</a> on the DJI Goggles 3, firmware <code>01.00.1600</code>, and is not a video receiver. For a receiver there is <a href="guide.html">Porting Receivers</a>.</p>
+    <p>Most plugins need few changes: a real off switch, short texts, and an entry in the package. Home finds the settings by itself.</p>
+    <p>On this page: <a href="#try">try it first</a> · <a href="#kinds">two kinds</a> · <a href="#steps">the steps</a> · <a href="#built-in">built-in plugins</a> · <a href="#rules">rules</a> · <a href="#fields">files and limits</a> · <a href="#pr">pull request</a></p>
+  </section>
+
+  <section>
+    <h2>What changes, what stays</h2>
+    <h3>Stays as it is</h3>
+    <ul>
+      <li><code>mod.json</code>, your library, your programs, your files.</li>
+      <li>tinkerglass' interface: <code>TG_MOD</code>, <code>tg_mod_init</code>, <code>tg_mod_changed</code>, <code>cfg_get</code>, <code>path</code>, <code>TG_LOG</code>, the menu and display services. It is explained in <a href="https://github.com/w0ts/murmuration/blob/main/forks/tinkerglass/docs/mods.md">tinkerglass' guide</a>.</li>
+      <li>Nothing in the steps needs Murmuration: the same source still builds for plain tinkerglass.</li>
+    </ul>
+    <h3>Is different</h3>
+    <ul>
+      <li>Home shows your settings and your status. tinkerglass' own console pages, cards and pills are not what the user sees.</li>
+      <li>All plugins come in one package, built from one source. So yours is added to that source.</li>
+      <li>A receiver may be running beside you, with a pilot looking at its picture. See the <a href="#rules">rules</a>.</li>
+    </ul>
+  </section>
+
+  <section id="try">
+    <h2>Try it first, without goggles</h2>
+    <p>The source has a small made-up plugin, <a href="https://github.com/w0ts/murmuration/blob/main/site/guide/plugin/plugin.c"><code>plugin.c</code></a> with its <a href="https://github.com/w0ts/murmuration/blob/main/site/guide/plugin/mod.json"><code>mod.json</code></a>. It shows how much room is left on the goggles' own storage. A script, <a href="https://github.com/w0ts/murmuration/blob/main/site/guide/plugin/try.sh"><code>try.sh</code></a>, plays tinkerglass and Home. It needs macOS or Linux, a C compiler and Python 3.</p>
+    <pre>git clone https://github.com/w0ts/murmuration
+cd murmuration
+sh site/guide/plugin/try.sh</pre>
+    <p class="works"><b>It works when</b> every line begins with <code>ok</code> and the last one is <code>All right.</code></p>
+    <p>It takes about ten seconds. All examples in C below are from <code>plugin.c</code>.</p>
+  </section>
+
+  <section id="kinds">
+    <h2>Two kinds of plugins</h2>
+    <table class="stack">
+      <thead><tr><th>Kind</th><th>What it is</th></tr></thead>
+      <tbody>
+        <tr><td><b>Package plugin</b></td><td>As in tinkerglass: a <code>mod.json</code> with a library inside DJI's user interface, programs of its own, or both. In <code>mods/</code>. Examples: <a href="https://github.com/w0ts/murmuration/tree/main/mods/aircraft_list">Aircraft List</a>, <a href="https://github.com/w0ts/murmuration/tree/main/mods/update_blocker">Update Blocker</a>, <a href="https://github.com/w0ts/murmuration/tree/main/mods/realview_wide">Real View Wide</a></td></tr>
+        <tr><td><b>Built-in plugin</b></td><td>A Rust type in <code>os/plugins/</code>. Murmuration's core starts and stops it in a process of its own. Examples: <a href="https://github.com/w0ts/murmuration/tree/main/os/plugins/smbshare">SMB share</a>, <a href="https://github.com/w0ts/murmuration/tree/main/os/plugins/airplay">Screen mirroring from Mac</a>, <a href="https://github.com/w0ts/murmuration/tree/main/os/plugins/pcdisplay">PC display</a></td></tr>
+      </tbody>
+    </table>
+    <p><b>Your plugin exists already? Keep it a package plugin.</b> The steps below are for that. A built-in one is right for something new that serves the network, or that has to wait for Wi-Fi, the SD card or the USB cable: <a href="#built-in">further down</a>.</p>
+    <p>Both can work together: the program of <a href="https://github.com/w0ts/murmuration/tree/main/mods/backpack">ELRS Backpack</a> is a package plugin, and a <a href="https://github.com/w0ts/murmuration/tree/main/os/plugins/backpack">built-in one</a> starts and stops it.</p>
+  </section>
+
+  <section id="steps">
+    <h2>The steps</h2>
+    <p><code>freespace</code> stands for the id of your plugin.</p>
+
+    <h3>1. Bring the plugin in</h3>
+    <p>Put it into <code>mods/freespace</code> with its <code>LICENSE</code> and its <code>NOTICE</code>. Write into the <code>NOTICE</code> from which repository and commit it comes and what is changed, as in <a href="https://github.com/w0ts/murmuration/blob/main/mods/update_blocker/NOTICE"><code>mods/update_blocker/NOTICE</code></a>. To begin with the example instead:</p>
+    <pre>mkdir mods/freespace
+cp site/guide/plugin/mod.json site/guide/plugin/plugin.c mods/freespace/
+cp forks/analog/radio_want.h mods/freespace/
+sh site/guide/plugin/try.sh mods/freespace</pre>
+
+    <h3>2. Describe it: <code>mod.json</code></h3>
+    <pre>{
+  "schema": 3,
+  "platforms": { "zv902": "1.0.1600" },
+  "sdk": "^1.0.0",
+  "id": "freespace",
+  "name": "Free Space",
+  "version": "1.0.0",
+  "summary": "Shows how much room is left on the goggles' own storage.",
+  "license": "AGPL-3.0-or-later",
+  "maturity": "alpha",
+  "default": false,
+  "build": { "preload": { "src": ["plugin.c"] } },
+  "config": { … },
+  "home": { "glyph": "settings", "idle": "Off" },
+  "page": { "status": true }
+}</pre>
+    <ul>
+      <li><code>home</code>: without it Home does not read your status. <code>idle</code> is shown while there is none.</li>
+      <li><code>capabilities</code>: say in plain words what the plugin touches. Do not leave anything out.</li>
+      <li>Programs of your own are named in <code>build.bins</code>, and started from <code>menu</code>. Those entries are the first rows of your page.</li>
+    </ul>
+
+    <h3>3. Settings</h3>
+    <pre>"config": {
+  "on": {
+    "type": "bool", "label": "Storage check",
+    "default": false, "live": true,
+    "help": "Free space every 10 seconds"
+  },
+  "warn": {
+    "type": "enum", "label": "Warn below",
+    "default": "1 GB", "options": ["500 MB", "1 GB", "2 GB"],
+    "live": true, "when": { "on": true },
+    "help": "Amber status line"
+  }
+}</pre>
+    <table class="stack">
+      <thead><tr><th>Type</th><th>On the goggles</th></tr></thead>
+      <tbody>
+        <tr><td><code>bool</code></td><td>a switch, On or Off</td></tr>
+        <tr><td><code>enum</code></td><td>a choice, changed with Left and Right</td></tr>
+        <tr><td><code>int</code></td><td>a number with <code>min</code>, <code>max</code>, <code>step</code> and <code>unit</code></td></tr>
+        <tr><td><code>string</code></td><td>a text, typed on the goggles or in the browser. <code>"secret": true</code> for a password</td></tr>
+      </tbody>
+    </table>
+    <ul>
+      <li><code>live</code>: a change counts at once. Without it Home writes "After restart" behind the help. Set it only when it is true.</li>
+      <li><code>when</code>: the row is there only while another setting has that value.</li>
+      <li><code>help</code>: one line at the foot of the page. At most 62 letters and 8 words, no sentence. Words like "you", "this", "it" or "is" do not pass Home's test. Leave it out when the label says enough.</li>
+    </ul>
+    <p><b>You do not write a page.</b> Home gives your plugin a row under Settings, General. It opens a page with your status, your menu entries and your settings. The web page shows the same rows. Who has logged in there, or is on the USB cable, can change all of them; a guest types the password for a change.</p>
+    <p class="works"><b>It works when</b> <code>try.sh</code> says <code>ok mod.json</code>. Otherwise it names what is wrong.</p>
+
+    <h3>4. Off means off</h3>
+    <p>tinkerglass loads a library once and never takes it out again. So the switch is yours: off is no thread, no program, no open port, no file that says you are on.</p>
+    <pre>static void settings(void) {
+    char on[8] = "0", warn[16] = "1 GB";
+    const int known = H-&gt;cfg_get(NULL, "on", on, sizeof on) &gt; 0 &amp;&amp; H-&gt;cfg_get(NULL, "warn", warn, sizeof warn) &gt; 0;
+    pthread_mutex_lock(&amp;g_lock);
+    g_on = known &amp;&amp; on[0] == '1';
+    g_warn_mb = warn_from(warn);
+    if (g_runs) (void)!write(g_wake[1], "", 1);
+    else if (g_on) TG_LOG(H, start() == 0 ? TG_INFO : TG_ERROR, g_runs ? "on" : "no thread");
+    pthread_mutex_unlock(&amp;g_lock);
+}
+
+__attribute__((visibility("default"))) void tg_mod_changed(int what) {
+    if (what &amp; TG_CHANGED_CONFIG) settings();
+}</pre>
+    <ul>
+      <li><code>tg_mod_init</code> calls <code>settings()</code> too. So there is one way to start, at power-on and later.</li>
+      <li>The loader calls <code>tg_mod_changed</code> about half a second after a change. One thread does that for all plugins: be quick, and do not wait in it.</li>
+      <li>The values are checked already. A choice that is not in <code>options</code> comes as the default.</li>
+      <li>Your thread ends by itself when it sees that it is off, and cleans up as the last thing it does.</li>
+      <li>A program of your own ends on <code>SIGTERM</code>, and also when whoever started it is gone.</li>
+      <li>The functions that you hook run on DJI's threads. They never wait, and when you are off they only pass the call on.</li>
+    </ul>
+    <p class="works"><b>It works when</b> <code>try.sh</code> says <code>ok switched off: no thread and no file</code>, <code>ok switched off while it runs: nothing is left</code> and <code>ok on and off, quickly: nothing is left</code>.</p>
+
+    <h3>5. Say how you are: the status</h3>
+    <pre>const int n = tg_status_self(text, sizeof text);
+(void)snprintf(text + n, sizeof text - (size_t)n, "tone=%s\nvalue=%s\ndetail=%s\n", tone, value, detail);
+if (strcmp(text, said) == 0) return;
+if (tg_status_store(g_status, text) == 0) (void)snprintf(said, cap, "%s", text);</pre>
+    <ul>
+      <li>The file is <code>run/freespace/status</code>. Ask for the folder with <code>H-&gt;path(TG_PATH_KIND_RUN, NULL, …)</code>. The functions are in <code>tg_status.h</code>.</li>
+      <li><code>tone</code>: <code>grey</code>, <code>green</code>, <code>amber</code>, <code>red</code> or <code>blue</code>. <code>value</code> and <code>detail</code>: 95 bytes each, a few words.</li>
+      <li>It is shown at the top of your page and, while you run, as a row under Settings, Status.</li>
+      <li>Write it only when something is new: the file is on flash storage. Remove it when you are switched off.</li>
+      <li>Something is missing? Say what the user can do: "Connect USB cable", not an error number.</li>
+    </ul>
+    <p><code>TG_LOG</code> writes into the common log: Settings, General, Logs. Log what changed, never in a loop, and no names, passwords or positions. A log file of your own in your <code>run</code> folder gets a row on your page with <code>"logs"</code> in <code>home</code>.</p>
+    <p class="works"><b>It works when</b> <code>try.sh</code> says <code>ok switched on while it runs: status</code> and <code>ok nothing new: the status is not written again</code>.</p>
+
+    <h3 id="beside">6. Stay out of the way of a receiver</h3>
+    <p>Home writes which receiver it wants into <code>run/radio/want</code>, before that starts. Take <a href="https://github.com/w0ts/murmuration/blob/main/forks/analog/radio_want.h"><code>radio_want.h</code></a> and do not change it:</p>
+    <pre>static int receiver_runs(void) {
+    char boot[64];
+    radio_boot_id(RADIO_BOOT_ID, boot, sizeof boot);
+    return strcmp(radio_want_load(g_want, boot).source, RADIO_NONE) != 0;
+}</pre>
+    <ul>
+      <li>Then do nothing that takes processor time, memory or the card: wait, and say so in the status.</li>
+      <li>In plain tinkerglass the file is not there, and the answer is no.</li>
+      <li>This does not tell you about a DJI drone. A plugin that restarts one of DJI's services, or takes the screen, must know that no drone is linked or armed, and that none was lost while armed. Example: <code>gate_look()</code> in <a href="https://github.com/w0ts/murmuration/blob/main/mods/realview_wide/gate.h"><code>mods/realview_wide/gate.h</code></a>. What is not known counts as "there is one".</li>
+    </ul>
+    <p class="works"><b>It works when</b> <code>try.sh</code> says <code>ok a receiver runs: it waits</code>. This line comes for the example and for copies with its settings.</p>
+
+    <h3 id="enter">7. Enter it in the source</h3>
+    <table class="stack">
+      <thead><tr><th>Where</th><th>What</th></tr></thead>
+      <tbody>
+        <tr><td><code>os/package/parts.json</code></td><td>in <code>parts</code>: <code>{ "dir": "mods/freespace" },</code></td></tr>
+        <tr><td><code>tools/onepackage/texts.py</code></td><td><code>PARTS</code>: your id. Then your licence texts get into the package</td></tr>
+        <tr><td><code>rust/home/src/system.rs</code></td><td><code>author()</code>: who made it, for the About page on the goggles</td></tr>
+        <tr><td><code>rust/home/src/help_test.rs</code></td><td><code>mods</code>: your folder. Then Home's test reads your help texts</td></tr>
+        <tr><td><code>base/public.json</code>, <code>base/build.sh</code></td><td><code>folders</code>, and the list in the line with <code>modules.mts</code>: your id</td></tr>
+        <tr><td><code>README.md</code>, <code>site/index.html</code></td><td>the authors, with a link to your repository</td></tr>
+      </tbody>
+    </table>
+    <p>More is not needed. Home itself does not have to know you.</p>
+
+    <h3>8. Build the package</h3>
+    <p>What you need is in the <a href="https://github.com/w0ts/murmuration#build">README</a>: Rust, the Android NDK, Node.js. It was tried on macOS.</p>
+    <pre>sh tools/package.sh
+unzip -l forks/tinkerglass/out/whole/*.zip | grep freespace</pre>
+    <p class="works"><b>It works when</b> your library is in the list. A fault in <code>mod.json</code> or a missing licence text stops the build, and it says which.</p>
+    <p>To see your page without goggles: the simulator, also in the README. It shows what the folder in <code>HOME_INSTALLED</code> names as installed. Copy <a href="https://github.com/w0ts/murmuration/tree/main/mods/home/sim/installed"><code>mods/home/sim/installed</code></a> and add your lines.</p>
+
+    <h3 id="goggles">9. On the goggles</h3>
+    <p><b>First in plain tinkerglass,</b> as you do now. There you see that the plugin itself works, and that the switch does what it says.</p>
+    <p><b>Then in Murmuration, from memory.</b> At your own risk, on the bench, propellers off, no drone switched on, not for flying. Only with firmware <code>01.00.1600</code>; never update the goggles for it. With fpvOS the package is too big for the memory, so build it once more without:</p>
+    <pre>FPVOS=0 sh tools/package.sh
+cd forks/tinkerglass
+node bin/tg.js update --temporary out/whole/<i>name</i>.zip</pre>
+    <p>The last command changes nothing yet. It shows what would happen, and a number. Read it, then give the same command again with <code>--confirm=</code> and that number. Never leave out <code>--temporary</code>: without it the package is installed for good.</p>
+    <p><b>The way back:</b> switch the goggles off and on. What was installed before then runs again. Settings that you changed stay stored.</p>
+    <p>Look at these:</p>
+    <ul>
+      <li>Off as delivered. Ten times on and off. Each time the status is right, and nothing of yours is left.</li>
+      <li>The same switch in the browser.</li>
+      <li>Beside a running receiver: the picture stays smooth.</li>
+      <li>An hour switched on: memory and temperature under Settings, Status do not climb.</li>
+    </ul>
+  </section>
+
+  <section id="built-in">
+    <h2>Built-in plugins</h2>
+    <p>A built-in plugin is a Rust type with a few functions. The core calls them, in a process that is only yours. If it crashes or hangs, only it ends. The guide is <a href="https://github.com/w0ts/murmuration/blob/main/os/PLUGIN.md"><code>os/PLUGIN.md</code></a>; the interface may still change. This is a whole one:</p>
+    <pre>use tg_plugin::{Core, Info, Plugin, Result, Setting, Tone};
+
+pub struct Hello;
+
+impl Plugin for Hello {
+    fn info() -&gt; Info {
+        Info::new("Hello", "Greeting on the page").setting(
+            Setting::choice("tone", "Greeting", &amp;["Short", "Long"]).help("Length of the status line"),
+        )
+    }
+
+    fn start(core: &amp;mut Core) -&gt; Result&lt;Self&gt; {
+        say(core);
+        Ok(Hello)
+    }
+
+    fn setting(&amp;mut self, core: &amp;mut Core, _key: &amp;str) {
+        say(core);
+    }
+}
+
+fn say(core: &amp;mut Core) {
+    let detail = if core.setting("tone") == "Long" { "A very good morning" } else { "" };
+    core.status(Tone::Good, "Hello", detail);
+}</pre>
+    <table class="stack">
+      <thead><tr><th>What</th><th>How</th></tr></thead>
+      <tbody>
+        <tr><td><b>On and off</b></td><td>The switch is there without your doing. Off: the process is gone. What you started outside of it you end in <code>stop</code></td></tr>
+        <tr><td><b>Regular work</b></td><td><code>tick</code>, once a second, or as <code>Info::tick</code> says</td></tr>
+        <tr><td><b>Settings</b></td><td><code>Setting::switch</code>, <code>choice</code>, <code>number</code>, <code>text</code>, <code>secret</code>, with <code>help</code> and <code>only_with</code>. The first choice is the default</td></tr>
+        <tr><td><b>Page</b></td><td>A row under Settings, Network. On its page: the switch, Auto-start, your settings, and rows of your own from <code>core.page</code>. A press on one comes as <code>pressed</code></td></tr>
+        <tr><td><b>Waiting</b></td><td><code>.needs(Need::Network)</code>, <code>Card</code>, <code>Usb</code> or <code>Screen</code>: <code>start</code> comes when that is there</td></tr>
+        <tr><td><b>Status and log</b></td><td><code>core.status</code>, <code>core.log</code>. Cannot go on: <code>core.fail</code>, with the reason for the user</td></tr>
+        <tr><td><b>Receivers and drones</b></td><td><code>tg-receivers</code> knows which receiver runs, <code>tg-air</code> whether a drone may be in the air</td></tr>
+        <tr><td><b>Login</b></td><td>It lets others in? <code>.wants_login()</code> and <code>core.login()</code>. Without a password nobody gets in</td></tr>
+      </tbody>
+    </table>
+    <p>No function may take longer than 10 seconds; <code>stop</code> has 20, and 4 when the goggles go off. Longer work goes into a thread. <code>unsafe</code> code is not allowed here.</p>
+
+    <h3>Enter it in the source</h3>
+    <table class="stack">
+      <thead><tr><th>Where</th><th>What</th></tr></thead>
+      <tbody>
+        <tr><td><code>os/plugins/hello</code></td><td><code>Cargo.toml</code> as in <code>os/plugins/pcdisplay</code>, <code>src/lib.rs</code>, and a <code>NOTICE</code> if it builds on the work of others</td></tr>
+        <tr><td><code>os/Cargo.toml</code></td><td><code>members</code>, <code>default-members</code> and <code>workspace.dependencies</code>. <code>os/Cargo.lock</code> changes with the first build: commit it too</td></tr>
+        <tr><td><code>os/plugins/pack/Cargo.toml</code></td><td>a feature <code>hello</code> and the optional dependency</td></tr>
+        <tr><td><code>os/plugins/pack/src/main.rs</code></td><td>the id and the type, in the list of <code>tg_plugin::pack</code></td></tr>
+        <tr><td><code>os/package/build.sh</code></td><td>the word <code>HELLO</code> for the feature, and the id in the loop that asks for <code>--info</code></td></tr>
+        <tr><td><code>os/package/parts.json</code></td><td><code>"HELLO": "1"</code> in <code>env</code> of <code>services</code></td></tr>
+        <tr><td><code>tools/onepackage/texts.py</code></td><td><code>FEATURES</code>: then the licences of your crates get into the package</td></tr>
+      </tbody>
+    </table>
+    <p>For a test in a real core on the computer, add the type to <code>os/plugins/pack/testpack/main.rs</code> and write one as in <a href="https://github.com/w0ts/murmuration/blob/main/os/plugins/pack/tests/betaflight.rs"><code>tests/betaflight.rs</code></a>, with its <code>[[test]]</code> and <code>required-features</code> in <code>os/plugins/pack/Cargo.toml</code>. A line in <code>tests/off.rs</code> checks that off leaves nothing.</p>
+    <pre>cd os
+cargo test -p tg-plugins --features hello --test hello</pre>
+    <p>Then steps 8 and 9 as above.</p>
+  </section>
+
+  <section id="rules">
+    <h2>Rules</h2>
+    <ul>
+      <li><b>Off starts nothing.</b> No thread, no program, no port. Off is also how a new plugin is delivered.</li>
+      <li><b>Nothing transmits by itself.</b> What sends by radio, or opens the goggles to a network, is off until the user switches it on. Say so first in the pull request.</li>
+      <li><b>No write to <code>/vendor</code> or <code>/system</code>.</b> Your places are your folders in <code>run</code> and <code>data</code>. Change no file of DJI's. What you change in the running system, you give back.</li>
+      <li><b>Never load the processors while a receiver runs.</b> Nor fill the memory or the card.</li>
+      <li><b>Hands off while a DJI drone is linked or armed,</b> or was lost while armed: no restart of DJI's services, no picture over its picture.</li>
+      <li><b>Small.</b> A package that is tried from memory may have 11,184,810 bytes in all, every plugin together. The preview in <a href="#goggles">step 9</a> says when it is too big. Is a file only nice to have, name it in <code>try_without</code> of your row in <code>parts.json</code>, and cope without it.</li>
+      <li><b>Stop cleanly,</b> also after a crash: what an earlier run has left, the next start clears up.</li>
+      <li><b>Keep secrets.</b> No password, Wi-Fi name, serial number or position in a status, a log or a file name.</li>
+    </ul>
+  </section>
+
+  <section id="fields">
+    <h2>Files and limits</h2>
+    <p>All below <code>/data/tinkerglass</code> on the goggles. Ask for the folders with <code>H-&gt;path</code>; do not write the path into your code.</p>
+    <table class="stack">
+      <thead><tr><th>File</th><th>For</th></tr></thead>
+      <tbody>
+        <tr><td><code>config/freespace.conf</code></td><td>the user's settings. Home writes it, you read it with <code>cfg_get</code></td></tr>
+        <tr><td><code>run/freespace/</code></td><td>status, locks, sockets, logs. Nothing in it has to last</td></tr>
+        <tr><td><code>data/freespace/</code></td><td>what has to last</td></tr>
+        <tr><td><code>run/radio/want</code></td><td>which receiver Home wants. Read only</td></tr>
+      </tbody>
+    </table>
+    <h3>Limits</h3>
+    <table>
+      <tbody>
+        <tr><td>Id: small letters, digits, <code>_</code></td><td class="num">2 to 32</td></tr>
+        <tr><td>Settings of a plugin</td><td class="num">32</td></tr>
+        <tr><td>of these, texts</td><td class="num">6</td></tr>
+        <tr><td>Choices of a setting that Home shows</td><td class="num">16</td></tr>
+        <tr><td>Menu entries that Home shows</td><td class="num">8</td></tr>
+        <tr><td>Log rows on your page</td><td class="num">2</td></tr>
+        <tr><td>Status: <code>value</code>, <code>detail</code></td><td class="num">95 bytes</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Licence and credit</h2>
+    <ul>
+      <li>Murmuration is <a href="https://github.com/w0ts/murmuration/blob/main/LICENSE">AGPL-3.0-or-later</a>. Your code needs a licence that goes with it. Without a licence file nobody may publish it.</li>
+      <li>Source for everything. No file of DJI's.</li>
+      <li>All authors whose work is in it stay named, in your <code>NOTICE</code> and on the <a href="./">About</a> page. Porting the plugin of somebody else? Ask them first, and say what they answered.</li>
+      <li>The interface for package plugins, its headers and its loader are the work of the <a href="https://github.com/tinkerglass-org/tinkerglass">tinkerglass</a> authors.</li>
+    </ul>
+  </section>
+
+  <section id="pr">
+    <h2>Open the pull request</h2>
+    <p>To <code>main</code> of <a href="https://github.com/w0ts/murmuration/pulls">w0ts/murmuration</a>. Pull requests are welcome, please do not open issues for a new plugin. One that is not finished is fine as a draft. Write in it:</p>
+    <ul>
+      <li>What the plugin does, and what it touches on the goggles.</li>
+      <li>From which repository and commit, and its licence.</li>
+      <li>Whether it transmits, or opens the goggles to a network.</li>
+      <li>What <code>try.sh</code> says with your folder. It takes any plugin with a library and a live switch. For others, say how you tested off.</li>
+      <li>What you tested on the goggles, and what you did not test.</li>
+    </ul>
+    <p>Leave out serial numbers, Wi-Fi names and places, also in logs and pictures.</p>
+  </section>
+
+</main>
+</body>
+</html>
