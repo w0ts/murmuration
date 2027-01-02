@@ -19,11 +19,11 @@
     },
     {
       "href": "guide.html",
-      "label": "Porting Receivers"
+      "label": "Receivers"
     },
     {
       "href": "plugins.html",
-      "label": "Porting Plugins"
+      "label": "Plugins"
     }
   ],
   "build": [

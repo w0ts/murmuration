@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Murmuration · Porting Receivers</title>
+<title>Murmuration · Receivers</title>
 <meta name="description" content="Porting a tinkerglass receiver to Murmuration: the steps, the files, the time limits, and how to test without a video transmitter.">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23171716'/%3E%3Cpath fill='none' stroke='%234cc497' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round' d='M5 13q4-4 6 1 2-5 6-1M15 23q4-4 6 1 2-5 6-1M19 9q2.500-3 4 .5 1.500-3.500 4-.5'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://w0ts.github.io/site-style/common.css">
@@ -25,7 +25,6 @@ td code { overflow-wrap: anywhere; }
 <main>
   <!--w0ts:header-->
 
-  <div class="wip"><b>Draft</b>Home is Murmuration's own program: it draws the home screen and starts the receivers. It knows them by name, so a new one also needs a few lines in Home: <a href="#home">step 10</a>.</div>
 
   <section>
     <h2>Porting a tinkerglass receiver to Murmuration</h2>
@@ -223,7 +222,7 @@ s.link = 3;
     <pre>unzip -l forks/tinkerglass/out/whole/*.zip | grep myvideo</pre>
     <p>Is the <code>LICENSE</code> or the <code>NOTICE</code> missing, then the build stops and says so.</p>
     <p>First test your receiver in plain tinkerglass with the real video transmitter, and Murmuration's part with <code>try.sh</code> on the computer.</p>
-    <p id="memory"><b>Then in Murmuration on goggles, from memory:</b> as in <a href="plugins.html#goggles">step 9 of Porting Plugins</a>, also with <code>FPVOS=0</code> for the room. For a receiver: only receiving, with its video transmitter on the bench, and started only after the load. Before <code>--confirm</code>: <b>No receiver running; no DJI drone linked, armed or lost while armed.</b></p>
+    <p id="memory"><b>Then in Murmuration on goggles, from memory:</b> as in <a href="plugins.html#goggles">step 9 of Plugins</a>, also with <code>FPVOS=0</code> for the room. For a receiver: only receiving, with its video transmitter on the bench, and started only after the load. Before <code>--confirm</code>: <b>No receiver running; no DJI drone linked, armed or lost while armed.</b></p>
   </section>
 
   <section id="files">

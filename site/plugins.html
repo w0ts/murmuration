@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Murmuration · Porting Plugins</title>
+<title>Murmuration · Plugins</title>
 <meta name="description" content="Porting a tinkerglass plugin to Murmuration: the steps, settings and status, the rules, and how to test without goggles.">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23171716'/%3E%3Cpath fill='none' stroke='%234cc497' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round' d='M5 13q4-4 6 1 2-5 6-1M15 23q4-4 6 1 2-5 6-1M19 9q2.500-3 4 .5 1.500-3.500 4-.5'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://w0ts.github.io/site-style/common.css">
@@ -25,11 +25,10 @@ td code { overflow-wrap: anywhere; }
 <main>
   <!--w0ts:header-->
 
-  <div class="wip"><b>Draft</b>The steps were followed with the example on this page, up to the finished package. The example has not run on goggles yet.</div>
 
   <section>
     <h2>Porting a tinkerglass plugin to Murmuration</h2>
-    <p>Murmuration is a home screen for tinkerglass. This page is for authors of a plugin that already works in <a href="https://github.com/tinkerglass-org/tinkerglass">tinkerglass</a> on the DJI Goggles 3, firmware <code>01.00.1600</code>, and is not a video receiver. For a receiver there is <a href="guide.html">Porting Receivers</a>.</p>
+    <p>Murmuration is a home screen for tinkerglass. This page is for authors of a plugin that already works in <a href="https://github.com/tinkerglass-org/tinkerglass">tinkerglass</a> on the DJI Goggles 3, firmware <code>01.00.1600</code>, and is not a video receiver. For a receiver there is <a href="guide.html">Receivers</a>.</p>
     <p>Most plugins need few changes: a real off switch, short texts, and an entry in the package. Home finds the settings by itself.</p>
     <p>On this page: <a href="#try">try it first</a> · <a href="#kinds">two kinds</a> · <a href="#steps">the steps</a> · <a href="#built-in">built-in plugins</a> · <a href="#rules">rules</a> · <a href="#fields">files and limits</a> · <a href="#pr">pull request</a></p>
   </section>
