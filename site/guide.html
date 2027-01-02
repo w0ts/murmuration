@@ -30,7 +30,7 @@ td code { overflow-wrap: anywhere; }
   <section>
     <h2>Porting a tinkerglass receiver to Murmuration</h2>
     <p>For authors of a receiver plugin that already works in <a href="https://github.com/tinkerglass-org/tinkerglass">tinkerglass</a> on the DJI Goggles 3, firmware <code>01.00.1600</code>. Your radio code stays as it is. What changes is who starts it, who stops it, and who draws around the picture.</p>
-    <p>It is real work: you need to know your own start, stop and crash handling well. This page has the steps, in order. Most of them can be checked on a computer, some only in Murmuration on goggles, later: <a href="#tests">what can be tested today</a>.</p>
+    <p>It is real work: you need to know your own start, stop and crash handling well. This page has the steps, in order. Most of them can be checked on a computer, some only in Murmuration on goggles: <a href="#tests">what can be tested today</a>.</p>
     <p>On this page: <a href="#try">try it first</a> · <a href="#steps">the steps</a> · <a href="#files">files and fields</a> · <a href="#times">time limits</a> · <a href="#transmit">transmitting</a> · <a href="#tests">tests</a> · <a href="#pr">pull request</a></p>
   </section>
 
@@ -75,7 +75,7 @@ sh site/guide/try.sh forks/myvideo/receiver.c forks/myvideo/assets/receiver.txt<
     <h3>1. Bring the plugin in</h3>
     <p>Put it into <code>forks/myvideo</code> with its <code>LICENSE</code>, its <code>NOTICE</code> and a <code>CHANGED.txt</code>: from which repository and commit it comes, and which files are changed. <a href="https://github.com/w0ts/murmuration/blob/main/forks/analog/CHANGED.txt"><code>forks/analog/CHANGED.txt</code></a> is an example.</p>
     <p>Then add one line to <code>parts</code> in <a href="https://github.com/w0ts/murmuration/blob/main/os/package/parts.json"><code>os/package/parts.json</code></a>:</p>
-    <pre>{ "dir": "forks/myvideo" },</pre>
+    <pre>{ "dir": "forks/myvideo" }</pre>
 
     <h3>2. Say what it is: <code>assets/receiver.txt</code></h3>
     <pre>receiver=1
@@ -217,12 +217,13 @@ s.link = 3;
     <p><b>Planned:</b> one common list with one row for each receiver: name, folder, lock, the command that gives the radio back, channels, authors, and the mark for an experimental one. Most of the table above then goes. A <code>Source</code>, a few rows in C and what is special to your receiver stay. <code>receiver.txt</code> stays as it is. This may still change. Steps 1 to 9 do not depend on it, so you can begin with them now.</p>
 
     <h3>11. Build the package</h3>
-    <p>What you need is in the <a href="https://github.com/w0ts/murmuration#build">README</a>: Rust, the Android NDK, Node.js. It was tried on macOS. The rows for <code>base/modules.mts</code> and <code>texts.py</code> in step 10 come first: a licence text that no other plugin has stops the build until then.</p>
+    <p>What you need is in the <a href="https://github.com/w0ts/murmuration#build">README</a>, all in the table there: Rust with <code>rust-src</code> and the Android target, the Android NDK, Node.js, pnpm, Python 3. It was tried on macOS. The rows for <code>base/modules.mts</code> and <code>texts.py</code> in step 10 come first: a licence text that no other plugin has stops the build until then.</p>
     <pre>sh tools/package.sh</pre>
     <p class="works"><b>It works when</b> there is a ZIP in <code>forks/tinkerglass/out/whole</code>, and your plugin is in it:</p>
     <pre>unzip -l forks/tinkerglass/out/whole/*.zip | grep myvideo</pre>
     <p>Is the <code>LICENSE</code> or the <code>NOTICE</code> missing, then the build stops and says so.</p>
-    <p>Trying it inside Murmuration on goggles comes with the <a href="installer.html">installer</a>. Until then test your receiver in plain tinkerglass with the real video transmitter, and Murmuration's part with <code>try.sh</code> on the computer.</p>
+    <p>First test your receiver in plain tinkerglass with the real video transmitter, and Murmuration's part with <code>try.sh</code> on the computer.</p>
+    <p id="memory"><b>Then in Murmuration on goggles, from memory:</b> as in <a href="plugins.html#goggles">step 9 of Porting Plugins</a>, also with <code>FPVOS=0</code> for the room. For a receiver: only receiving, with its video transmitter on the bench, and started only after the load. Before <code>--confirm</code>: <b>No receiver running; no DJI drone linked, armed or lost while armed.</b></p>
   </section>
 
   <section id="files">
@@ -311,7 +312,7 @@ s.link = 3;
     <ul>
       <li><b>Your receiver itself,</b> with the real video transmitter: in plain tinkerglass, as now. There <code>radio_managed()</code> is 0: no note, no <code>want</code>, no <code>why</code>. So this says nothing about steps 4 to 9.</li>
       <li><b>Steps 2 and 4 to 8:</b> on the computer, with <code>try.sh</code> and the made-up radio.</li>
-      <li><b>All of it together:</b> in Murmuration on goggles, once the installer is there. Until then the pull request stays marked "Experimental, testers wanted".</li>
+      <li><b>All of it together:</b> in Murmuration on goggles, <a href="#memory">from memory</a>. Until that is done the pull request stays marked "Experimental, testers wanted".</li>
     </ul>
     <h3>Without a video transmitter</h3>
     <ul>
@@ -321,7 +322,7 @@ s.link = 3;
     </ul>
     <h3>With the video transmitter</h3>
     <p>This part is yours: you have the video transmitter, we do not have them all. On the bench, propellers off: the picture, a change of the channel, the signal lost and found again, a recording, and the temperature over 20 minutes.</p>
-    <p>DJI's own drone comes last, when all of the above is good: on the ground, propellers off, and only to see that it still links.</p>
+    <p>DJI's own drone comes last, when all of the above is good. First switch the goggles off and on, so that the version from memory is gone. Then on the ground, propellers off, and only to see that it still links.</p>
     <p>A new receiver is marked <b>Experimental</b> on its tile and <b>Testers wanted</b> on its page. Both marks are planned, not built yet.</p>
   </section>
 
